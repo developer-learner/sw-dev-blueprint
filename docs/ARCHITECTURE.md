@@ -139,7 +139,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-50**: Stack drift killed mechanically — content-hashed sandbox image, podman preflight
 - **D-62**: LM Studio drift probe in orchestrate.sh pre-flight
 - **D-102**: Sandbox image copies only dependency manifests; project state and secrets never enter image layers
-- **D-123**: Clean image builds run on packaging changes and weekly, then verify no project tree is present
+- **D-123**: Clean image builds run on packaging changes and weekly, then verify no project tree is present *(superseded by D-222: no CI build, no schedule — built at first pipeline use)*
 
 ### Frozen spec & TPM shuttle
 
@@ -185,6 +185,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-99**: Empty task state is allowed only after a covering success commit; mid-milestone loss still halts
 - **D-100**: D-77 flake-green requires at least one isolated pass per failing carried node
 - **D-219**: ...and a green re-run of the verdict scope in the same order (evidence, not proof; red stays red); a legacy run with no result reports blank, not 0 regressions
+- **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
 - **D-103**: Frozen acceptance requires ordinary passed outcomes; skip/xfail/xpass remain red

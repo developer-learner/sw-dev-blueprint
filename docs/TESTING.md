@@ -254,9 +254,12 @@ the rule is fail-closed. A green re-run lets the flake be accepted, but that is
 evidence, not proof, so the milestone lands labelled `[success] spec vN — WITH
 ACCEPTED FLAKE`, never as a plain success (D-220).
 
-The sandbox image is built from a cold cache on packaging changes and weekly,
-then inspected for an absent project tree (D-123). This complements the static
-Dockerfile/context tests; it does not replace them.
+The sandbox image is built by the builder at first use: `sandbox-run.sh`
+builds the canonical `Containerfile` (or an app's override) when its content
+tag is missing, at the start of the next pipeline run (D-222, superseding
+D-123's CI build). No workflow builds it and nothing runs on a schedule; a
+broken recipe surfaces as a build failure before any test runs. Static tests
+pin the recipe (exact tool versions, no `COPY .`) and the recipe choice.
 
 ### Remaining limits (in-process pytest)
 

@@ -21,6 +21,58 @@
 
 ## Decisions
 
+## D-222 — 2026-12-01 — The builder owns the sandbox; nothing runs on a schedule
+
+**Status:** APPROVED by the CEO 2026-12-01/02. Amends D-186 (app adaptations)
+and supersedes D-123 (CI clean builds).
+
+**Decision:** (1) The builder keeps one canonical, pinned `Containerfile`
+(D-204). `scripts/sandbox-run.sh` builds it with a context holding ONLY the
+app's `requirements.txt` (an empty file if the app has none), so no project
+tree reaches the image builder and apps need no `.dockerignore`. An app's own
+`Containerfile` is used only as a deliberate override (rich-adoption: no
+browser layer), built with the app as context as before. (2) The image tag is
+the hash of the recipe mode, the recipe actually used, and `requirements.txt`,
+so D-50's automatic rebuild holds and a recipe change at a new builder pin
+rebuilds too; `sandbox-run.sh --image` prints it. The D-142 mypy fingerprint
+also covers the canonical recipe. (3) No CI job builds the sandbox: the
+blueprint's `container-build.yml` and `.dockerignore` are deleted, and
+`new-project.sh` seeds no `Containerfile`, `.dockerignore` or container
+workflow. The clean build is verified at first use — the next pipeline run
+(refreeze collect or orchestrate's first test run) builds a missing tag before
+any test executes. (4) Standing rule: nothing in the blueprint or its apps
+runs on a schedule. A selftest fails if any blueprint or app-template workflow
+has a `schedule:` trigger or builds a container image. (5) `check-app-guard.py`
+keeps `Containerfile`, `.dockerignore` and `container-build.yml` guarded:
+adding an override, or removing a legacy copy, still goes through the
+provenance broker.
+
+**Accepted cost:** upstream breakage of the recipe (a base-image change, a
+Playwright release needing a new system library) surfaces at the start of the
+next pipeline run, as a sandbox build failure, instead of earlier in CI. The
+pins (D-204) keep that rare: the 2026-11-16 Vortex break hit an unpinned
+app copy, while the pinned builder recipe kept building.
+
+**Reason:** Each app carried a copy of the sandbox recipe (D-186 listed it as
+an app adaptation). Copies drift: Vortex's was unpinned and broke its weekly
+clean build on 2026-11-16 (Playwright 1.65 needs `libatomic1`); testchat's is
+unpinned on an older Playwright. The sandbox is pipeline machinery, not
+product: a finished app should not carry it. The CEO ruled (2026-12-01) that
+nothing should run on a schedule and that the build need not be checked
+separately — it is checked when the blueprint is next used.
+
+**Migration:** each app deletes `Containerfile`, `.dockerignore` and
+`container-build.yml` through `swbp commit`, in the SAME commit that moves its
+`.swbp` pin to a builder at or past D-222 (an older pin's `sandbox-run.sh`
+still requires the app's own `Containerfile`). Vortex first; testchat later
+(its only app-specific line, `pytest-xdist`, moves to `requirements.txt`);
+rich-adoption keeps its override.
+
+**Do not suggest:** Re-adding a scheduled or CI clean-build "to catch upstream
+breakage earlier"; copying the canonical recipe into apps; sending the app tree
+as the canonical build context; un-guarding the sandbox files in
+`check-app-guard.py`.
+
 ## D-221 — 2026-10-11 — Failure detail keeps the failed assertion; the TPM tallies tests against the ERD before freezing
 
 **Decision:** (1) `test-verdict.py` bounds a failure message by keeping its start and its end and eliding the middle (`clip`), instead of keeping only the last 240 characters (900 for the combined detail). (2) `docs/TPM-ROLE.md` gains a pre-freeze discipline: every name and literal a test checks appears in the ERD section of the file it is mapped to; a file that consumes another file's data names the exact fields in its own section; tests that pin an exact number, format or timing are checked to be passable by a faithful implementation. Specs carry behavior and interfaces, never implementation code.
@@ -417,6 +469,11 @@ code change.
 ---
 
 ## D-186 — 2026-09-22 — Central builder: apps are built from outside, never host the plane
+
+> **Amended 2026-12-01 by D-222:** the sandbox recipe is builder-owned. Apps
+> no longer carry `Containerfile`, `.dockerignore` or `container-build.yml`
+> as adaptations; an app `Containerfile` exists only as a deliberate override
+> and stays guarded.
 
 **Status:** APPROVED by the CEO 2026-09-22. Design and stages:
 `tasks/central-builder-design.md`. Resolutions: default ref = the app's
@@ -1837,6 +1894,11 @@ note above).
 **Do not suggest:** Restoring repository-root project pytest; treating a returned-but-identical test as changed; adding a host pytest fallback; consulting for a revised brief after its allowance is exhausted.
 
 ## D-123 — 2026-08-01 — Real container builds run on packaging changes and a weekly backstop
+
+> **Superseded 2026-12-01 by D-222:** no CI job builds the sandbox and nothing
+> runs on a schedule. The clean image build is verified at first use, when
+> `sandbox-run.sh` builds a missing tag at the start of the next pipeline run;
+> a broken recipe surfaces there. The record below is historical.
 
 **Decision:** A project-owned `.github/workflows/container-build.yml` performs a pulled, no-cache Docker build when `Containerfile`, `.dockerignore`, `requirements.txt`, or the workflow itself changes; it also runs every Monday and on manual dispatch. After building, it starts the image and asserts that `/work` contains no source, tests, or Git metadata and that the temporary requirements manifest was removed. The blueprint and the actively maintained `testchat` child carry the workflow; other local children remain explicitly deferred because their stack adaptations are project-owned.
 
