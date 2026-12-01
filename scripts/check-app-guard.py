@@ -46,6 +46,9 @@ ADAPTATIONS = frozenset({
     ".swbp",
     ".gate-paths",
     "opencode.json",
+    # D-222: apps normally carry no sandbox files (the builder owns the
+    # recipe). These stay guarded so an override recipe — or adding/removing
+    # one — still goes through the provenance broker.
     "Containerfile",
     ".dockerignore",
     ".github/workflows/ci.yml",

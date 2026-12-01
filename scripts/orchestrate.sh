@@ -1757,6 +1757,11 @@ for name in (
 sandbox = Path(os.environ["SWBP_FP_SANDBOX"])
 if sandbox.is_file():
     inputs.add(sandbox)
+# D-222: with no app Containerfile the image is built from the plane's
+# canonical recipe beside the helper, so that recipe is an input too.
+recipe = sandbox.parent.parent / "Containerfile"
+if recipe.is_file():
+    inputs.add(recipe)
 for pattern in ("requirements*.txt", "requirements*.lock"):
     inputs.update(path for path in Path(".").glob(pattern) if path.is_file())
 

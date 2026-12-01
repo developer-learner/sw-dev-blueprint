@@ -9284,28 +9284,137 @@ def test_containerfile_never_copies_the_project_tree_into_an_image_layer():
         r"(?m)^COPY\s+requirements\.txt\s+/tmp/requirements\.txt$",
         containerfile,
     ), containerfile
-    dockerignore = (SCRIPTS.parent / ".dockerignore").read_text().splitlines()
-    for required in (
-        ".env*", ".pipeline-state", ".pipeline-completions.json",
-        ".pipeline-flakes.json", ".em-archive",
-    ):
-        assert required in dockerignore, (required, dockerignore)
 
 
-def test_real_container_build_is_change_scoped_and_scheduled():
-    """The expensive browser image gets a real clean build when packaging
-    changes and on a weekly backstop, without taxing every source commit."""
-    workflow_path = (
-        SCRIPTS.parent / ".github" / "workflows" / "container-build.yml"
+def test_no_workflow_is_scheduled_or_builds_the_sandbox():
+    """D-222 (CEO 2026-12-01): nothing in the blueprint or the workflows it
+    seeds into apps runs on a schedule, and no CI job builds the sandbox
+    image — the clean build is verified at first use, when sandbox-run.sh
+    builds it at the start of the next pipeline run."""
+    dirs = (SCRIPTS.parent / ".github" / "workflows",
+            SCRIPTS.parent / "app-template" / ".github" / "workflows")
+    workflows = [p for d in dirs if d.is_dir() for p in sorted(d.glob("*.y*ml"))]
+    assert workflows, "no workflows found — the scan proves nothing"
+    for wf in workflows:
+        text = wf.read_text()
+        assert not re.search(r"(?m)^\s*schedule\s*:", text), wf
+        assert not re.search(r"\b(docker|podman)\s+build\b", text), wf
+    assert not (SCRIPTS.parent / ".github" / "workflows"
+                / "container-build.yml").exists()
+
+
+def _recipe_repo(tmp_path, *, override: bool, requirements: str | None):
+    """A git repo, a fake plane holding sandbox-run.sh + a canonical
+    Containerfile, and a podman stub that records each build's -f recipe and
+    the files present in its context at build time."""
+    plane = tmp_path / "plane"
+    (plane / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPTS / "sandbox-run.sh", plane / "scripts" / "sandbox-run.sh")
+    (plane / "Containerfile").write_text("FROM canonical\n")
+    repo = tmp_path / "app"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "secret.py").write_text("TOKEN = 'x'\n")
+    if override:
+        (repo / "Containerfile").write_text("FROM override\n")
+    if requirements is not None:
+        (repo / "requirements.txt").write_text(requirements)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "podman.log"
+    stub = bindir / "podman"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  info) exit 0 ;;\n"
+        "  image) exit 1 ;;\n"
+        '  build) shift; tag=""; rec=""\n'
+        '    while [ $# -gt 1 ]; do case "$1" in -t) tag="$2"; shift 2;; '
+        '-f) rec="$2"; shift 2;; *) shift;; esac; done\n'
+        '    ctx="$1"\n'
+        '    { echo "tag=$tag"; echo "recipe=$rec"; echo "ctx=$ctx"; '
+        'echo "files=$(cd "$ctx" && find . -type f | sort | tr \'\\n\' \' \')"; '
+        '[ -f "$ctx/requirements.txt" ] && echo "req=$(cat "$ctx/requirements.txt")"; '
+        '} >> "$PODMAN_LOG"; exit 0 ;;\n'
+        "  run) exit 0 ;;\n"
+        "esac\n"
     )
-    assert workflow_path.is_file(), "container build workflow is missing"
-    workflow = workflow_path.read_text()
-    for required in (
-        "schedule:", "workflow_dispatch:", "Containerfile",
-        ".dockerignore", "requirements.txt", "docker build",
-        "--pull", "--no-cache", "docker run",
-    ):
-        assert required in workflow, (required, workflow)
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_PLANE_SNAPSHOT"}
+    env.update(PATH=f"{bindir}:{os.environ['PATH']}", PODMAN_LOG=str(log))
+    return plane, repo, env, log
+
+
+def _run_recipe(plane, repo, env, *args):
+    return subprocess.run(
+        ["bash", str(plane / "scripts" / "sandbox-run.sh"), *args],
+        cwd=repo, capture_output=True, text=True, env=env,
+    )
+
+
+def test_sandbox_builds_canonical_recipe_from_requirements_only_context(tmp_path):
+    """D-222: an app with no Containerfile builds the plane's canonical
+    recipe, and the build context holds nothing but its requirements.txt —
+    no source tree reaches the image builder."""
+    plane, repo, env, log = _recipe_repo(
+        tmp_path, override=False, requirements="httpx==0.28.1\n")
+    r = _run_recipe(plane, repo, env, "--", "true")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    out = log.read_text()
+    assert f"recipe={plane}/Containerfile" in out, out
+    assert "files=./requirements.txt \n" in out, out
+    assert "req=httpx==0.28.1" in out, out
+    ctx = next(ln for ln in out.splitlines() if ln.startswith("ctx="))[4:]
+    assert not Path(ctx).exists(), "temporary build context left behind"
+
+
+def test_sandbox_canonical_build_without_requirements_gets_empty_file(tmp_path):
+    plane, repo, env, log = _recipe_repo(tmp_path, override=False,
+                                         requirements=None)
+    r = _run_recipe(plane, repo, env, "--", "true")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    out = log.read_text()
+    assert "files=./requirements.txt \n" in out, out
+    assert "req=\n" in out, out
+
+
+def test_sandbox_app_containerfile_is_a_real_override(tmp_path):
+    """An app that commits its own Containerfile builds THAT recipe, with the
+    app as context (its own .dockerignore applies) — the pre-D-222 path."""
+    plane, repo, env, log = _recipe_repo(tmp_path, override=True,
+                                         requirements="# none\n")
+    r = _run_recipe(plane, repo, env, "--", "true")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    out = log.read_text()
+    assert f"recipe={repo}/Containerfile" in out, out
+    assert f"ctx={repo}\n" in out, out
+
+
+def test_sandbox_image_tag_tracks_recipe_mode_and_requirements(tmp_path):
+    """D-50 under D-222: the tag covers the recipe actually used, the mode,
+    and requirements.txt, so any of them changing forces a rebuild."""
+    plane, repo, env, _ = _recipe_repo(tmp_path, override=False,
+                                       requirements="a==1\n")
+
+    def tag():
+        r = _run_recipe(plane, repo, env, "--image")
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert r.stdout.startswith("swbp-sandbox:"), r.stdout
+        return r.stdout.strip()
+
+    base = tag()
+    assert tag() == base
+    (repo / "requirements.txt").write_text("a==2\n")
+    after_req = tag()
+    assert after_req != base
+    (plane / "Containerfile").write_text("FROM canonical-v2\n")
+    after_recipe = tag()
+    assert after_recipe != after_req
+    # Same bytes as an override must still be a different image: the build
+    # context differs between the two modes.
+    (repo / "Containerfile").write_text("FROM canonical-v2\n")
+    assert tag() != after_recipe
 
 
 # --- status.sh / teardown.sh (D-97 housekeeping) -----------------------------

@@ -20,6 +20,7 @@
 # reason to revisit this, not a reason to assume it quietly.
 #
 # Usage: sandbox-run.sh [--rw <relpath>]... [--] <command...>
+#        sandbox-run.sh --image     print the image tag this repo uses, then exit
 #   --rw src        mount $REPO/src read-write (created if missing)
 #   --rw .cache     e.g. for the pytest JSON report
 # Never mountable rw: scripts/, .git/, .githooks/, tests/ (the frozen oracle),
@@ -38,14 +39,32 @@ if REPO="$(git rev-parse --show-toplevel 2>/dev/null)"; then
 else
   REPO="$(cd "$(dirname "$0")/.." && pwd -P)"
 fi
-# Image tag = content hash of what defines it (D-50): a requirements.txt or
-# Containerfile change yields a new tag, forcing a rebuild automatically —
-# the stale-image failure (TPM picks a new stack, sandbox still has the old
-# one, pytest "collects no tests") becomes structurally impossible.
+# D-222: the builder owns the sandbox recipe. The canonical, pinned
+# Containerfile lives next to this script in the plane (snapshot root, or the
+# builder checkout when run directly); an app's own Containerfile is used ONLY
+# as a deliberate override (e.g. a stack with no browser layer). Canonical
+# builds get a context holding nothing but the app's requirements.txt, so no
+# project tree ever reaches the image builder and apps need no .dockerignore.
+PLANE_DIR="${SWBP_PLANE_SNAPSHOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"
+if [ -f "$REPO/Containerfile" ]; then
+  RECIPE_MODE=override
+  RECIPE="$REPO/Containerfile"
+else
+  RECIPE_MODE=canonical
+  RECIPE="$PLANE_DIR/Containerfile"
+  [ -f "$RECIPE" ] \
+    || { echo "sandbox-run: no Containerfile in the app and none in the builder at $PLANE_DIR" >&2; exit 1; }
+fi
+# Image tag = content hash of what defines it (D-50): the recipe actually used,
+# which mode used it, and requirements.txt. A change to any of them yields a
+# new tag, forcing a rebuild automatically — the stale-image failure (TPM
+# picks a new stack, sandbox still has the old one, pytest "collects no
+# tests") stays structurally impossible, and a recipe change at a new builder
+# pin rebuilds too.
 # sha256sum (not the portable shasum fallback other scripts carry): this
 # script is Linux-by-design — its whole job is podman inside the dev VM
 # (D-30/D-114; BLUEPRINT.md platform note), where coreutils always exists.
-STACK_HASH="$(cat "$REPO/Containerfile" "$REPO/requirements.txt" 2>/dev/null | sha256sum | cut -c1-12)"
+STACK_HASH="$( { printf '%s\n' "$RECIPE_MODE"; cat "$RECIPE"; cat "$REPO/requirements.txt" 2>/dev/null || true; } | sha256sum | cut -c1-12)"
 IMAGE="swbp-sandbox:$STACK_HASH"
 TIMEOUT="${SANDBOX_TIMEOUT:-1800}"
 
@@ -89,6 +108,7 @@ while [ $# -gt 0 ]; do
       mkdir -p "$canon"
       RW_MOUNTS+=(-v "$canon:/work/$inner:Z")
       shift 2 ;;
+    --image) echo "$IMAGE"; exit 0 ;;
     --) shift; break ;;
     *) break ;;
   esac
@@ -97,8 +117,19 @@ done
 podman info >/dev/null 2>&1 \
   || { echo "sandbox-run: podman is not running — start it (podman machine start). The sandbox is mandatory (D-30); there is no unsandboxed fallback." >&2; exit 1; }
 podman image exists "$IMAGE" || {
-  echo "sandbox-run: building sandbox image $IMAGE (first run or stack changed)..." >&2
-  podman build -t "$IMAGE" -f "$REPO/Containerfile" "$REPO" >&2
+  echo "sandbox-run: building sandbox image $IMAGE ($RECIPE_MODE recipe; first run or stack changed)..." >&2
+  if [ "$RECIPE_MODE" = override ]; then
+    podman build -t "$IMAGE" -f "$RECIPE" "$REPO" >&2
+  else
+    ctx="$(mktemp -d "${TMPDIR:-/tmp}/swbp-sandbox-ctx.XXXXXX")"
+    trap 'rm -rf "$ctx"' EXIT
+    if [ -f "$REPO/requirements.txt" ]; then
+      cp "$REPO/requirements.txt" "$ctx/requirements.txt"
+    else
+      : > "$ctx/requirements.txt"
+    fi
+    podman build -t "$IMAGE" -f "$RECIPE" "$ctx" >&2
+  fi
 }
 
 # HOME on a tmpfs: pip/pytest need a writable home for cache/session data,

@@ -16,8 +16,8 @@
 #    skipped the retry and reached the EM consult.
 #
 # Needs: the dev VM running, the builder HEAD pushed or present in the
-# mounted ~/dev/sw-dev-blueprint, the sandbox image for this Containerfile
-# (built on first use). Not part of the pytest suite: it drives a VM.
+# mounted ~/dev/sw-dev-blueprint, the sandbox image for the builder's canonical
+# Containerfile (built on first use, D-222). Not part of the pytest suite: it drives a VM.
 #
 # Usage: scripts/selftest/e2e-sim.sh [--keep]
 set -euo pipefail
@@ -46,7 +46,8 @@ echo "== 1. throwaway app (builder pin ${PIN:0:12})"
 mkdir -p "$APP/tasks" "$APP/scripts/.approved/incoming/tests" "$APP/sim"
 cd "$APP"
 git init -q -b main
-cp "$MOUNTED_BUILDER/Containerfile" "$MOUNTED_BUILDER/requirements.txt" .
+# D-222: no Containerfile — the sandbox builds from the builder's canonical recipe.
+cp "$MOUNTED_BUILDER/requirements.txt" .
 printf 'build=src/\ntest=tests/\n' > .gate-paths
 printf 'ref=%s\n' "$PIN" > .swbp
 printf '# CURRENT.md — e2e simulation app\n' > tasks/CURRENT.md

@@ -42,8 +42,8 @@ echo ""
 
 # 1. Image auto-build
 echo "[1] Image auto-build (content-hash tag)..."
-STACK_HASH="$(cat "$REPO/Containerfile" "$REPO/requirements.txt" 2>/dev/null | sha256sum | cut -c1-12)"
-IMAGE="swbp-sandbox:$STACK_HASH"
+# D-222: ask the helper for its tag — never re-derive the hash here.
+IMAGE="$(scripts/sandbox-run.sh --image)"
 # Force a rebuild to verify it works
 podman rmi "$IMAGE" >/dev/null 2>&1 || true
 check "sandbox-run.sh builds image on demand" \

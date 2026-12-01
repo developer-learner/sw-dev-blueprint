@@ -117,15 +117,15 @@ born_targeted() {
   if [ "$skip_bootstrap" = 0 ]; then llm_preflight; echo ""; fi
 
   mkdir -p "$target/.github/workflows" "$target/docs" "$target/tasks"
+  # D-222: no Containerfile/.dockerignore/container-build workflow — the
+  # builder owns the sandbox recipe and builds it at first pipeline use.
   for f in CLAUDE.md CONVENTIONS.md README.md .gitignore .gate-paths opencode.json \
-           Containerfile requirements.txt .dockerignore .env.example; do
+           requirements.txt .env.example; do
     [ -f "$blueprint/$f" ] && cp "$blueprint/$f" "$target/$f"
   done
   for wf in "$blueprint"/app-template/.github/workflows/*.yml; do
     cp "$wf" "$target/.github/workflows/$(basename "$wf")"
   done
-  [ -f "$blueprint/.github/workflows/container-build.yml" ] \
-    && cp "$blueprint/.github/workflows/container-build.yml" "$target/.github/workflows/"
   ln -s CLAUDE.md "$target/AGENTS.md"
   printf 'repo=developer-learner/sw-dev-blueprint\nref=%s\n' "$birth_sha" > "$target/.swbp"
 

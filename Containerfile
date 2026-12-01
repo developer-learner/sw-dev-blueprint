@@ -30,8 +30,10 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 # Project deps. Copy ONLY the dependency manifest: COPY . would retain source,
 # local env files, pipeline state, and captures in an earlier image layer even
-# if a later RUN removed the directory. Child projects using another stack
-# adapt this project-owned Containerfile under BLUEPRINT.md Rule 3.
+# if a later RUN removed the directory. D-222: this is the builder's canonical
+# sandbox recipe — sandbox-run.sh builds it with a context holding ONLY the
+# app's requirements.txt. Apps carry no Containerfile; one that genuinely needs
+# a different recipe (e.g. no browser layer) commits its own as an override.
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && \
     rm -f /tmp/requirements.txt

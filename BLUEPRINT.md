@@ -220,7 +220,8 @@ Postgres by default. If THIS project uses Postgres, you MUST adapt these
 files in the app before its first milestone:
 
 - `.gate-paths` — if your project uses directories other than `src/` and `tests/`
-- `requirements.txt` (and `Containerfile` if needed) — add `asyncpg`
+- `requirements.txt` — add `asyncpg` (an app `Containerfile` override only if the
+  builder's canonical sandbox recipe cannot serve the stack, D-222)
 - `.github/workflows/ci.yml` — uncomment the Postgres service block and
   its DATABASE_URL env in the test step
 - `CONVENTIONS.md` — framework-specific patterns
@@ -534,8 +535,12 @@ tooling (`bootstrap.sh`, `update-template.sh`, `link-template.sh`,
 
 ### Step 5 — Adapt the stack
 
-Apply Rule 3 in the app: `Containerfile`, `requirements.txt`, its CI, and
-`.gate-paths` (`build=` names the source directories). These are guarded
+Apply Rule 3 in the app: `requirements.txt`, its CI, and `.gate-paths`
+(`build=` names the source directories). The test sandbox is the builder's:
+`sandbox-run.sh` builds its canonical `Containerfile` with the app's
+`requirements.txt` on top, at first use (D-222). Commit an app `Containerfile`
+only when the stack genuinely needs a different recipe — it is then an
+override. These are guarded
 adaptations: commit them through the broker,
 `./scripts/swbp commit --app ../NAME -- "<subject>" <files>`.
 
