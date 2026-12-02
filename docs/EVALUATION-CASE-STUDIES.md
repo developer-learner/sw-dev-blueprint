@@ -1,6 +1,6 @@
 # Evaluating the evaluation: three software engineering case studies
 
-**Yusuf Mohammed | Draft for review | October 25, 2026**
+**Yusuf Mohammed | October 25, 2026**
 
 I built sw-dev-blueprint to pursue reliable software delivery at local-model
 cost. Frontier models draft specifications and acceptance tests, local models
