@@ -91,8 +91,8 @@ prints a warning and continues.
 ## D-225 — 2026-12-04 — Plan synthesis resolves test ownership by family and emits the runnable ids
 
 **Status:** APPROVED by the CEO 2026-12-04, after two independent reviews of
-the vortex v49 report (`tasks/REPORT-2026-12-04-freeze-vs-plan-pin-gap.md` in
-vortex). Aligns `--synthesize-plan` with D-124/D-134/D-178.
+the conductor's vortex v49 analysis (an unkept report; its findings are
+recorded here and in D-224). Aligns `--synthesize-plan` with D-124/D-134/D-178.
 
 **Decision:** `validate-plan.py` `synthesis_ownership()` is the single owner of
 "which milestone node-id goes to which task". Behaviour:
