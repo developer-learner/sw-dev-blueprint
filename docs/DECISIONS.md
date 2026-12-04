@@ -21,6 +21,34 @@
 
 ## Decisions
 
+## D-223 — 2026-12-04 — The verdict coverage check matches node-ids by family
+
+**Status:** APPROVED by the CEO 2026-12-04 (vortex v49 halt).
+
+**Decision:** `scripts/test-verdict.py` compares the frozen node-ids with the
+report's node-ids per family (module + bare test name, parametrization suffix
+stripped; same rule as `validate-plan.py` `_id_family`), not per string. The
+duplicate-id check and per-instance pass/fail are unchanged: every reported
+instance must still pass, and a family absent from either side still makes the
+evidence INVALID_REPORT.
+
+**Why:** `test-nodeids` is AST-collected (bare `name`) when the sandbox
+collection falls short, while pytest's report lists each parametrized instance
+(`name[p0]`). vortex v49 re-froze `tests/test_catalog_synth.py`, which carries
+one parametrized test; all five tasks passed and the full suite was green on
+the host, but the delta-mapped verdict raised "coverage mismatch: missing
+[bare], unexpected [3 instances]" and halted as SPEC DRIFT. D-116/D-124 and the
+2026-08-14 pin-gate fix had already made the plan side family-aware; the
+verdict was the consumer left on exact matching. `2693704` (function-granular
+deltas) fixed the plan gate for the same shape but not this one.
+
+**Not changed:** D-215 skip tolerance still matches exact node-ids; a
+platform-skipped parametrized dependent test would still count as a failure.
+Left as is until a run shows it (D-115).
+
+**Do not suggest:** a one-time rewrite of `test-nodeids` into the bracketed
+form — the shape flips with the collection method, so the next freeze voids it.
+
 ## D-222 — 2026-12-01 — The builder owns the sandbox; nothing runs on a schedule
 
 **Status:** APPROVED by the CEO 2026-12-01/02. Amends D-186 (app adaptations)
