@@ -21,33 +21,42 @@
 
 ## Decisions
 
-## D-223 — 2026-12-04 — The verdict coverage check matches node-ids by family
+## D-223 — 2026-12-04 — A bare frozen node-id is covered by its parametrized instances (narrow amend of D-189)
 
-**Status:** APPROVED by the CEO 2026-12-04 (vortex v49 halt).
+**Status:** APPROVED by the CEO 2026-12-04, in two steps. The first version
+(`7126dc1`) was approved as a plain bug fix; it was not disclosed that it
+loosened D-189's coverage property. The CEO approved this narrowed version
+after that was reported. Amends D-189's coverage rule; supersedes `7126dc1`.
 
-**Decision:** `scripts/test-verdict.py` compares the frozen node-ids with the
-report's node-ids per family (module + bare test name, parametrization suffix
-stripped; same rule as `validate-plan.py` `_id_family`), not per string. The
-duplicate-id check and per-instance pass/fail are unchanged: every reported
-instance must still pass, and a family absent from either side still makes the
-evidence INVALID_REPORT.
+**Decision:** `scripts/test-verdict.py` (`coverage_gaps`) keeps D-189's exact
+coverage with one exception. A BARE frozen node-id (no parametrization suffix)
+is covered by itself or by any reported instance of it (`name[p0]`), and those
+instances are expected. Every other case stays exact: a frozen id with a
+suffix must be reported exactly (a frozen instance that did not run is
+missing), a bare report does not satisfy a frozen instance list, and an
+instance of a test that is not frozen bare is unexpected. Duplicate ids and
+per-instance pass/fail are unchanged.
 
-**Why:** `test-nodeids` is AST-collected (bare `name`) when the sandbox
-collection falls short, while pytest's report lists each parametrized instance
-(`name[p0]`). vortex v49 re-froze `tests/test_catalog_synth.py`, which carries
-one parametrized test; all five tasks passed and the full suite was green on
-the host, but the delta-mapped verdict raised "coverage mismatch: missing
-[bare], unexpected [3 instances]" and halted as SPEC DRIFT. D-116/D-124 and the
-2026-08-14 pin-gate fix had already made the plan side family-aware; the
-verdict was the consumer left on exact matching. `2693704` (function-granular
-deltas) fixed the plan gate for the same shape but not this one.
+**Why:** `test-nodeids` falls back to the static AST shape (bare `name`) when
+the sandbox collection falls short, which is the normal state for a freeze
+whose new tests import modules that do not exist yet. pytest's report lists
+each parametrized instance. vortex v49 re-froze `tests/test_catalog_synth.py`,
+which holds one parametrized test; all five tasks passed and the full suite was
+green on the host, but the verdict raised "coverage mismatch: missing [bare],
+unexpected [3 instances]" and halted as SPEC DRIFT. The pipeline produced both
+shapes itself, so the bare id was covered and the halt was false.
 
-**Not changed:** D-215 skip tolerance still matches exact node-ids; a
-platform-skipped parametrized dependent test would still count as a failure.
-Left as is until a run shows it (D-115).
+The first fix (`7126dc1`) compared both sides by family. That also accepted a
+frozen instance list with an instance missing, which D-189 names as its
+security property ("cover exactly the frozen set") and lists under "Do not
+suggest: re-adding coverage leniency". The conductor had not read D-189 before
+changing its gate (correction log 2026-12-04).
 
-**Do not suggest:** a one-time rewrite of `test-nodeids` into the bracketed
-form — the shape flips with the collection method, so the next freeze voids it.
+**Not changed:** D-215 skip tolerance still matches exact node-ids.
+
+**Do not suggest:** family-matching both sides (the `7126dc1` form); a one-time
+rewrite of `test-nodeids` into the bracketed form — the shape follows the
+collection method, so the next freeze voids it.
 
 ## D-222 — 2026-12-01 — The builder owns the sandbox; nothing runs on a schedule
 
