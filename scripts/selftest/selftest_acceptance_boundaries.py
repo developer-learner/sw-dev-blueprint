@@ -135,18 +135,27 @@ def test_targeted_acceptance_requires_only_selected_frozen_ids(tmp_path):
     assert "FINAL_TESTS_RC=0" in result.stdout, (result.stdout, result.stderr)
 
 
-@pytest.mark.parametrize("frozen,reported", [
-    ((NODE,), (NODE + "[p0]", NODE + "[p1]")),   # AST-frozen bare id, pytest instances
-    ((NODE + "[p0]", NODE + "[p1]"), (NODE,)),   # the reverse flip (D-116/D-124)
-])
-def test_acceptance_matches_parametrized_ids_by_family(tmp_path, frozen, reported):
-    result = accept(tmp_path, report_for(*reported), expected=frozen)
+def test_bare_frozen_id_is_covered_by_its_parametrized_instances(tmp_path):
+    """test-nodeids fell back to the AST shape (bare); pytest reports each
+    instance (D-223). The bare id is covered."""
+    result = accept(tmp_path, report_for(NODE + "[p0]", NODE + "[p1]"), expected=(NODE,))
     assert "FINAL_TESTS_RC=0" in result.stdout, (result.stdout, result.stderr)
 
 
-def test_family_match_still_rejects_a_missing_family(tmp_path):
-    result = accept(tmp_path, report_for(NODE + "[p0]"),
-                    expected=(NODE, "tests/test_a.py::test_b"))
+@pytest.mark.parametrize("frozen,reported", [
+    # D-189 property: a frozen instance that did not run is missing
+    ((NODE + "[p0]", NODE + "[p1]"), (NODE + "[p0]",)),
+    # a frozen instance list is not satisfied by a bare report
+    ((NODE + "[p0]", NODE + "[p1]"), (NODE,)),
+    # an instance of a test that is not frozen bare is unexpected
+    ((NODE + "[p0]",), (NODE + "[p0]", NODE + "[p9]")),
+    # a whole frozen family missing still fails
+    ((NODE, "tests/test_a.py::test_b"), (NODE + "[p0]",)),
+    # an instance of an unfrozen test is unexpected
+    ((NODE,), (NODE + "[p0]", "tests/test_a.py::test_x[p0]")),
+])
+def test_coverage_stays_exact_outside_the_bare_frozen_case(tmp_path, frozen, reported):
+    result = accept(tmp_path, report_for(*reported), expected=frozen)
     assert "FINAL_TESTS_RC=0" not in result.stdout, result.stdout
 
 

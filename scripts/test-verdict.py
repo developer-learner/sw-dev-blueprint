@@ -92,13 +92,29 @@ def copy_report(dest: Path) -> None:
 
 
 def family(node_id: str) -> str:
-    """The stable family of a node-id: module + bare test name, any
-    parametrization suffix stripped (mirrors validate-plan.py _id_family).
-    test-nodeids may be AST-collected (bare `name`) while pytest reports each
-    instance (`name[p0]`, `name[p1]`) - the shape flips between freezes
-    (D-116/D-124), so coverage is compared per family, never per string."""
+    """Module + bare test name, any parametrization suffix stripped (mirrors
+    validate-plan.py _id_family)."""
     module, sep, name = node_id.rpartition("::")
     return (module + "::" + name.split("[", 1)[0]) if sep else node_id
+
+
+def coverage_gaps(ids: set[str], expected: set[str]) -> tuple[list[str], list[str]]:
+    """(missing, unexpected) between reported and frozen node-ids (D-189 as
+    amended by D-223). A frozen id with a parametrization suffix must be
+    reported exactly. A BARE frozen id is covered by itself or by any reported
+    instance of it (`name[p0]`): test-nodeids falls back to the static AST
+    shape when the sandbox collection falls short, and pytest reports every
+    parametrized instance (D-116/D-124). A reported id is expected when it is
+    frozen exactly or is an instance of a bare frozen id. Nothing else is
+    relaxed: a frozen instance that did not run is still missing."""
+    bare = {e for e in expected if family(e) == e}
+    instance_of = {i: family(i) for i in ids if family(i) != i}
+    covered_bare = set(instance_of.values())
+    missing = sorted(e for e in expected
+                     if e not in ids and not (e in bare and e in covered_bare))
+    unexpected = sorted(i for i in ids
+                        if i not in expected and instance_of.get(i) not in bare)
+    return missing, unexpected
 
 
 def expected_ids(selectors: list[str]) -> set[str]:
@@ -219,10 +235,10 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     failed_collectors = [c for c in collectors if c.get("outcome") == "failed"]
     if not tests and not failed_collectors:
         return emit(3, "NO_TESTS")
-    got, want = {family(i) for i in ids}, {family(e) for e in expected}
-    if not failed_collectors and got != want:
-        raise ValueError(f"frozen test coverage mismatch: missing={sorted(want - got)}, "
-                         f"unexpected={sorted(got - want)}")
+    missing, unexpected = coverage_gaps(set(ids), expected)
+    if not failed_collectors and (missing or unexpected):
+        raise ValueError(f"frozen test coverage mismatch: missing={missing}, "
+                         f"unexpected={unexpected}")
     failed, details = [], []
     tolerated = skip_tolerated()
     for t in tests:
