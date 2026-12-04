@@ -2383,6 +2383,37 @@ def compact_active_erd_context(erd_texts):
     return compact if len(compact.encode()) <= len(raw.encode()) else raw.rstrip()
 
 
+def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+    scope = []
+    for d in deltas:
+        scope += milestone_scope_ids(
+            contracts.get("test_mapping") or {},
+            d.get("changed_files", []),
+            d.get("changed_tests", []),
+            d.get("changed_tests_granularity", "file"), current_ids)
+    pins = dict(contracts.get("test_mapping") or {})
+    for _, body in erd_texts:
+        pins.update(_parse_mapping_pins(body))
+    owners = _family_mapping(pins)
+    runnable = set(scope)
+    if current_ids is not None:
+        # Completeness repair can add historical pin spellings. Emit the
+        # collected cases for a bare pin, or the bare AST id for a case pin.
+        by_family = {}
+        for n in current_ids:
+            by_family.setdefault(_id_family(n), set()).add(n)
+        runnable = set()
+        for n in scope:
+            family = _id_family(n)
+            if n in current_ids:
+                runnable.add(n)
+            elif n == family:
+                runnable.update(by_family.get(family, ()))
+            elif family in current_ids:
+                runnable.add(family)
+    return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
+
+
 def cmd_synthesize_plan(delta_paths):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
     complete decomposition — a verbatim coder brief for EVERY inventory file,
@@ -2499,17 +2530,8 @@ def cmd_synthesize_plan(delta_paths):
         if task_ids[f] in deps[f]:
             fail([f"--synthesize-plan: self-dependency in DAG prose for {f}"])
 
-    scope = []
-    for d in deltas:
-        scope += milestone_scope_ids(
-            contracts.get("test_mapping") or {},
-            d.get("changed_files", []),
-            d.get("changed_tests", []),
-            d.get("changed_tests_granularity", "file"), current_ids)
-    pins = dict(contracts.get("test_mapping") or {})
-    for _, body in erd_texts:
-        pins.update(_parse_mapping_pins(body))
-    unpinned = sorted(set(scope) - set(pins))
+    ownership = synthesis_ownership(deltas, contracts, erd_texts, current_ids)
+    unpinned = [n for n, owner in ownership.items() if not owner]
     if unpinned:
         fail(["--synthesize-plan: milestone node-id(s) with no ownership pin "
               f"in test_mapping or the delta's Test-to-file mapping: "
@@ -2529,8 +2551,7 @@ def cmd_synthesize_plan(delta_paths):
             "brief": briefs[f][1],
             "contracts": sorted(c for c in changed_contracts
                                 if cpins.get(c) == f),
-            "tests": sorted(n for n, owner in pins.items()
-                            if owner == f and n in set(scope)),
+            "tests": sorted(n for n, owner in ownership.items() if owner == f),
         })
     frozen_v = 1
     if VERSION.exists():

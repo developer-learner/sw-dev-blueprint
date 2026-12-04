@@ -21,6 +21,39 @@
 
 ## Decisions
 
+## D-225 — 2026-12-04 — Plan synthesis resolves test ownership by family and emits the runnable ids
+
+**Status:** APPROVED by the CEO 2026-12-04, after two independent reviews of
+the vortex v49 report (`tasks/REPORT-2026-12-04-freeze-vs-plan-pin-gap.md` in
+vortex). Aligns `--synthesize-plan` with D-124/D-134/D-178.
+
+**Decision:** `validate-plan.py` `synthesis_ownership()` is the single owner of
+"which milestone node-id goes to which task". Behaviour:
+- It builds the scope exactly as before (`milestone_scope_ids` over every
+  active delta).
+- It resolves each id's owner through `_family_mapping` over
+  `contracts.test_mapping` plus every active ERD-DELTA mapping. So a bare pin
+  owns its bracketed cases and a case pin owns its bare id. Conflicting owners
+  within one family still fail, as D-178 already requires.
+- It emits the ids the frozen collection actually holds: a bare scope id
+  expands to its collected cases, and a case id collapses to the bare id when
+  only that was collected.
+
+`cmd_synthesize_plan` uses it for both the refusal check (no owner) and task
+emission. Before this change the two used exact string membership
+independently.
+
+**Why:** the refusal check compared `set(scope) - set(pins)` by exact string.
+Meanwhile `milestone_scope_ids` expands a bare family into bracketed frozen
+ids. So a bare pin made synthesis refuse ids it did own. Making only the
+refusal check family-aware would have let synthesis succeed while task
+emission (`n in set(scope)` over raw pin keys) silently dropped those cases.
+Both reviewers caught that. One function now serves both uses, so they cannot
+diverge.
+
+**Do not suggest:** a family match on the refusal check alone (the silent-drop
+form above); last-wins resolution of two owners within one family (D-178).
+
 ## D-223 — 2026-12-04 — A bare frozen node-id is covered by its parametrized instances (narrow amend of D-189)
 
 **Status:** APPROVED by the CEO 2026-12-04, in two steps. The first version

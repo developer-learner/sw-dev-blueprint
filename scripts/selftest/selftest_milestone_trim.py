@@ -374,3 +374,16 @@ def test_zero_work_schema_allows_empty_arrays():
         (SCRIPTS / "schemas" / "plan.schema.json").read_text())
     assert "minItems" not in contracts_schema["properties"]["files"]
     assert "minItems" not in plan_schema["properties"]["tasks"]
+
+
+def test_synthesis_ownership_emits_current_collection_spelling():
+    vp = _load_validate_plan()
+    bare = "tests/test_api.py::test_model"
+    cases = {bare + "[a]", bare + "[b]"}
+    owner = "src/api.py"
+    delta = {"changed_files": [owner], "changed_tests": [bare],
+             "changed_tests_granularity": "function"}
+    for pin, current in [(bare, cases), (bare + "[a]", {bare})]:
+        assert vp.synthesis_ownership(
+            [delta], {"test_mapping": {pin: owner}}, [], current
+        ) == dict.fromkeys(current, owner)
