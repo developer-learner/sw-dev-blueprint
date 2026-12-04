@@ -70,6 +70,30 @@
 **Rough size:** Small
 **Depends on:** —
 
+
+### D-134 pin gate reads only the staged contracts' `test_mapping`
+**Priority:** P3
+**Why:** `refreeze.sh` passes `--test-mapping "$IN/contracts.json"` (the staged delta, line ~482), so a modified test whose pin lives only in the standing `contracts.json` (carried under D-136) is reported unpinned. It errs strict, never loose. Pass `$MERGED_CONTRACTS` (or `$APPROVED/contracts.json` when none are staged), as D-224's preview does. Found by the second review of vortex v49 (2026-12-04).
+**Rough size:** Small
+**Depends on:** —
+
+### Widened tests as verdict-only in synthesis (deferred option b, vortex v49 review)
+**Priority:** P3
+**Why:** synthesis would need pins only for tests whose own function changed, and run infra-widened siblings in the verdict like D-188's dependents, so freeze and plan agree by construction. Needs the DELTA to record widened tests separately from changed ones; inferring it from missing pins would recreate testchat v99 (an unpinned NEW test silently dropped). Check against `milestone_scope_ids`' "the mapping NEVER trims" and D-140's runnable scope. D-224's preview covers the practical gap meanwhile.
+**Rough size:** Medium
+**Depends on:** a decision record
+
+### Relabeled ids in a changed test file are recorded as retired (deferred option d)
+**Priority:** P3
+**Why:** D-124's relabel guard scopes retirements only for byte-identical files; vortex v49 recorded three `test_unsynthesizable_models_raise_with_a_reason[...]` cases as retired when AST fallback froze the bare family. False retirement only over-invalidates (conservative), but it also makes a delta non-planning-only (`validate-plan.py` ~2449), which turns a brief-only repair into an appending freeze. Do NOT suppress whenever the family survives: `[a],[b]` -> `[a]` is a real deletion an AST-fallback snapshot cannot rule out (both reviewers).
+**Rough size:** Medium
+**Depends on:** a way to know which cases survived (pytest collection at freeze)
+
+### D-224 preview limits
+**Priority:** P3
+**Why:** the preview checks only THIS freeze's changed tests and reads pins from the staged ERD-DELTA plus contracts, not earlier ERD-DELTAs of the same milestone (possible false warning); ids come from static collection, so runtime-generated tests escape it. Revisit if either shows up in a run.
+**Rough size:** Small
+**Depends on:** a run that shows it
 ---
 
 ## Parked (CEO decisions)
