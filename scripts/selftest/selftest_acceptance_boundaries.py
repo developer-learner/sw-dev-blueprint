@@ -135,6 +135,21 @@ def test_targeted_acceptance_requires_only_selected_frozen_ids(tmp_path):
     assert "FINAL_TESTS_RC=0" in result.stdout, (result.stdout, result.stderr)
 
 
+@pytest.mark.parametrize("frozen,reported", [
+    ((NODE,), (NODE + "[p0]", NODE + "[p1]")),   # AST-frozen bare id, pytest instances
+    ((NODE + "[p0]", NODE + "[p1]"), (NODE,)),   # the reverse flip (D-116/D-124)
+])
+def test_acceptance_matches_parametrized_ids_by_family(tmp_path, frozen, reported):
+    result = accept(tmp_path, report_for(*reported), expected=frozen)
+    assert "FINAL_TESTS_RC=0" in result.stdout, (result.stdout, result.stderr)
+
+
+def test_family_match_still_rejects_a_missing_family(tmp_path):
+    result = accept(tmp_path, report_for(NODE + "[p0]"),
+                    expected=(NODE, "tests/test_a.py::test_b"))
+    assert "FINAL_TESTS_RC=0" not in result.stdout, result.stdout
+
+
 def plan_for(work, target):
     approved = work / "scripts/.approved"
     approved.mkdir(parents=True)
