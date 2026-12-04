@@ -6873,6 +6873,40 @@ def _run_refreeze_install(repo):
     )
 
 
+def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo):
+    """D-224 wiring, the vortex v49 shape through the real refreeze.sh: a
+    module-level edit plus one pinned body edit widens the delta to the whole file.
+    D-134's pin gate passes (only the edited function must pin), and the
+    preview names each sibling synthesis would refuse, before anything is
+    applied. Warning only: the preview still completes green."""
+    repo = freezable_repo
+    carried = repo / "tests" / "test_carried.py"
+    body = "".join(f"def test_{n}():\n    assert True\n\n\n"
+                   for n in ("carried", "sib_a", "sib_b"))
+    carried.write_text("LIMIT = 1\n\n\n" + body)
+    (repo / "scripts/.approved/test-nodeids").write_text("".join(
+        f"tests/test_carried.py::test_{n}\n" for n in ("carried", "sib_a", "sib_b")))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "carried siblings"], cwd=repo, check=True)
+    staged = repo / "scripts/.approved/incoming/tests/test_carried.py"
+    staged.write_text("LIMIT = 2\n\n\n" + body.replace(
+        "assert True", "assert 1 == 1", 1))
+    erd = repo / "scripts/.approved/incoming/ERD-DELTA.md"
+    erd.write_text(erd.read_text() + "* `tests/test_carried.py::test_carried`\n"
+                   "    -> `src/app.py`\n")
+    r = subprocess.run(
+        ["bash", "scripts/refreeze.sh", "--diff", "scripts/.approved/incoming"],
+        cwd=repo, capture_output=True, text=True)
+    combined = r.stdout + r.stderr
+    assert "PREVIEW ONLY — nothing was applied" in combined, combined
+    warned = [ln for ln in r.stderr.splitlines()
+              if ln.startswith("WARNING: synthesis ownership:")]
+    assert sorted(warned) == [
+        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_a: no ownership pin",
+        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_b: no ownership pin",
+    ], combined
+
+
 def test_refreeze_collection_is_sandboxed_and_confined(freezable_repo):
     """Parametrized ids expand in the sandbox, while a test-shaped archive
     outside tests/ can never enter the frozen oracle."""

@@ -2414,6 +2414,34 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
     return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
 
 
+def preview_synthesis_pins(root, contracts_path, erd, *files):
+    """Freeze-time advisory (D-224): print the node-ids this freeze puts in
+    synthesis scope that `--synthesize-plan` could not place on a task — no
+    ownership pin, or a pin whose owner is outside the inventory. Warnings
+    only: D-134's pin gate stays the hard freeze decision. `contracts_path` is
+    the merged contracts (or the standing ones when none are staged), so
+    carried test_mapping pins and the current inventory both count. Scope is
+    THIS freeze's changed tests only: earlier freezes of the same milestone
+    were previewed when they froze."""
+    from refreeze_delta import compute_test_delta, static_nodeids
+
+    root = Path(root)
+    contracts = load_json(Path(contracts_path), "preview contracts")
+    current = static_nodeids(root)
+    old_sources = {f: Path(f).read_text() for f in files if Path(f).is_file()}
+    new_sources = {f: (root / f).read_text() for f in files if (root / f).is_file()}
+    changed, _ = compute_test_delta(set(), current, set(files), set(), old_sources, new_sources)
+    delta = {"changed_files": contracts.get("changed_files", []),
+             "changed_tests": changed, "changed_tests_granularity": "function"}
+    body = Path(erd).read_text() if Path(erd).is_file() else ""
+    ownership = synthesis_ownership([delta], contracts, [(None, body)], current)
+    inventory = set(contracts.get("files", []))
+    for n, owner in ownership.items():
+        if owner not in inventory:
+            reason = f"owner {owner} outside this freeze's inventory" if owner else "no ownership pin"
+            print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
+
+
 def cmd_synthesize_plan(delta_paths):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
     complete decomposition — a verbatim coder brief for EVERY inventory file,
@@ -3088,6 +3116,9 @@ def cmd_repair_contracts(plan_path=None):
 
 
 def main(argv):
+    if argv[:1] == ["--preview-synthesis-pins"]:
+        preview_synthesis_pins(*argv[1:])
+        return
     if not argv:
         plan, _ = validate()
         print("plan ok")

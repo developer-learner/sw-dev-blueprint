@@ -376,6 +376,35 @@ def test_zero_work_schema_allows_empty_arrays():
     assert "minItems" not in plan_schema["properties"]["tasks"]
 
 
+def test_import_widened_siblings_warn_before_apply(tmp_path, monkeypatch, capsys):
+    vp = _load_validate_plan()
+    monkeypatch.chdir(tmp_path)
+    path = Path("tests/test_api.py")
+    path.parent.mkdir()
+    old = "import os\n" + "".join(
+        f"def test_{name}():\n    assert 1\n"
+        for name in ("build", "discover", "schema", "list"))
+    path.write_text(old)
+    preview = Path("preview")
+    (preview / path.parent).mkdir(parents=True)
+    (preview / path).write_text(old.replace("import os", "import sys").replace(
+        "assert 1", "assert 2", 1))
+    mapping = {f"{path}::test_build": "src/api.py",
+               f"{path}::test_schema": "src/old.py"}
+    contracts = Path("merged.json")
+    contracts.write_text(json.dumps({"files": ["src/api.py"], "test_mapping": mapping}))
+    erd = Path("ERD-DELTA.md")
+    erd.write_text(f"## Test-to-file mapping\n* `{path}::test_list` -> `src/api.py`\n")
+    assert not refreeze_delta.pin_gate_violations(
+        [str(path)], {str(path): old}, {str(path): (preview / path).read_text()},
+        mapping, erd.read_text())
+    vp.preview_synthesis_pins(preview, contracts, erd, str(path))
+    warnings = capsys.readouterr().err.splitlines()
+    assert len(warnings) == 2
+    assert "test_discover: no ownership pin" in warnings[0]
+    assert "test_schema: owner src/old.py outside" in warnings[1]
+
+
 def test_synthesis_ownership_emits_current_collection_spelling():
     vp = _load_validate_plan()
     bare = "tests/test_api.py::test_model"

@@ -21,6 +21,73 @@
 
 ## Decisions
 
+## D-224 — 2026-12-04 — Freeze-time synthesis ownership preview (advisory)
+
+**Status:** APPROVED by the CEO 2026-12-04 (same review as D-225). Adds an
+advisory alongside D-134; it does not change D-134.
+
+**Decision:** `refreeze.sh` runs
+`validate-plan.py --preview-synthesis-pins <preview tree> <contracts> <erd> <changed test files>`
+after D-134's pin gate, before the diff is built. So it runs on `--diff` and
+on apply alike.
+
+Inputs:
+- `<contracts>` is the merged contracts, or the standing ones when none are
+  staged (`$INV4_CONTRACTS`). That way carried `test_mapping` pins and the
+  current inventory both count.
+- `<erd>` is the staged ERD-DELTA (ERD.md on a v1 freeze).
+
+What it does:
+- It computes this freeze's changed tests the way the DELTA producer does
+  (`compute_test_delta`, including its infra-level whole-file fallback).
+- It reads node-ids from the post-overlay tree with the same static
+  collector the apply path uses. That collector is moved into
+  `refreeze_delta.py static-nodeids`, unchanged in behaviour.
+- It resolves ownership with D-225's `synthesis_ownership`.
+- It prints one `WARNING: synthesis ownership:` line per id that synthesis
+  could not place: either no owner, or an owner outside the inventory.
+
+It never fails the freeze. If the preview itself cannot finish, refreeze
+prints a warning and continues.
+
+**Why:** vortex v49.
+- D-134 correctly passed a freeze whose test file had a module-level edit
+  plus one pinned body edit. D-134 grandfathers infra-widened siblings by
+  design.
+- The DELTA producer still recorded all four tests of that file.
+- `--synthesize-plan` then refused the three unpinned siblings on every run,
+  and the EM was called instead. Run 3 halted on two bad EM plans.
+- Nothing at freeze time said so. Even after D-225, an id with no owner, or
+  one owned outside the inventory, cannot be placed.
+- The preview tells the TPM before the first run, so they can add the pins.
+  Two independent reviews recommended exactly this and confirmed the
+  analysis.
+
+**Limits, accepted:**
+- Scope is THIS freeze's changed tests. Earlier freezes of the same milestone
+  were previewed when they froze. Pins from earlier ERD-DELTAs of the
+  milestone are not read, so a re-changed test pinned only there can warn
+  falsely; it is a warning, not a halt.
+- Ids come from static collection, so tests pytest generates at runtime
+  (beyond parametrize) can escape the preview.
+
+**Selftests:**
+- `selftest_milestone_trim.py`:
+  - `test_import_widened_siblings_warn_before_apply`: no owner, and an owner
+    outside the inventory.
+  - `test_synthesis_ownership_emits_current_collection_spelling`: D-225.
+- `selftest_gates.py` `test_refreeze_diff_warns_on_import_widened_unpinned_siblings`
+  runs the v49 shape through the real `refreeze.sh --diff`.
+- A replay on the real vortex v49 freeze warns on exactly the three ids that
+  synthesis refused.
+
+**Do not suggest:**
+- Making the preview a hard gate. D-134's "Do not suggest" forbids gating
+  infra-fallback scopes; a whole-file fixture edit would halt every freeze.
+- Folding it into D-134's pin gate. That gate's hard semantics for new and
+  modified functions stay as they are.
+- Running it post-apply only. It would then cost a second freeze, as v50 did.
+
 ## D-225 — 2026-12-04 — Plan synthesis resolves test ownership by family and emits the runnable ids
 
 **Status:** APPROVED by the CEO 2026-12-04, after two independent reviews of

@@ -488,6 +488,13 @@ if ! python3 "$PLANE_DIR/scripts/refreeze_delta.py" pin-gate "${PIN_GATE_ARGS[@]
 fi
 
 # --- Build the full diff (deterministic — its hash is the approval token) ---
+# Advisory on both preview and apply, using the post-overlay suite.
+SYNTH_ERD="$IN/ERD-DELTA.md"
+if [ "$V" -eq 0 ] && [ ! -f "$SYNTH_ERD" ]; then SYNTH_ERD="$IN/ERD.md"; fi
+python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-synthesis-pins \
+  "$PREVIEW" "$INV4_CONTRACTS" "$SYNTH_ERD" $CHANGED_TEST_FILES \
+  || echo "WARNING: could not finish the synthesis ownership preview" >&2
+
 DIFF_FILE=".pipeline-state/refreeze-pending.diff"
 mkdir -p .pipeline-state
 show_diff() {  # $1 current-path  $2 incoming-path
@@ -794,25 +801,7 @@ done
 # AST collection remains the non-executing fallback when imports are not yet
 # buildable; generated tests never execute on the operator's host.
 echo "collecting test node-ids..."
-AST_NODEIDS=$(python3 - <<'PYEOF'
-import ast
-from pathlib import Path
-out = []
-for f in sorted(Path("tests").rglob("*.py")):
-    name = f.name
-    if not (name.startswith("test_") or name.endswith("_test.py")):
-        continue
-    tree = ast.parse(f.read_text(), filename=str(f))
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            out.append(f"{f}::{node.name}")
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            for m in node.body:
-                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
-                    out.append(f"{f}::{node.name}::{m.name}")
-print("\n".join(out))
-PYEOF
-)
+AST_NODEIDS=$(python3 "$PLANE_DIR/scripts/refreeze_delta.py" static-nodeids)
 AST_COUNT=$(printf '%s\n' "$AST_NODEIDS" | grep -c '::' || true)
 if [ "$AST_COUNT" -eq 0 ]; then
   die "AST found no test functions in tests/ — a frozen spec without a suite cannot gate anything"

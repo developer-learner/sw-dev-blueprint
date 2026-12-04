@@ -132,6 +132,15 @@ def _test_nodes(tree: ast.Module) -> dict[str, ast.AST]:
     return nodes
 
 
+def static_nodeids(root: Path) -> set[str]:
+    ids = set()
+    for path in (root / "tests").rglob("*.py"):
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            tree = ast.parse(path.read_text(), filename=str(path))
+            ids.update(f"{path.relative_to(root)}{suffix}" for suffix in _test_nodes(tree))
+    return ids
+
+
 def function_changes(
     file_path: str,
     old_src: str,
@@ -355,6 +364,9 @@ def _lines(p: str) -> list[str]:
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "pin-gate":
         return cmd_pin_gate(argv[2:])
+    if argv[1] == "static-nodeids":
+        print("\n".join(sorted(static_nodeids(Path(".")))))
+        return 0
     new_v, nodeids_path = int(argv[1]), argv[2]
     contracts_staged = argv[3] == "1"
 
