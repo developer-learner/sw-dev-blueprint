@@ -390,6 +390,32 @@ set_tstat()   { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 
+# BEGIN D-227 rejected-plan set-aside (selftest extracts this function)
+# A plan-budget halt must leave the tree as the next pre-flight requires it:
+# clean. The rejected plan (never valid, so never committed as a [plan]) is
+# copied into the run's log dir as evidence, and tasks/plan.json goes back to
+# its committed version — or away, when no plan was ever committed. Leaving it
+# dirty made the next run refuse with "working tree not clean" (masterlist,
+# 2026-12-05). The halt itself is unchanged.
+set_aside_rejected_plan() {
+  [ -n "$(git status --porcelain -- tasks/plan.json 2>/dev/null)" ] || return 0
+  local kept="$LOG_DIR/plan-rejected-$(date -u +%Y%m%dT%H%M%SZ).json"
+  mkdir -p "$LOG_DIR"
+  if [ -f tasks/plan.json ]; then
+    cp tasks/plan.json "$kept" || die "could not keep the rejected plan at $kept"
+  else
+    kept="(none — tasks/plan.json was deleted)"
+  fi
+  if git cat-file -e HEAD:tasks/plan.json 2>/dev/null; then
+    git checkout -q HEAD -- tasks/plan.json
+  else
+    git rm -q --cached --ignore-unmatch -- tasks/plan.json >/dev/null 2>&1 || true
+    rm -f tasks/plan.json
+  fi
+  echo "rejected plan kept at $kept; tasks/plan.json restored to its committed version (the next run needs a clean tree)"
+}
+# END D-227 rejected-plan set-aside
+
 # BEGIN D-113 prior-spec resolution (selftest extracts this function)
 resolve_last_spec_version() {
   local last_v
@@ -2007,6 +2033,7 @@ $audit" "-"
         finalize_batch
       fi
       FAULT_ROLE="em"
+      set_aside_rejected_plan
   die "plan invalid after $revs EM revisions — halting for the human (Rule 4).
   The D-79 spec audit found no unsatisfiable contract, so the spec is not
   provably at fault — the ladder's actor path (EM model quality, prompt, or a

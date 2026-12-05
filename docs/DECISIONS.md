@@ -21,6 +21,31 @@
 
 ## Decisions
 
+## D-227 — 2026-12-05 — A plan-budget halt sets the rejected plan aside
+
+**Status:** Conductor decision 2026-12-05 (hygiene; the halt itself is
+unchanged). Open for CEO review.
+
+**Decision:** When `ensure_plan` exhausts the EM revision budget, the shell
+copies the rejected `tasks/plan.json` into `.pipeline-state/logs/plan-rejected-<UTC>.json`
+and restores `tasks/plan.json` to its committed version, or removes it when no
+plan was ever committed. Then it halts as before: same message, same D-79
+audit and escalation bundle, same exit.
+
+**Reason:** masterlist v2 (2026-12-05): the halt left the EM's rejected plan
+uncommitted in the tree. The next pre-flight then refused with "working tree
+not clean" until someone reverted it by hand. A rejected plan never passed the
+gate, so it is not a `[plan]`. It is evidence, and evidence lives in the run log.
+
+**Alternatives considered:** (a) Commit it — rejected: a `[plan]` commit
+states that the plan passed the gate, and history would then hold an invalid
+plan that the next run reads as its prior plan (subtree mode). (b) Leave it and
+have pre-flight ignore `tasks/plan.json` — rejected: the clean-tree check
+protects lane attribution (testchat M2), and weakening it is a gate change.
+
+**Do not suggest:** committing a rejected plan; exempting `tasks/` from the
+pre-flight clean-tree check.
+
 ## D-226 — 2026-12-05 — The first milestone's delta baseline is v0
 
 **Status:** Conductor fix 2026-12-05 of a D-113 defect, found on the first

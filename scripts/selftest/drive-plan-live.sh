@@ -120,6 +120,7 @@ eval "$(extract contract_ids)"
 eval "$(extract plan_revisions_used)"
 eval "$(extract plan_subtree_prepare)"
 eval "$(extract ensure_plan)"
+eval "$(extract set_aside_rejected_plan)"
 eval "$(extract package_escalation)"
 eval "$(extract finalize_batch)"
 

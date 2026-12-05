@@ -11101,3 +11101,90 @@ def test_first_milestone_missing_v1_delta_fails_closed(tmp_path):
     r = _run_first_milestone_range(repo, 2)
     assert r.returncode != 0
     assert "missing" in r.stderr and "DELTA-v1.json" in r.stderr
+
+
+# --- D-227: a plan-budget halt leaves a clean tree ---------------------------
+# masterlist (2026-12-05): the halted run left the EM's rejected plan in
+# tasks/plan.json, uncommitted, and the next pre-flight refused with "working
+# tree not clean". The REAL helper is extracted from orchestrate.sh.
+
+def _run_set_aside(repo):
+    helper = _orchestrate_block(
+        "# BEGIN D-227 rejected-plan set-aside (selftest extracts this function)\n",
+        "# END D-227 rejected-plan set-aside")
+    env = {**os.environ, "LOG_DIR": str(repo / ".pipeline-state" / "logs")}
+    script = f"""set -euo pipefail
+die() {{ echo "FAIL: $*" >&2; exit 1; }}
+{helper}
+set_aside_rejected_plan
+"""
+    return subprocess.run(["bash", "-c", script], cwd=repo,
+                          capture_output=True, text=True, env=env)
+
+
+def _git_repo(tmp_path):
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True,
+                       capture_output=True)
+    git("init", "-q")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    (tmp_path / ".gitignore").write_text(".pipeline-state/\n")
+    (tmp_path / "tasks").mkdir()
+    return git
+
+
+def _porcelain(repo):
+    return subprocess.run(["git", "status", "--porcelain"], cwd=repo,
+                          capture_output=True, text=True, check=True).stdout
+
+
+def test_rejected_plan_is_kept_and_committed_plan_restored(tmp_path):
+    git = _git_repo(tmp_path)
+    plan = tmp_path / "tasks" / "plan.json"
+    plan.write_text('{"version": 1, "tasks": ["committed"]}\n')
+    git("add", "-A")
+    git("commit", "-q", "-m", "[plan] validated")
+    plan.write_text('{"version": 2, "tasks": []}\n')       # EM's rejected emit
+
+    r = _run_set_aside(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert _porcelain(tmp_path) == ""
+    assert plan.read_text() == '{"version": 1, "tasks": ["committed"]}\n'
+    kept = list((tmp_path / ".pipeline-state" / "logs").glob("plan-rejected-*.json"))
+    assert len(kept) == 1
+    assert kept[0].read_text() == '{"version": 2, "tasks": []}\n'
+
+
+def test_rejected_first_plan_is_removed_when_none_was_committed(tmp_path):
+    git = _git_repo(tmp_path)
+    (tmp_path / "tasks" / "CURRENT.md").write_text("notes\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "seed")
+    (tmp_path / "tasks" / "plan.json").write_text('{"tasks": []}\n')
+
+    r = _run_set_aside(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert _porcelain(tmp_path) == ""
+    assert not (tmp_path / "tasks" / "plan.json").exists()
+    assert list((tmp_path / ".pipeline-state" / "logs").glob("plan-rejected-*.json"))
+
+
+def test_clean_plan_is_left_alone(tmp_path):
+    git = _git_repo(tmp_path)
+    plan = tmp_path / "tasks" / "plan.json"
+    plan.write_text('{"version": 1}\n')
+    git("add", "-A")
+    git("commit", "-q", "-m", "[plan] validated")
+
+    r = _run_set_aside(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    assert not (tmp_path / ".pipeline-state").exists()
+
+
+def test_plan_budget_halt_sets_the_plan_aside_before_dying():
+    """The helper is wired into the plan-budget halt, right before its die."""
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    halt = source.index('die "plan invalid after $revs EM revisions')
+    assert "set_aside_rejected_plan" in source[halt - 200:halt]
