@@ -21,6 +21,41 @@
 
 ## Decisions
 
+## D-226 — 2026-12-05 — The first milestone's delta baseline is v0
+
+**Status:** Conductor fix 2026-12-05 of a D-113 defect, found on the first
+builder-targeted greenfield run (masterlist). Amends D-113. Open for CEO review.
+
+**Decision:** `orchestrate.sh` `resolve_delta_baseline` owns
+`delta_baseline_spec`. While `.pipeline-completions.json` records no success,
+the baseline is **0**, so the active range is v1..frozen. After a success it is
+the last successful spec, as before. A stored v0 baseline next to a recorded
+success halts, as does any malformed baseline. `LAST_V` (and with it
+`SPEC_ADVANCED`, restore and reset) is unchanged.
+
+**Reason:** with no task state and no ledger, `resolve_last_spec_version` falls
+back to the current freeze. That is right for `SPEC_ADVANCED`, but the baseline
+inherited it. The first run therefore recorded v1 as its own baseline, and after
+a mid-milestone re-freeze to v2 the active range was v2 only. v1's inventory,
+briefs and test scope dropped out, synthesis failed with "empty active
+inventory conflicts with runnable tests", and the EM could not recover.
+masterlist worked around it with three restatement freezes (v3–v5). Freezes made
+before an app's very first run were lost the same way. Vortex never hit it
+because every re-freeze there followed a success.
+
+**Consequence:** a re-freeze during the first milestone resets every task the
+v1..vN range touches, including tasks already done at v1. That is the D-113
+rule for skipped freezes after a success, applied to the first milestone.
+
+**Alternatives considered:** (a) Make `resolve_last_spec_version` return 0 —
+rejected: it would arm `SPEC_ADVANCED` and the reset on every first run, and it
+would break the subtree re-plan's `prior_v >= 1` guard. (b) Infer "first
+milestone" from the absence of a `[success]` commit — rejected for the reason
+D-113 gives (the tracked ledger is the authority, not commit subjects).
+
+**Do not suggest:** defaulting the baseline to the current freeze when no
+success exists; accepting a v0 baseline once a success is recorded.
+
 ## D-224 — 2026-12-04 — Freeze-time synthesis ownership preview (advisory)
 
 **Status:** APPROVED by the CEO 2026-12-04 (same review as D-225). Adds an
@@ -2058,6 +2093,9 @@ note above).
 > Otherwise a clean rebuild at a doc-only errata freeze can collapse planning
 > to an empty newest delta, producing an empty node-id scope and acceptance-free
 > B3 tasks even though earlier unfinished freezes contain the work.
+
+> **Amended 2026-12-05 by D-226:** before an app's first success the delta
+> baseline is v0 (range v1..frozen), not the current freeze.
 
 **Reason:** D-108 correctly ordered restore before delta invalidation, but D-99's success cleanup deleted the runtime version used to arm that invalidation. The fallback silently set the missing prior version equal to the new frozen version, so `SPEC_ADVANCED=0`; a partial checkpoint could also retain only that version after losing every task marker. A one-file mechanical re-plan can preserve an affected task's exact fingerprint when test content changes under the same node-id; D-108 could then restore it as done and skip the affected-task reset. A first correction that considered only the newest delta still failed when more than one freeze elapsed after success; advancing runtime `spec_version` after the first reset then lost that wider range on retry. Separately recomputing D-65 scope could fail open, while caching it across a later decomposition revision made it stale. The full suite remained a backstop, but legitimate implementation work was misrouted into drift/escalation instead of reaching the coder.
 

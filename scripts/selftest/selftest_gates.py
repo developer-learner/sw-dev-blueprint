@@ -10861,3 +10861,207 @@ def test_engineering_constitution_projections_are_delivered():
     tpm = (root / "docs" / "TPM-ROLE.md").read_text()
     assert "engineering-constitution TPM projection" in tpm, \
         "TPM projection missing from TPM-ROLE.md"
+
+
+# --- D-226: the first milestone's delta baseline is v0 ----------------------
+# Before an app's first [success] there is no completion ledger entry. The
+# delta baseline used to fall back to the current freeze, so the first run
+# recorded v1 as its own baseline; after a mid-milestone re-freeze the active
+# range was v2 only and v1's inventory, briefs and test scope fell out of
+# planning ("empty active inventory conflicts with runnable tests" —
+# masterlist, 2026-12-05). These tests run the REAL resolver, baseline and
+# active-range blocks extracted from orchestrate.sh, then the real synthesis.
+
+def _orchestrate_block(begin, end):
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    return source.split(begin, 1)[1].split(end, 1)[0]
+
+
+def _run_first_milestone_range(repo, frozen_v, *, rebuild=False):
+    """Resolve LAST_V, the delta baseline and the active range exactly as
+    orchestrate.sh does, persisting delta_baseline_spec like the real run."""
+    resolver = _orchestrate_block(
+        "# BEGIN D-113 prior-spec resolution (selftest extracts this function)\n",
+        "# END D-113 prior-spec resolution")
+    baseline = _orchestrate_block(
+        "# BEGIN D-226 delta baseline resolution (selftest extracts this function)\n",
+        "# END D-226 delta baseline resolution")
+    active_range = _orchestrate_block(
+        "# BEGIN D-113 active-delta range (selftest extracts this block)\n",
+        "# END D-113 active-delta range")
+    env = {
+        **os.environ,
+        "STATE_DIR": str(repo / ".pipeline-state"),
+        "TASK_STATE": str(repo / ".pipeline-state" / "tasks"),
+        "COMPLETION_LEDGER": str(repo / ".pipeline-completions.json"),
+        "COMPLETION_LEDGER_TOOL": str(COMPLETION_LEDGER),
+        "APPROVED": str(repo / "scripts" / ".approved"),
+        "FROZEN_V": str(frozen_v),
+        "SWBP_REBUILD_FROM_SCRATCH": "1" if rebuild else "0",
+    }
+    script = f"""set -euo pipefail
+mkdir -p "$TASK_STATE"
+read_state() {{ [ -f "$STATE_DIR/$1" ] && cat "$STATE_DIR/$1" || true; }}
+write_state() {{ printf '%s\\n' "$2" > "$STATE_DIR/$1"; }}
+die() {{ echo "FAIL: $*" >&2; exit 1; }}
+{resolver}
+{baseline}
+LAST_V=$(resolve_last_spec_version)
+DELTA_BASELINE_V=$(resolve_delta_baseline)
+write_state delta_baseline_spec "$DELTA_BASELINE_V"
+{active_range}
+echo "LAST_V=$LAST_V"
+echo "BASELINE=$DELTA_BASELINE_V"
+printf 'DELTA=%s\\n' "${{ACTIVE_DELTA_FILES[@]##*/}}"
+"""
+    return subprocess.run(["bash", "-c", script], cwd=repo,
+                          capture_output=True, text=True, env=env)
+
+
+def _first_milestone_repo(tmp_path):
+    """v1 builds src/a.py + src/b.py with verbatim briefs; v2 is a test-only
+    repair (one changed test, empty inventory) — the masterlist v2 shape."""
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "contracts.json").write_text(json.dumps(SYNTH_CONTRACTS))
+    (approved / "VERSION").write_text("1\n")
+    (approved / "ERD-DELTA-v1.md").write_text(_synth_erd())
+    (approved / "DELTA-v1.json").write_text(json.dumps({
+        "changed_files": ["src/a.py", "src/b.py"],
+        "inventory_files": ["src/a.py", "src/b.py"],
+        "changed_tests": ["tests/test_a.py::test_one",
+                          "tests/test_b.py::test_two"],
+        "changed_tests_granularity": "function",
+        "changed_contract_ids": ["route-items", "src.a"],
+        "retired_tests": [],
+    }))
+    return tmp_path
+
+
+def _refreeze_test_only_v2(repo):
+    approved = repo / "scripts" / ".approved"
+    (approved / "VERSION").write_text("2\n")
+    (approved / "ERD-DELTA-v2.md").write_text(
+        "# ERD-DELTA\n\nTest repair only: test_two's fixture data changed.\n")
+    (approved / "DELTA-v2.json").write_text(json.dumps({
+        "changed_files": [],
+        "inventory_files": [],
+        "changed_tests": ["tests/test_b.py::test_two"],
+        "changed_tests_granularity": "function",
+        "changed_contract_ids": [],
+        "retired_tests": [],
+    }))
+
+
+def _parse_range(stdout):
+    out = dict(line.split("=", 1) for line in stdout.splitlines()
+               if line.startswith(("LAST_V=", "BASELINE=")))
+    out["DELTA"] = [line.split("=", 1)[1] for line in stdout.splitlines()
+                    if line.startswith("DELTA=")]
+    return out
+
+
+def test_first_milestone_refreeze_keeps_v1_scope_in_planning(tmp_path):
+    """v1 run (no success yet) → halt → v2 re-freeze → the active range is
+    v1..v2 and the real synthesis plans v1's inventory with v1's briefs."""
+    repo = _first_milestone_repo(tmp_path)
+
+    first = _run_first_milestone_range(repo, 1)
+    assert first.returncode == 0, first.stderr
+    got = _parse_range(first.stdout)
+    assert got["BASELINE"] == "0"
+    assert got["DELTA"] == ["DELTA-v1.json"]   # unchanged for a v1-only run
+    # The v1 run did work, then halted: a live checkpoint at spec v1.
+    state = repo / ".pipeline-state"
+    (state / "spec_version").write_text("1\n")
+    (state / "tasks" / "T1.status").write_text("done\n")
+
+    _refreeze_test_only_v2(repo)
+    second = _run_first_milestone_range(repo, 2)
+    assert second.returncode == 0, second.stderr
+    got = _parse_range(second.stdout)
+    assert got["LAST_V"] == "1"                # spec advanced: reset is armed
+    assert got["BASELINE"] == "0"
+    assert got["DELTA"] == ["DELTA-v1.json", "DELTA-v2.json"]
+
+    approved = "scripts/.approved"
+    synth = run_synthesize(repo, f"{approved}/DELTA-v1.json",
+                           f"{approved}/DELTA-v2.json")
+    assert synth.returncode == 0, synth.stderr
+    plan = json.loads(synth.stdout)
+    assert plan["erd_version"] == 2
+    assert [t["file"] for t in plan["tasks"]] == ["src/a.py", "src/b.py"]
+    assert plan["tasks"][0]["brief"] == SYNTH_BRIEF_A
+    assert plan["tasks"][1]["tests"] == ["tests/test_b.py::test_two"]
+
+    # The pre-D-226 range (v2 only) is the masterlist failure — pin it so the
+    # test above provably guards the defect, not a lucky fixture.
+    old = run_synthesize(repo, f"{approved}/DELTA-v2.json")
+    assert old.returncode != 0
+    assert "empty active inventory conflicts with runnable tests" in old.stderr
+
+
+def test_freezes_before_first_run_are_all_in_scope(tmp_path):
+    """Several freezes before the very first run (no state, no ledger) all
+    belong to the first milestone, not only the newest."""
+    repo = _first_milestone_repo(tmp_path)
+    _refreeze_test_only_v2(repo)
+    r = _run_first_milestone_range(repo, 2)
+    assert r.returncode == 0, r.stderr
+    got = _parse_range(r.stdout)
+    assert got["BASELINE"] == "0"
+    assert got["DELTA"] == ["DELTA-v1.json", "DELTA-v2.json"]
+
+
+def test_first_milestone_rebuild_from_scratch_starts_at_v1(tmp_path):
+    """A from-scratch rebuild ignores the runtime checkpoint; with no success
+    on record its range still starts at v1."""
+    repo = _first_milestone_repo(tmp_path)
+    _refreeze_test_only_v2(repo)
+    state = repo / ".pipeline-state"
+    state.mkdir()
+    (state / "delta_baseline_spec").write_text("2\n")
+    r = _run_first_milestone_range(repo, 2, rebuild=True)
+    assert r.returncode == 0, r.stderr
+    assert _parse_range(r.stdout)["DELTA"] == ["DELTA-v1.json", "DELTA-v2.json"]
+
+
+def test_after_a_success_the_baseline_is_the_ledger_version(tmp_path):
+    """Once a success is recorded the baseline is that spec, never v0."""
+    _completion_fixture(tmp_path)
+    recorded = _run_completion(tmp_path, "record")        # success at v1
+    assert recorded.returncode == 0, (recorded.stdout, recorded.stderr)
+    shutil.rmtree(tmp_path / ".pipeline-state")            # success cleanup
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "DELTA-v2.json").write_text("{}\n")
+    r = _run_first_milestone_range(tmp_path, 2)
+    assert r.returncode == 0, r.stderr
+    got = _parse_range(r.stdout)
+    assert got["BASELINE"] == "1"
+    assert got["DELTA"] == ["DELTA-v2.json"]
+
+
+def test_v0_baseline_with_a_recorded_success_fails_closed(tmp_path):
+    """A v0 baseline is valid only while no success exists; a stale v0 next
+    to a recorded success would re-plan every historical freeze — halt."""
+    _completion_fixture(tmp_path)
+    recorded = _run_completion(tmp_path, "record")
+    assert recorded.returncode == 0, (recorded.stdout, recorded.stderr)
+    (tmp_path / ".pipeline-state" / "delta_baseline_spec").write_text("0\n")
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "DELTA-v2.json").write_text("{}\n")
+    r = _run_first_milestone_range(tmp_path, 2)
+    assert r.returncode != 0
+    assert "contradicts the recorded success at v1" in r.stderr
+
+
+def test_first_milestone_missing_v1_delta_fails_closed(tmp_path):
+    """The v1..vN range is never guessed through: a missing delta halts."""
+    repo = _first_milestone_repo(tmp_path)
+    _refreeze_test_only_v2(repo)
+    (repo / "scripts" / ".approved" / "DELTA-v1.json").unlink()
+    r = _run_first_milestone_range(repo, 2)
+    assert r.returncode != 0
+    assert "missing" in r.stderr and "DELTA-v1.json" in r.stderr

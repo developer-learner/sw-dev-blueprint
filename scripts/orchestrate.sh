@@ -421,6 +421,39 @@ resolve_last_spec_version() {
 }
 # END D-113 prior-spec resolution
 
+# BEGIN D-226 delta baseline resolution (selftest extracts this function)
+# The active milestone range is (baseline, FROZEN_V]. After a success the
+# baseline is the last successful spec (LAST_V). Before an app's FIRST success
+# there is no successful spec: the baseline is v0, so the range starts at v1
+# and a re-freeze mid-milestone (or several freezes before the first run)
+# keeps v1's inventory, briefs and test scope. Falling back to LAST_V here
+# made the first run record v1 as its own baseline and dropped v1 from
+# planning after any re-freeze (masterlist, 2026-12-05). v0 is valid only
+# while the completion ledger holds no success.
+resolve_delta_baseline() {
+  local baseline="" prior_success=0
+  if [ -f "$COMPLETION_LEDGER" ]; then
+    prior_success=$(python3 "$COMPLETION_LEDGER_TOOL" latest \
+      --ledger "$COMPLETION_LEDGER") \
+      || die "durable completion ledger could not supply the prior spec version"
+  fi
+  if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != "1" ]; then
+    baseline=$(read_state delta_baseline_spec)
+  fi
+  if [ -z "$baseline" ]; then
+    if [ "$prior_success" = "0" ]; then baseline=0; else baseline=$LAST_V; fi
+  fi
+  case "$baseline" in
+    ''|*[!0-9]*|0?*) die "invalid delta baseline spec version '$baseline'" ;;
+  esac
+  [ "$baseline" != "0" ] || [ "$prior_success" = "0" ] \
+    || die "delta baseline v0 contradicts the recorded success at v$prior_success"
+  [ "$baseline" -le "$FROZEN_V" ] \
+    || die "delta baseline v$baseline is newer than frozen spec v$FROZEN_V"
+  printf '%s\n' "$baseline"
+}
+# END D-226 delta baseline resolution
+
 # guard_task_state — distinguish intentional post-success cleanup from loss
 # during an unfinished milestone. Both present as an empty gitignored state
 # directory, but their git histories differ: after a completed run, the newest
@@ -865,17 +898,7 @@ fi
 # the first reset, spec_version advances to the current freeze; without this
 # separate checkpoint a retry would narrow D-65 back to the newest delta and
 # strand tasks hit only by an earlier skipped freeze (D-113).
-if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != "1" ]; then
-  DELTA_BASELINE_V=$(read_state delta_baseline_spec)
-else
-  DELTA_BASELINE_V=""
-fi
-DELTA_BASELINE_V=${DELTA_BASELINE_V:-$LAST_V}
-case "$DELTA_BASELINE_V" in
-  ''|*[!0-9]*|0) die "invalid delta baseline spec version '$DELTA_BASELINE_V'" ;;
-esac
-[ "$DELTA_BASELINE_V" -le "$FROZEN_V" ] \
-  || die "delta baseline v$DELTA_BASELINE_V is newer than frozen spec v$FROZEN_V"
+DELTA_BASELINE_V=$(resolve_delta_baseline)
 write_state delta_baseline_spec "$DELTA_BASELINE_V"
 
 # The last successful run can be more than one freeze behind. Every retained
