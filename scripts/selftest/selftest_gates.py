@@ -3922,6 +3922,42 @@ def test_erd_pins_parse_two_line_rows():
     }
 
 
+def test_erd_pins_parse_one_line_rows_without_borrowing_the_next_owner():
+    """A one-line row pins its own file. Before the fix the parser looked only
+    at the NEXT line, so each one-line row took the following row's owner and
+    the last row got none (masterlist, 2026-12-05). Mixed shapes and an
+    ownerless one-line row followed by a pinned row must not bleed either."""
+    erd = (
+        "## Test-to-file mapping\n"
+        "\n"
+        "* `tests/test_a.py::test_one` -> `src/a.py`\n"
+        "* `tests/test_a.py::test_two` -> `src/b.py` (AC-2)\n"
+        "* `tests/test_a.py::test_three`\n"
+        "  -> `src/c.py`\n"
+        "* `tests/test_a.py::test_four` -> (no owner named)\n"
+        "* `tests/test_a.py::test_five` -> `src/e.py`\n"
+    )
+    assert refreeze_delta._erd_pins(erd) == {
+        "tests/test_a.py::test_one": "src/a.py",
+        "tests/test_a.py::test_two": "src/b.py",
+        "tests/test_a.py::test_three": "src/c.py",
+        "tests/test_a.py::test_five": "src/e.py",
+    }
+
+
+def test_erd_pins_agree_with_the_planner_parser():
+    """Freeze-time pins and plan-time pins come from the same section; the
+    two parsers must resolve every row shape to the same owner."""
+    erd = (
+        "## Test-to-file mapping\n\n"
+        "* `tests/t.py::test_x` -> `src/x.py`\n"
+        "* `tests/t.py::test_y`\n  -> `src/y.py`\n"
+        "* `tests/t.py::test_z` -> `src/z.py`\n"
+    )
+    planner = _vp_module()._parse_mapping_pins(erd)
+    assert refreeze_delta._erd_pins(erd) == planner
+
+
 def test_new_function_without_pin_fails_gate():
     old_src = _src_a_v1()
     new_src = old_src + "\ndef test_added():\n    assert True\n"

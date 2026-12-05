@@ -295,10 +295,14 @@ def compute_changed_tests(
 
 def _erd_pins(text: str) -> dict[str, str]:
     """Node-id -> owner-file rows from ERD-DELTA.md's '## Test-to-file mapping'
-    section: `* ``node-id`` bullets whose next non-blank line carries
-    `-> ``file`` (the two-line row shape testchat's v99 delta uses). Rows
-    that name no backticked file are not pins: a mapping line without an
-    owner resolves nothing."""
+    section, in both row shapes the planner's _MAP_PIN_RE accepts:
+    one-line `* ``node-id`` -> ``file``` and two-line `* ``node-id``` whose
+    next non-blank line starts with `-> ``file``` (testchat's v99 shape).
+    The continuation line must itself start with the arrow: a following
+    bullet is the NEXT row, never this row's owner (the one-line shape used
+    to borrow the next row's file — masterlist, 2026-12-05). Rows that name
+    no backticked file are not pins: a mapping line without an owner
+    resolves nothing."""
     pins: dict[str, str] = {}
     lines = text.splitlines()
     in_section = False
@@ -312,12 +316,14 @@ def _erd_pins(text: str) -> dict[str, str]:
         if not ids:
             continue
         node_id = ids[0].strip()
-        j = i + 1
-        while j < len(lines) and not lines[j].strip():
-            j += 1
-        if j >= len(lines):
-            continue
-        m = re.search(r"->\s*`([^`]+)`", lines[j])
+        m = re.search(r"`[^`]+`\s*->\s*`([^`]+)`", line)
+        if m is None:
+            j = i + 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j >= len(lines):
+                continue
+            m = re.match(r"\s*->\s*`([^`]+)`", lines[j])
         if m and m.group(1).strip():
             pins[node_id] = m.group(1).strip()
     return pins
