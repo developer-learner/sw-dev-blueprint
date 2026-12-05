@@ -23,8 +23,8 @@
 
 ## D-227 — 2026-12-05 — A plan-budget halt sets the rejected plan aside
 
-**Status:** Conductor decision 2026-12-05 (hygiene; the halt itself is
-unchanged). Open for CEO review.
+**Status:** APPROVED by the CEO 2026-12-05. Hygiene only; the halt itself is
+unchanged.
 
 **Decision:** When `ensure_plan` exhausts the EM revision budget, the shell
 copies the rejected `tasks/plan.json` into `.pipeline-state/logs/plan-rejected-<UTC>.json`
@@ -48,8 +48,8 @@ pre-flight clean-tree check.
 
 ## D-226 — 2026-12-05 — The first milestone's delta baseline is v0
 
-**Status:** Conductor fix 2026-12-05 of a D-113 defect, found on the first
-builder-targeted greenfield run (masterlist). Amends D-113. Open for CEO review.
+**Status:** APPROVED by the CEO 2026-12-05. Fixes a D-113 defect found on the
+first builder-targeted greenfield run (masterlist). Amends D-113.
 
 **Decision:** `orchestrate.sh` `resolve_delta_baseline` owns
 `delta_baseline_spec`. While `.pipeline-completions.json` records no success,
