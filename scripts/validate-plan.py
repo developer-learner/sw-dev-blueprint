@@ -3245,6 +3245,15 @@ def main(argv):
         _, order = validate()
         print("\n".join(order))
         return
+    if argv == ["--validated"]:
+        # The plan as every --task query sees it: gate-owned placement and
+        # repairs applied in memory. completion-ledger.py fingerprints this
+        # view, the one the task loop wrote each .fp from (everything v24:
+        # placement moved 7 pinned tests onto T6 in memory only, the ledger
+        # fingerprinted the on-disk T6, and record died "stale").
+        plan, _ = validate()
+        print(json.dumps(plan, indent=2))
+        return
     if argv[0] == "--task" and len(argv) == 4 and argv[2] == "--field":
         plan, _ = validate()
         tid, field = argv[1], argv[3]

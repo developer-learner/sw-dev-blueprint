@@ -2544,9 +2544,12 @@ compute_active_delta_scope
 if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then
   echo "completion ledger: restore bypassed by SWBP_REBUILD_FROM_SCRATCH=1"
 else
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    || die "could not snapshot the validated plan for the completion ledger"
   python3 "$COMPLETION_LEDGER_TOOL" restore \
     --spec-version "$FROZEN_V" \
     --ledger "$COMPLETION_LEDGER" \
+    --plan "$STATE_DIR/plan-validated.json" \
     --task-state "$TASK_STATE" \
     || die "durable completion ledger could not be restored safely"
 fi
@@ -3078,9 +3081,15 @@ if [ "$TESTS_RC" -eq 0 ]; then
         || die "full suite passed, but recurring-flake history could not be recorded"
     done <<< "$FLAKE_RECORDS"
   fi
+  # The ledger fingerprints the VALIDATED plan, the view every .fp was
+  # written from by the task loop (`--task --field fingerprint`); the raw
+  # tasks/plan.json can lack gate-owned placement (everything v24, T6).
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    || die "full suite passed, but the validated plan could not be snapshotted for the completion ledger"
   python3 "$COMPLETION_LEDGER_TOOL" record \
     --spec-version "$FROZEN_V" \
     --ledger "$COMPLETION_LEDGER" \
+    --plan "$STATE_DIR/plan-validated.json" \
     --task-state "$TASK_STATE" \
     || die "full suite passed, but durable completion history could not be recorded"
   if [ "$FULL_SUITE_CHECK" = "1" ]; then

@@ -2330,6 +2330,17 @@ legal in `test_mapping`.
 
 **Do not suggest:** Restoring a task when either its plan fingerprint or output hash differs; restoring over a non-empty crash checkpoint; moving retry/log/escalation state into the tracked ledger; bypassing delta-driven invalidation because a prior output hash still matches; making a malformed ledger silently authoritative.
 
+
+**Amendment (2026-12-06, one fingerprint view):** The task loop writes each
+`.fp` from `validate-plan.py --task <id> --field fingerprint`. That command
+fingerprints the VALIDATED plan, with gate-owned placement applied in memory.
+`completion-ledger.py` fingerprinted the raw `tasks/plan.json` instead. When
+placement was not written back to disk, they disagreed. everything v24 moved
+7 pinned module tests onto T6 in memory only, so `record` died "task T6
+fingerprint is missing or stale" after a green verdict. `orchestrate.sh` now
+snapshots `validate-plan.py --validated` and passes it to both `restore` and
+`record` with `--plan`, so all three read one view. A v24 replay finds no
+task whose ledger fingerprint differs from its `.fp`.
 ## D-107 — 2026-07-28 — Behavioral freezes carry a fresh, checked current-change ERD
 
 **Decision:** Every post-v1 re-freeze that changes tests, retires tests, introduces AC ids, or substantively changes contracts must stage `ERD-DELTA.md`. It has mechanically recognizable sections for changed ACs, superseded ACs, changed files, and test-to-file mapping. `scripts/check-spec-delta.py` rejects missing sections, newly introduced AC ids absent from the delta, and `contracts.changed_files` entries absent from the delta. The EM treats this file as the authoritative current-milestone slice when it explicitly supersedes standing ERD prose. A later non-behavioral freeze that refreshes `ERD.md` without a new delta is the consolidation point: it retires the prior `ERD-DELTA.md` after the completed behavior has entered standing architecture. The EM prompt also states the already-enforced D-64 Playwright final-task rule and the empty-contract-list rule verbatim.

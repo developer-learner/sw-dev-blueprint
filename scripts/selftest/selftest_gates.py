@@ -655,6 +655,64 @@ def test_browser_test_auto_placed_at_final_task(repo):
     assert "tests/test_browser.py::test_sees_page" not in on_disk["tasks"][0]["tests"]
 
 
+def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
+    """everything v24 (2026-12-06): gate-owned placement moved pinned tests
+    onto T6 in memory only. The task loop wrote T6.fp from that validated
+    view (`--task --field fingerprint`), the ledger fingerprinted the raw
+    tasks/plan.json, and `record` died "fingerprint is missing or stale"
+    after a green run. Both now read the same view (`--validated`)."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_browser.py").write_text(
+        "from playwright.sync_api import sync_playwright\n"
+        "def test_sees_page():\n    assert True\n")
+    (repo / "scripts" / ".approved" / "test-nodeids").write_text(
+        "tests/test_a.py::test_one\ntests/test_b.py::test_two\n"
+        "tests/test_browser.py::test_sees_page\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("A = 1\n")
+    (repo / "src" / "b.py").write_text("B = 1\n")
+    plan = good_plan()
+    plan["tasks"][0]["tests"] = ["tests/test_a.py::test_one",
+                                 "tests/test_browser.py::test_sees_page"]
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+    state = repo / ".pipeline-state" / "tasks"
+    state.mkdir(parents=True)
+    for tid in ("T1", "T2"):
+        fp = subprocess.run(
+            [sys.executable, str(VALIDATE_PLAN), "--task", tid, "--field",
+             "fingerprint"], cwd=repo, env=env, capture_output=True, text=True)
+        assert fp.returncode == 0, fp.stderr
+        (state / f"{tid}.fp").write_text(fp.stdout)
+        (state / f"{tid}.status").write_text("done\n")
+    snap = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--validated"],
+                          cwd=repo, env=env, capture_output=True, text=True)
+    assert snap.returncode == 0, snap.stderr
+    (repo / "plan-validated.json").write_text(snap.stdout)
+
+    def record(plan_path):
+        return subprocess.run(
+            [sys.executable, str(COMPLETION_LEDGER), "record",
+             "--spec-version", "1", "--ledger", str(repo / "ledger.json"),
+             "--plan", str(plan_path), "--task-state", str(state)],
+            cwd=repo, capture_output=True, text=True)
+
+    raw = record(repo / "tasks" / "plan.json")
+    assert raw.returncode != 0 and "stale" in raw.stderr   # the v24 failure
+    r = record(repo / "plan-validated.json")
+    assert r.returncode == 0, r.stderr
+
+
+def test_both_ledger_calls_read_the_validated_plan():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    for action in ("restore", "record"):
+        i = source.index(f'python3 "$COMPLETION_LEDGER_TOOL" {action} \\')
+        call = source[i:source.index("|| die", i)]
+        assert '--plan "$STATE_DIR/plan-validated.json"' in call, action
+        snap = source.rindex("validate-plan.py\" --validated >", 0, i)
+        assert i - snap < 400, action
+
+
 def test_browser_test_already_on_final_task_untouched(repo):
     """A browser test already mapped to the final task is left alone."""
     (repo / "tests").mkdir()
