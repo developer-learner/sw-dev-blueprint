@@ -2087,6 +2087,16 @@ note above).
 
 **Do not suggest:** Re-widening the removed term to the raw `old - new` set "to be safe" (that is the defect); forcing the frozen node-id set to a single collection method; auto-editing the frozen spec to prune stale entries (the spec is human/TPM-authored — machinery surfaces, never edits it, per D-75's warn-only stance).
 
+
+**Amendment (2026-12-06, the completeness repair emits runnable ids):**
+`milestone_scope_ids`' completeness repair added each pinned
+`test_mapping` key verbatim. When the key's spelling was not a collected node-id
+(a bare key against `[chromium]` ids, or the reverse), the milestone scope held
+ids no runner can select. everything v25 froze 8 bare `test_ui_frog` pins
+against suffixed ids, and the plan gate rejected the freeze. The repair now emits
+the collected node-ids of the pin's family, the same expansion the
+changed-tests term already applied (vortex v39–v42). Both key spellings remain
+legal in `test_mapping`.
 ## D-115 — 2026-08-02 — Retire non-decisional freeze advisories; admit/retire safeguards on measured blast radius
 
 **Decision:** The `refreeze.sh` freeze-time advisories D-83 (fresh-milestone note), D-56's ZERO-external NOTE, and D-89's per-file ERD prose-mass advisory are retired. `refreeze.sh` no longer prints them; `validate-plan.py` keeps only D-89's plan-gate half (the `MAX_BRIEF_CHARS` overflow hint names the ERD section size when a brief is actually rejected); `ERD-MASS` is no longer a preflight. Retiring an advisory is a doc-level amendment to the originating D-entry (D-83, D-56, D-89, D-107's "concatenates before running D-89" clause) — history stays, intent is updated. All hard gates are untouched: D-78 satisfiability, D-88 smoke quotes, D-87 static-asset, D-107 ERD-delta validation, INV-4 surface, staged-test parse+lint+determinism, D-75 red-before-green, the plan gate, and every coder/EM lane.

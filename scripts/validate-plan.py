@@ -1813,9 +1813,20 @@ def milestone_scope_ids(mapping, changed_files, changed_tests,
         pinned = {_id_family(k) for k in mapping}
         if granularity != "function":
             scope = {n for n in scope if _id_family(n) in pinned}
-        scope |= {n for n, owner in mapping.items()
-                  if owner in set(changed_files)
-                  and (current is None or _id_family(n) in current_families)}
+        staged = set(changed_files)
+        for n, owner in mapping.items():
+            if owner not in staged:
+                continue
+            if current is None or n in current:
+                scope.add(n)
+                continue
+            # The pin's spelling is not a collected node-id (bare key,
+            # `[chromium]` ids, or the reverse — D-116). Emit the collected
+            # spellings of its family, never the pin itself: everything v25
+            # (2026-12-06) froze 8 bare test_ui_frog pins against suffixed
+            # ids, the repair emitted the bare keys, and the plan gate
+            # rejected them as unrunnable.
+            scope |= {c for c in current if _id_family(c) == _id_family(n)}
     return sorted(scope)
 
 
