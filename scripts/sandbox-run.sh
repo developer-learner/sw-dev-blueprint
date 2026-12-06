@@ -132,17 +132,25 @@ podman image exists "$IMAGE" || {
   fi
 }
 
+# D-232: the builder's pytest plugins (observers only, e.g. browser page
+# errors) are mounted READ-ONLY at /swbp-plugins and put on PYTHONPATH; the
+# acceptance run loads them with `-p`. Nothing in the sandbox can write them.
+PLUGIN_MOUNT=()
+[ -d "$PLANE_DIR/scripts/pytest_plugins" ] \
+  && PLUGIN_MOUNT=(-v "$PLANE_DIR/scripts/pytest_plugins:/swbp-plugins:ro,z")
+
 # HOME on a tmpfs: pip/pytest need a writable home for cache/session data,
 # and it must not be the (read-only) repo. Ephemeral by design.
 podman run --rm --timeout "$TIMEOUT" \
   --userns=keep-id \
   -v "$REPO:/work:ro,Z" \
+  ${PLUGIN_MOUNT[@]+"${PLUGIN_MOUNT[@]}"} \
   ${RW_MOUNTS[@]+"${RW_MOUNTS[@]}"} \
   --tmpfs /tmp:rw,size=256m \
   --env HOME=/tmp \
   -w /work \
   --network none \
-  --env PYTHONPATH=/work \
+  --env PYTHONPATH=/work:/swbp-plugins \
   --env PYTHONDONTWRITEBYTECODE=1 \
   --memory=4g --cpus=2 --pids-limit="${SANDBOX_PIDS_LIMIT:-1024}" \
   --cap-drop=ALL --security-opt no-new-privileges \

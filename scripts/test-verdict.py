@@ -185,9 +185,31 @@ def clip(value: object, limit: int = 240) -> str:
     return text[:head] + " ... " + text[-(limit - head):]
 
 
+def evidence_chars() -> int:
+    """D-232: the retry evidence budget, total characters for the detail
+    line. The old fixed 900 cut a browser failure down to one test's
+    timeout; capable seats read more. SWBP_RETRY_EVIDENCE_CHARS overrides."""
+    try:
+        return max(900, int(os.environ.get("SWBP_RETRY_EVIDENCE_CHARS", "3000")))
+    except ValueError:
+        return 3000
+
+
+def page_errors(test: dict, limit: int = 3) -> str:
+    """D-232: browser page and console errors the swbp_page_errors plugin
+    recorded for this test (user_properties), so a load-time ReferenceError
+    reaches the retry instead of the 30 s timeout it caused."""
+    found: list[str] = []
+    for prop in test.get("user_properties") or []:
+        if isinstance(prop, dict) and isinstance(prop.get("swbp_page_errors"), list):
+            found += [str(e) for e in prop["swbp_page_errors"]]
+    unique = list(dict.fromkeys(found))
+    return "; ".join(unique[:limit])
+
+
 def emit(rc: int, label: str, detail: str = "") -> int:
     print(re.sub(r"[\r\n]", " ", label))
-    print(clip(detail, 900))
+    print(clip(detail, evidence_chars()))
     return rc
 
 
@@ -282,10 +304,12 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
             if not isinstance(crash, dict):
                 raise ValueError("invalid crash record")
             if crash.get("message") or p.get("longrepr"):
-                reason = clip(crash.get("message") or p["longrepr"])
+                reason = clip(crash.get("message") or p["longrepr"], 600)
                 break
         where = source_frames(phases)
-        details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else ""))
+        errors = page_errors(t)
+        details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else "")
+                       + (f"; page errors: {clip(errors, 400)}" if errors else ""))
     if stopped:
         # A visible token, so the D-210 progress rule knows this failing set
         # is a prefix of the real one, not all of it.
@@ -298,7 +322,7 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     if runner not in (0, 1, 2):
         return emit(3, "RUNNER_ERROR", f"pytest/sandbox exited {runner}")
     if failed:
-        return emit(1, "|".join(failed), " || ".join(details[:3]))
+        return emit(1, "|".join(failed), " || ".join(details[:5]))
     if runner != 0:
         return emit(3, "RUNNER_ERROR", f"pytest/sandbox exited {runner} despite passed records")
     return 0

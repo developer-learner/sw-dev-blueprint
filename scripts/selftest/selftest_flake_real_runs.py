@@ -37,10 +37,14 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
 shift
 case "$1" in
   mypy) exit 0 ;;
-  pytest) shift; exec python3 -m pytest "$@" ;;
+  pytest) shift; PYTHONPATH="{plugins}${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m pytest "$@" ;;
   *) exec "$@" ;;
 esac
 """
+# D-232: acceptance runs load the builder's read-only pytest plugins; the
+# real sandbox puts them on PYTHONPATH, so the stand-in does too.
+SANDBOX = SANDBOX.replace(
+    "{plugins}", str(Path(__file__).resolve().parents[1] / "pytest_plugins"))
 
 DRIVER = r"""set -euo pipefail
 cd "$1"

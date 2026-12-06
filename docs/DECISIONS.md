@@ -21,6 +21,46 @@
 
 ## Decisions
 
+## D-232 — 2026-12-06 — A coder retry carries new information, or it does not happen
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: "didn't we ask for
+no retry? it was not a point of just retrying without changing anything").
+
+**Decision:** The first coder retry (`MAX_TASK_STRIKES`, D-70) happens only
+when the failure evidence gives the coder something new to act on. That
+means any gate that quotes its problem (lint, mypy, smoke, edit-apply,
+reply format), or a test failure with an error message, an implementation
+frame or a browser page error. A failure that is only timeouts, bare
+outcomes or "no verdict", and a failed model call, go straight to the EM
+consult (`evidence_is_informative` in `fail_attempt`). The evidence a retry
+carries is also richer:
+- **More detail.** `test-verdict.py` quotes up to 5 failures, 600 characters
+  each, within `SWBP_RETRY_EVIDENCE_CHARS` (default 3000, was a fixed 900).
+- **Browser errors.** A read-only builder plugin, `swbp_page_errors`, mounted
+  at `/swbp-plugins` by `sandbox-run.sh` and loaded with `-p`, records
+  browser page and console errors per test. The verdict quotes them.
+- **The previous attempt.** The retry brief includes the previous attempt's
+  own diff (`.lastdiff`, `SWBP_RETRY_DIFF_CHARS`, default 4000). It is
+  cleared wherever `.lastfail` is.
+
+**Reason:** The CEO's rule and CLAUDE.md's cardinal rule say a failed call is
+never re-run without a change. The ladder's retry appended the failure, but
+that was often a 900-character timeout. For a browser task, the retry
+received no more than the attempt that failed. everything v26: `app.js` threw
+a `ReferenceError` at load, and the cause reached neither the coder nor the
+EM. Every test reported a 30-second locator timeout.
+
+**Alternatives considered:** (a) `MAX_TASK_STRIKES=1` for every failure.
+Rejected: a lint or edit-apply error quotes its exact cause, and a retry
+fixes it cheaply without an EM call. (b) A `pageerror` assertion in the
+tests. Rejected: tests are TPM-authored and frozen (INV-1). The plugin only
+observes and never changes an outcome.
+
+**Do not suggest:** Retrying on a timeout-only or no-verdict failure "in case
+it was flaky" (D-77 triages flakes at the verdict, not by re-asking the
+coder); letting the plugin fail, skip or alter a test; mounting the plugin
+directory writable.
+
 ## D-231 — 2026-12-06 — Onboarding and Step 0 admit models by the seat check
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: "use the configured

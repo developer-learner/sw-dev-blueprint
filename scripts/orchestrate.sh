@@ -419,7 +419,7 @@ PYDEPS
     if [ -f "$TASK_STATE/$dep.lastfail" ]; then
       echo "  $dep: cleared a failure recorded before $id changed"
     fi
-    rm -f "$TASK_STATE/$dep.lastfail" "$TASK_STATE/$dep.lastsig" "$TASK_STATE/$dep.lasthash"
+    rm -f "$TASK_STATE/$dep.lastfail" "$TASK_STATE/$dep.lastdiff" "$TASK_STATE/$dep.lastsig" "$TASK_STATE/$dep.lasthash"
   done
 }
 # END stale-dependent-failure clear
@@ -1227,9 +1227,18 @@ task_attempt_brief() {
 
 Write EXACTLY one file: $file — the gate rejects any other change, including new files. Before answering, check your change against the file content already in this message and confirm it satisfies every acceptance condition in this brief. You have no tools — do not emit tool calls."
   last_fail=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
+  # D-232: the previous attempt's own diff, so a retry sees what it already
+  # tried instead of re-deriving it (bounded; the current file is pasted too).
+  local last_diff=""
+  if [ -n "$last_fail" ] && [ -s "$TASK_STATE/$id.lastdiff" ]; then
+    last_diff=$(head -c "${SWBP_RETRY_DIFF_CHARS:-4000}" "$TASK_STATE/$id.lastdiff")
+  fi
   [ -n "$last_fail" ] && attempt_brief="$attempt_brief
 
-The previous attempt failed with: $last_fail. Fix the cause, do not just retry the same content. NOTE: the file may already contain a previous attempt's partial work — its CURRENT content is the file block already in this message (you have no tools; do not try to read or open anything), so find the SMALLEST remaining delta that satisfies the brief, and emit only that; if the file already satisfies the brief, reply === NO CHANGES ===. Do not re-describe or re-apply work that is already present."
+The previous attempt failed with: $last_fail.${last_diff:+
+
+That attempt changed the file like this (unified diff) — do not repeat a change that did not fix the failure:
+$last_diff} Fix the cause, do not just retry the same content. NOTE: the file may already contain a previous attempt's partial work — its CURRENT content is the file block already in this message (you have no tools; do not try to read or open anything), so find the SMALLEST remaining delta that satisfies the brief, and emit only that; if the file already satisfies the brief, reply === NO CHANGES ===. Do not re-describe or re-apply work that is already present."
   printf '%s' "$attempt_brief"
 }
 
@@ -1453,6 +1462,47 @@ coder_prompt() {
 #   - progress — the failing tests are a strict subset of the previous
 #     attempt's: one more attempt even at the strike cap, up to
 #     SWBP_REPAIR_ATTEMPTS attempts per brief (default 4).
+# BEGIN retry-evidence check (selftest extracts this function)
+# D-232: a retry is worth a coder call only when it carries information the
+# failed attempt did not have. evidence_is_informative <task_catch> <evidence>
+# succeeds when the evidence names a cause the coder can act on: any gate
+# other than the test verdict (lint, mypy, smoke, edit-apply and reply-format
+# errors quote the problem), or a test failure whose detail carries an error
+# message, a source frame or a browser page error. It fails for a verdict
+# with no detail, "no verdict", and failures that are only timeouts or bare
+# outcomes: re-sending those is retrying without changing anything, so the
+# shell goes straight to the EM consult instead.
+evidence_is_informative() {
+  local catch="$1" evidence="$2"
+  case "$catch" in
+    test-verdict) ;;
+    "") return 1 ;;      # a failed model call: re-sending it is a blind re-run
+    *) return 0 ;;
+  esac
+  python3 - "$evidence" <<'PYINFO'
+import re, sys
+ev = sys.argv[1]
+if "no verdict" in ev or " — " not in ev:
+    sys.exit(1)
+detail = ev.split(" — ", 1)[1]
+for item in detail.split(" || "):
+    if item.strip().startswith("run stopped after"):
+        continue                     # the D-229 cap note, not a cause
+    text = item.split(": ", 1)[1] if ": " in item else item
+    if "page errors:" in text or "[at " in text:
+        sys.exit(0)
+    if re.fullmatch(r"\s*outcome=\w+ \(not an ordinary complete pass\)\s*", text):
+        continue
+    if re.search(r"timeout|timed out", text, re.I) and not re.search(
+            r"assert", text, re.I):
+        continue
+    if text.strip():
+        sys.exit(0)
+sys.exit(1)
+PYINFO
+}
+# END retry-evidence check
+
 fail_attempt() {
   local id="$1" evidence="$2" gate="$3" sig="${4:-}" file="${5:-}"
   local strikes prev_sig prev_hash cur_hash brief_attempts cap
@@ -1475,6 +1525,12 @@ fail_attempt() {
        && [ "$strikes" -lt "$MAX_TASK_STRIKES" ]; then
     echo "no progress on $id (same failure, file unchanged) — consulting the EM instead of repeating"
     meas "repair-stuck $id"
+    strikes=$MAX_TASK_STRIKES
+  elif [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && ! evidence_is_informative "$gate" "$evidence"; then
+    # D-232: no error message, only timeouts, or no verdict — a retry would
+    # re-send the same brief with nothing new to act on.
+    echo "no actionable evidence for $id — consulting the EM instead of retrying"
+    meas "retry-skipped $id"
     strikes=$MAX_TASK_STRIKES
   elif [ "$strikes" -ge "$MAX_TASK_STRIKES" ] && [ "$brief_attempts" -lt "$cap" ] \
        && python3 - "$prev_sig" "$sig" <<'PYPROGRESS'
@@ -1907,7 +1963,9 @@ PYMYPYHASH
   local maxfail_args=() maxfail="${RUN_TESTS_MAXFAIL:-0}"
   case "$maxfail" in ''|*[!0-9]*) die "RUN_TESTS_MAXFAIL must be a non-negative integer, got '$maxfail'" ;; esac
   [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. --json-report \
+  # D-232: -p swbp_page_errors records browser page/console errors per test
+  # (observer only; mounted read-only by sandbox-run.sh).
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
   local out
   if out=$(SWBP_MAXFAIL="$maxfail" python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
@@ -2554,7 +2612,7 @@ reset_active_delta_tasks() {
     for id in $ACTIVE_AFFECTED; do
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
     done
   fi
   # escalated/blocked tasks get a fresh chance under the revised spec/plan
@@ -2632,7 +2690,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -2724,6 +2782,8 @@ while :; do
       SWBP_PROV_PROMPT_FILE="$LOG_DIR/$id-a$attempt.prompt" \
       SWBP_PROV_REPLY_FILE="$LOG_DIR/$id-a$attempt.raw" \
         swbp_commit coder "[task $id] attempt $attempt" "$file"
+      # D-232: what this attempt changed, for the next attempt's brief.
+      git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
     fi
     # D-74: lint the one file the coder wrote, BEFORE the mapped tests — lint
     # findings are exact-location retry feedback (the D-71 validator-fed
@@ -2791,7 +2851,7 @@ while :; do
     mark "task $id PASS"
     set_tstat "$id" done
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lintbase" \
+    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff" "$TASK_STATE/$id.lintbase" \
       "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
     clear_dependent_failures "$id"
     continue

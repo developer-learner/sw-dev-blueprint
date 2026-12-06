@@ -164,6 +164,13 @@ the ERD-DELTA mapping). A grep smoke check on a wiring file such as `app.js`
 cannot see a load-time `ReferenceError`, a duplicate import or a dropped
 event handler. The warning never blocks the freeze.
 
+Acceptance runs load a read-only builder plugin, `swbp_page_errors`
+(D-232). For every test that uses Playwright's `page`, it records the
+browser's uncaught page errors and console errors in the report. It only
+observes and never changes an outcome. The failure evidence then quotes the
+real cause, such as a load-time `ReferenceError`, instead of only the
+timeout it caused.
+
 Every collected frozen test must finish with an ordinary `passed` outcome.
 Skipped, xfailed, xpassed, and xfail-marked passes are red acceptance results
 (D-103): pytest's process-level success policy does not override the frozen
