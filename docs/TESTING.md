@@ -158,6 +158,12 @@ import edge, so the import graph cannot see its tests. When the milestone
 touches one, every Playwright-importing test file and every test file that
 names the asset's basename join the dependent set (D-191 amendment).
 
+At freeze time, `refreeze.sh` prints an advisory warning for every editable
+`.js` file in `changed_files` that no test pins (`contracts.test_mapping` or
+the ERD-DELTA mapping). A grep smoke check on a wiring file such as `app.js`
+cannot see a load-time `ReferenceError`, a duplicate import or a dropped
+event handler. The warning never blocks the freeze.
+
 Every collected frozen test must finish with an ordinary `passed` outcome.
 Skipped, xfailed, xpassed, and xfail-marked passes are red acceptance results
 (D-103): pytest's process-level success policy does not override the frozen

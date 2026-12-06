@@ -494,6 +494,11 @@ if [ "$V" -eq 0 ] && [ ! -f "$SYNTH_ERD" ]; then SYNTH_ERD="$IN/ERD.md"; fi
 python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-synthesis-pins \
   "$PREVIEW" "$INV4_CONTRACTS" "$SYNTH_ERD" $CHANGED_TEST_FILES \
   || echo "WARNING: could not finish the synthesis ownership preview" >&2
+# Advisory (never blocks): an editable JS wiring file with no pinned test is
+# gated only by its smoke check, which cannot see a load-time crash.
+python3 "$PLANE_DIR/scripts/refreeze_delta.py" untested-js \
+  "$INV4_CONTRACTS" "$SYNTH_ERD" \
+  || echo "WARNING: could not finish the untested-JS advisory" >&2
 
 DIFF_FILE=".pipeline-state/refreeze-pending.diff"
 mkdir -p .pipeline-state

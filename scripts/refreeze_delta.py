@@ -363,6 +363,42 @@ def pin_gate_violations(
     return sorted(unpinned)
 
 
+def untested_js_files(contracts: dict, erd_text: str) -> list[str]:
+    """Editable JavaScript files of this freeze that no test pins (advisory).
+
+    everything v24..v28: `app.js`, the page's wiring file, was gated by a
+    grep smoke check alone, which cannot see a ReferenceError, a duplicate
+    import or a dropped event handler. A file counts as pinned when any
+    contracts.test_mapping value or ERD-DELTA mapping row names it."""
+    no_edit = set(contracts.get("no_edit_files") or [])
+    pinned = set((contracts.get("test_mapping") or {}).values())
+    pinned |= set(_erd_pins(erd_text).values())
+    return sorted(
+        f for f in contracts.get("changed_files") or []
+        if isinstance(f, str) and f.endswith((".js", ".mjs"))
+        and f not in no_edit and f not in pinned
+    )
+
+
+def cmd_untested_js(argv: list[str]) -> int:
+    """untested-js <contracts.json> [ERD-DELTA.md]: print one advisory
+    warning per editable JS file with no pinned test. Exit 0; 1 only when
+    the contracts cannot be read."""
+    try:
+        contracts = json.loads(Path(argv[0]).read_text())
+    except (IndexError, OSError, json.JSONDecodeError) as exc:
+        print(f"untested-js: cannot read contracts: {exc}", file=sys.stderr)
+        return 1
+    erd = Path(argv[1]) if len(argv) > 1 else None
+    erd_text = erd.read_text() if erd is not None and erd.is_file() else ""
+    for f in untested_js_files(contracts, erd_text):
+        print(f"WARNING (advisory): editable {f} has no pinned test — a grep "
+              f"smoke check cannot catch a ReferenceError, a duplicate import "
+              f"or a dropped event handler; pin a test that loads the page "
+              f"(contracts.test_mapping or the ERD-DELTA mapping)")
+    return 0
+
+
 def _lines(p: str) -> list[str]:
     return [line for line in Path(p).read_text().splitlines() if line.strip()]
 
@@ -370,6 +406,8 @@ def _lines(p: str) -> list[str]:
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "pin-gate":
         return cmd_pin_gate(argv[2:])
+    if len(argv) > 1 and argv[1] == "untested-js":
+        return cmd_untested_js(argv[2:])
     if argv[1] == "static-nodeids":
         print("\n".join(sorted(static_nodeids(Path(".")))))
         return 0

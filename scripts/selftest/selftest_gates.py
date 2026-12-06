@@ -11641,3 +11641,45 @@ def test_pass_and_resets_drop_stale_failures():
     resets = [line for line in source.splitlines()
               if 'rm -f "$TASK_STATE/$id."{strikes,revisions,fp' in line]
     assert len(resets) == 2 and all("lastfail" in line for line in resets)
+
+
+# --- advisory: editable JS with no pinned test (2026-12-06) -----------------
+
+def _untested_js(tmp_path, contracts, erd=""):
+    (tmp_path / "c.json").write_text(json.dumps(contracts))
+    (tmp_path / "e.md").write_text(erd)
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "refreeze_delta.py"), "untested-js",
+         str(tmp_path / "c.json"), str(tmp_path / "e.md")],
+        capture_output=True, text=True)
+
+
+def test_untested_js_advisory_names_unpinned_editable_js(tmp_path):
+    """everything v24/v26: app.js was gated by a grep smoke check alone.
+    The freeze now warns, and never fails, for an editable .js file no
+    test pins."""
+    r = _untested_js(tmp_path, {
+        "changed_files": ["src/static/app.js", "src/static/sw.js",
+                          "src/static/hold.js", "src/main.py"],
+        "no_edit_files": ["src/static/hold.js"],
+        "test_mapping": {"tests/test_sw.py::test_a": "src/static/sw.js"},
+    })
+    assert r.returncode == 0, r.stderr
+    assert "editable src/static/app.js has no pinned test" in r.stdout
+    for quiet in ("sw.js", "hold.js", "main.py"):
+        assert quiet not in r.stdout
+
+
+def test_untested_js_advisory_counts_erd_delta_pins(tmp_path):
+    r = _untested_js(
+        tmp_path, {"changed_files": ["src/static/app.js"]},
+        "## Test-to-file mapping\n\n"
+        "* `tests/test_ui.py::test_load` -> `src/static/app.js`\n")
+    assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
+
+
+def test_refreeze_runs_the_untested_js_advisory_without_blocking():
+    source = (SCRIPTS / "refreeze.sh").read_text()
+    i = source.index("refreeze_delta.py\" untested-js")
+    call = source[i:source.index("\n\n", i)]
+    assert '|| echo "WARNING: could not finish the untested-JS advisory"' in call
