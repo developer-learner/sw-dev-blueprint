@@ -8831,6 +8831,58 @@ def test_tpm_shuttle_carries_erd_delta_end_to_end(tmp_path):
         "# Replacement delta\n"
 
 
+def _unpack_repo(tmp_path):
+    (tmp_path / "scripts" / ".approved").mkdir(parents=True)
+    for name in ("tpm-unpack.sh", "spec_artifacts.py"):
+        (tmp_path / "scripts" / name).write_bytes((SCRIPTS / name).read_bytes())
+    return tmp_path / "scripts" / ".approved" / "incoming"
+
+
+def _unpack(repo, reply, *args):
+    return subprocess.run(
+        ["bash", "scripts/tpm-unpack.sh", *args], cwd=repo, input=reply,
+        capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items()
+             if k not in ("SWBP_APP_ROOT", "SWBP_PLANE_SNAPSHOT")},
+    )
+
+
+def test_tpm_unpack_force_keeps_staging_when_the_replacement_is_invalid(tmp_path):
+    """Review 2026-12-06 (P1): --force deleted the staged spec BEFORE
+    validating the replacement, so a malformed reply erased a valid PRD."""
+    incoming = _unpack_repo(tmp_path)
+    good = "=== FILE: PRD.md ===\n# Valid PRD\n=== END FILE ===\n"
+    r = _unpack(tmp_path, good)
+    assert r.returncode == 0, r.stderr
+    for bad in ("no blocks at all\n",
+                "=== FILE: src/app.py ===\nx = 1\n=== END FILE ===\n",
+                "=== FILE: ERD.md ===\n\n=== END FILE ===\n"):
+        r = _unpack(tmp_path, bad, "--force")
+        assert r.returncode != 0, bad
+        assert (incoming / "PRD.md").read_text() == "# Valid PRD\n", bad
+        assert sorted(p.name for p in incoming.iterdir()) == ["PRD.md"], bad
+
+
+def test_tpm_unpack_force_replaces_staging_with_a_valid_reply(tmp_path):
+    incoming = _unpack_repo(tmp_path)
+    r = _unpack(tmp_path, "=== FILE: PRD.md ===\n# Old\n=== END FILE ===\n")
+    assert r.returncode == 0, r.stderr
+    r = _unpack(tmp_path, "=== FILE: ERD.md ===\n# New\n=== END FILE ===\n",
+                "--force")
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in incoming.iterdir()) == ["ERD.md"]
+    assert (incoming / "ERD.md").read_text() == "# New\n"
+    assert "staged: scripts/.approved/incoming/ERD.md" in r.stdout
+
+
+def test_tpm_unpack_without_force_refuses_and_keeps_staging(tmp_path):
+    incoming = _unpack_repo(tmp_path)
+    _unpack(tmp_path, "=== FILE: PRD.md ===\n# Old\n=== END FILE ===\n")
+    r = _unpack(tmp_path, "=== FILE: ERD.md ===\n# New\n=== END FILE ===\n")
+    assert r.returncode != 0 and "--force" in r.stderr
+    assert sorted(p.name for p in incoming.iterdir()) == ["PRD.md"]
+
+
 def test_spec_artifact_policy_is_shared_by_all_shuttle_boundaries():
     """The refreeze, pack, and unpack allowlists previously drifted twice.
     All three runtime boundaries must consume one policy module."""
