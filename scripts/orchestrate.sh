@@ -402,6 +402,26 @@ set_tstat()   { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 
+# BEGIN brief-revision helpers (selftest extracts these functions)
+# revise_task_brief <task> <revisions-so-far>: store the EM's revised brief
+# from $DIAG_FILE as <task>'s override, stamped with the frozen version.
+revise_task_brief() {
+  local task="$1" revs="$2"
+  set_counter "$task" revisions $((revs + 1))
+  python3 -c "
+import json, sys
+d = json.load(open('$DIAG_FILE'))
+sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$task"
+  write_state "briefs/$task.spec_version" "$FROZEN_V"
+}
+# reopen_task <task>: a done task whose brief was revised runs again (D-234).
+reopen_task() {
+  local task="$1"
+  set_tstat "$task" pending
+  rm -f "$TASK_STATE/$task."{strikes,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+}
+# END brief-revision helpers
+
 # BEGIN stale-dependent-failure clear (selftest extracts this function)
 # A task that passes has new output. Its transitive dependents that are not
 # done failed, if they failed, against the OLD output: their .lastfail would
@@ -2327,6 +2347,26 @@ json.dump(entry, open(sys.argv[2], 'w'), indent=2)
   local ctx=()
   if [ -n "$task_entry" ]; then
     ctx=("task-entry:$task_entry" "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}")
+    # D-234: the entries of the tasks this one depends on, so the EM can
+    # name an earlier task's brief as the cause (brief_task).
+    local upstream="$STATE_DIR/consult-upstream-$id.json"
+    if python3 -c "
+import json, sys
+tasks = json.load(open('tasks/plan.json')).get('tasks', [])
+deps = {t['id']: t.get('depends_on', []) for t in tasks}
+seen, stack = [], list(deps.get(sys.argv[1], []))
+while stack:
+    t = stack.pop()
+    if t not in seen:
+        seen.append(t)
+        stack.extend(deps.get(t, []))
+entries = [t for t in tasks if t['id'] in seen]
+if not entries:
+    sys.exit(1)
+json.dump(entries, open(sys.argv[2], 'w'), indent=2)
+" "$id" "$upstream" 2>/dev/null; then
+      ctx+=("upstream-tasks:$upstream")
+    fi
   else
     ctx=("plan:tasks/plan.json" "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:$APPROVED/contracts.json")
   fi
@@ -2353,7 +2393,7 @@ json.dump(entry, open(sys.argv[2], 'w'), indent=2)
     fi
     ctx+=("failing-test:$f")
   done
-  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. Do NOT include a task_id field — the orchestrator records it itself."
+  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
   local attempt verrs=""
   for attempt in 1 2; do
     [ -z "$verrs" ] \
@@ -2918,15 +2958,27 @@ while :; do
   consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')"
   case "$DIAG_VERDICT" in
     brief_wrong)
-      set_counter "$id" revisions $((revs + 1))
-      python3 -c "
-import json, sys
-d = json.load(open('$DIAG_FILE'))
-sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$id"
-      write_state "briefs/$id.spec_version" "$FROZEN_V"
-      set_counter "$id" strikes 0
-      rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
-      echo "brief revised for $id (revision $((revs + 1))/$MAX_BRIEF_REVISIONS)"
+      # D-234: the brief to revise may be an EARLIER task's (brief_task).
+      target=$(python3 -c "import json;print(json.load(open('$DIAG_FILE')).get('brief_task') or '$id')")
+      if [ "$target" != "$id" ]; then
+        trevs=$(counter "$target" revisions)
+        if [ "$trevs" -ge "$MAX_BRIEF_REVISIONS" ]; then
+          echo "brief revisions exhausted for $target (named by the $id consult) -> escalate to TPM"
+          package_escalation "caps-exhausted" "$id" "$evidence" "$DIAG_FILE"
+          set_tstat "$id" escalated
+          continue
+        fi
+        revise_task_brief "$target" "$trevs"
+        reopen_task "$target"
+        set_counter "$id" strikes 0
+        rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+        echo "brief revised for $target, the cause of $id's failure (revision $((trevs + 1))/$MAX_BRIEF_REVISIONS) — $target reopened (D-234)"
+      else
+        revise_task_brief "$id" "$revs"
+        set_counter "$id" strikes 0
+        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+        echo "brief revised for $id (revision $((revs + 1))/$MAX_BRIEF_REVISIONS)"
+      fi
       ;;
     decomposition_wrong)
       revs=$(plan_revisions_used)
@@ -3267,6 +3319,17 @@ if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt
   compute_active_delta_scope
   reset_active_delta_tasks
   echo "plan revised for drift — re-run scripts/orchestrate.sh to resume"
+  exit 1
+fi
+# D-234: a drift caused by one task's brief is fixed in the plane: revise that
+# brief, reopen the task, and resume — no TPM round-trip, no refreeze.
+drift_target=""
+[ "$DIAG_VERDICT" = "brief_wrong" ] \
+  && drift_target=$(python3 -c "import json;print(json.load(open('$DIAG_FILE')).get('brief_task') or '')")
+if [ -n "$drift_target" ] && [ "$(counter "$drift_target" revisions)" -lt "$MAX_BRIEF_REVISIONS" ]; then
+  revise_task_brief "$drift_target" "$(counter "$drift_target" revisions)"
+  reopen_task "$drift_target"
+  echo "drift traced to $drift_target's brief — brief revised and $drift_target reopened (D-234); re-run scripts/orchestrate.sh to resume"
   exit 1
 fi
 package_escalation "spec-drift" "DRIFT" "$drift_evidence" "$DIAG_FILE"

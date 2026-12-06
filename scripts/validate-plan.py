@@ -2994,12 +2994,49 @@ def cmd_merge_subtree(prior_path, subtree_path, scope_path):
           f"version {merged['version']})")
 
 
+def _brief_task_errors(d):
+    """D-234: `brief_task` names the task whose brief a brief_wrong verdict
+    revises when the failure surfaced on a later task (everything v24/v27:
+    T12's browser tests failed because of T11's app.js). It must be the
+    consulted task or one it depends on, transitively; a DRIFT consult
+    (all tasks passed, the verdict run failed) may name any task."""
+    target = d.get("brief_task")
+    if target is None:
+        return []
+    if not isinstance(target, str) or not target.strip():
+        return ["diagnosis.brief_task must be a non-empty task id"]
+    if d.get("verdict") != "brief_wrong":
+        return ["diagnosis.brief_task is only valid with verdict brief_wrong"]
+    try:
+        tasks = json.loads(PLAN.read_text()).get("tasks", [])
+    except (OSError, json.JSONDecodeError):
+        return [f"diagnosis.brief_task {target}: cannot read {PLAN}"]
+    deps = {t.get("id"): set(t.get("depends_on", [])) for t in tasks
+            if isinstance(t, dict)}
+    if target not in deps:
+        return [f"diagnosis.brief_task {target} is not a task in the plan"]
+    consulted = d.get("task_id")
+    if consulted in ("DRIFT", target):
+        return []
+    seen, stack = set(), list(deps.get(consulted, ()))
+    while stack:
+        t = stack.pop()
+        if t not in seen:
+            seen.add(t)
+            stack.extend(deps.get(t, ()))
+    if target not in seen:
+        return [f"diagnosis.brief_task {target} is not a task {consulted} "
+                f"depends on — only an earlier task in its dependency chain "
+                f"can cause its failure"]
+    return []
+
+
 def cmd_diagnosis(path):
     d = load_json(Path(path), "diagnosis")
     errs = []
     if not isinstance(d, dict):
         fail(["diagnosis must be a JSON object"])
-    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief"}
+    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief", "brief_task"}
     if unknown:
         errs.append(f"diagnosis unknown keys: {sorted(unknown)}")
     for key in ("task_id", "verdict", "reason"):
@@ -3009,6 +3046,7 @@ def cmd_diagnosis(path):
         errs.append(f"diagnosis.verdict must be one of {sorted(VERDICTS)}")
     if d.get("verdict") == "brief_wrong" and not str(d.get("revised_brief", "")).strip():
         errs.append("verdict brief_wrong requires a non-empty revised_brief")
+    errs.extend(_brief_task_errors(d))
     rb = d.get("revised_brief", "")
     if isinstance(rb, str) and len(rb) > MAX_BRIEF_CHARS:
         errs.append(

@@ -26,7 +26,7 @@ validator before it can run.
 | no progress (D-210) | the same failure again with the file unchanged | skips the remaining retries: straight to the EM consult (matters when `MAX_TASK_STRIKES` > 2) | — |
 | spec report (D-207) | coder replies `=== SPEC PROBLEM: <reason> ===` — the brief cannot be done as written | skips the retry: straight to the EM consult with the coder's reason as evidence (the EM judges brief vs frozen spec) | the consult's own caps |
 | consult | task fails twice | EM writes schema-bound diagnosis (verdict+reason only — the shell stamps `task_id`); an invalid reply earns one retry carrying the validator's errors (D-71) | 1 retry, then halt |
-| `brief_wrong` | EM verdict | revised brief, strikes reset | `MAX_BRIEF_REVISIONS` (default 1) |
+| `brief_wrong` | EM verdict | revised brief, strikes reset; with `brief_task` (D-234) the revised brief is an EARLIER task's (or any task's, after a drift consult) and that task is reopened, no refreeze | `MAX_BRIEF_REVISIONS` (default 1) per task |
 | `decomposition_wrong` | EM verdict | EM re-emits plan, re-validated | `MAX_PLAN_REVISIONS` (2) |
 | `transient_or_environmental` | EM verdict backed by positive external/resource/non-reproduction evidence | **operator-review halt**; evidence preserved; no automatic retry, re-probe, plan change, or TPM escalation (D-169) | explicit operator re-run after inspection/repair |
 | spec defect (D-79) | plan budget exhausted AND the D-78 satisfiability audit of the frozen spec fails | **batched TPM bundle** — no further EM strikes, no model swaps | human round-trip |

@@ -21,6 +21,37 @@
 
 ## Decisions
 
+## D-234 — 2026-12-06 — The EM can fix an earlier task's brief without a refreeze
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: item 3, "EM brief
+fixes without a TPM refreeze").
+
+**Decision:** A `brief_wrong` diagnosis may name `brief_task`: the task whose
+brief is wrong. In a task consult it must be the consulted task or one it
+depends on, transitively. In a drift consult (all tasks passed, the verdict
+run failed) it may name any task. `validate-plan.py --diagnosis` enforces
+this. The shell stores `revised_brief` as that task's override, counts the
+revision against that task's `MAX_BRIEF_REVISIONS`, and reopens the task.
+The task loop then runs it again before the failing task; after a drift
+consult the run exits for resume. A task consult now also receives the
+entries of the tasks it depends on (`upstream-tasks`). A spec defect
+(`contract_or_test_wrong`) still goes to the TPM.
+
+**Reason:** everything v24, v25 and v27 were TPM repair freezes for a fault in
+T11's brief (`app.js`) that surfaced on T12 or in the verdict run. The consult
+could only rewrite the consulted task's brief, and a drift `brief_wrong` went
+straight to the TPM. Each round cost about 20 minutes and a frontier call,
+for a fix the local EM could state.
+
+**Alternatives considered:** (a) Re-run the whole subtree from the revised
+task. Rejected for now: the verdict run already re-checks the dependents,
+and re-running them all costs coder calls on unchanged briefs. (b) Let the
+EM name any task in a task consult. Rejected: only an earlier task in the
+chain can cause a task's failure, and a free choice invites misattribution.
+
+**Do not suggest:** Routing a brief fault to the TPM because it surfaced on
+a later task; letting brief_task bypass the per-task revision cap.
+
 ## D-233 — 2026-12-06 — Every plan revision keeps the milestone's required tests; repair freezes synthesize mechanically
 
 **Status:** APPROVED by the CEO 2026-12-06 (confirmed after review of commits `03023e0`, `d12127a` and `87073d8`).
