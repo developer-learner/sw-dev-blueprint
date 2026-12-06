@@ -2560,6 +2560,10 @@ def test_replan_contexts_scope_nodeids_not_full_file():
         "expected the scoped list at decomp-wrong AND drift re-plan"
     )
     assert src.count("the shell routes carried coverage itself (D-119)") == 2
+    # D-233: both re-plan prompts name the tests the gate will require, so
+    # the EM is not told to keep "required" tests it cannot identify.
+    assert src.count("These are REQUIRED and must stay mapped") == 2
+    assert src.count("$(required_milestone_ids)") == 2
 
 
 def test_prompt_files_match_d116_context_rules():
@@ -11762,3 +11766,33 @@ def test_refreeze_runs_the_untested_js_advisory_without_blocking():
     i = source.index("refreeze_delta.py\" untested-js")
     call = source[i:source.index("\n\n", i)]
     assert '|| echo "WARNING: could not finish the untested-JS advisory"' in call
+
+
+# --- D-233: re-plan prompts name the required milestone tests ---------------
+
+def test_required_milestone_ids_lists_the_runnable_scope(tmp_path):
+    body = (SCRIPTS / "orchestrate.sh").read_text()
+    start = body.index("required_milestone_ids() {")
+    helper = body[start:body.index("\n}\n", start) + 2]
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "contracts.json").write_text(json.dumps({"files": ["src/a.py"]}))
+    (approved / "test-nodeids").write_text(
+        "tests/test_a.py::test_one[x]\ntests/test_a.py::test_one[y]\n"
+        "tests/test_b.py::test_other\n")
+    (approved / "DELTA-v2.json").write_text(json.dumps({
+        "changed_tests": ["tests/test_a.py::test_one"],
+        "changed_tests_granularity": "function"}))
+
+    def run(active):
+        script = (f"set -euo pipefail\nPLANE_DIR={SCRIPTS.parent}\n{active}\n{helper}\n"
+                  "required_milestone_ids\n")
+        env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+        return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env,
+                              capture_output=True, text=True)
+
+    r = run("ACTIVE_DELTA_FILES=(scripts/.approved/DELTA-v2.json)")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "tests/test_a.py::test_one[x], tests/test_a.py::test_one[y]"
+    r = run("ACTIVE_DELTA_FILES=()")
+    assert r.stdout.strip() == "(none)"

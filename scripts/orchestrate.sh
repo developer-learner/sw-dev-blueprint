@@ -164,6 +164,18 @@ PY
 # D-112 verdict union. Re-plan calls print it as a flat list instead of
 # shipping the full 198-id test-nodeids file; the EM keeps its safe-omit
 # rule, and the validator names any node-id it must still map.
+# required_milestone_ids — the frozen milestone tests every plan revision
+# must keep mapped (the plan gate rejects a revision missing any, D-233),
+# comma-joined for a re-plan prompt; "(none)" without an active delta range.
+required_milestone_ids() {
+  if [ "${ACTIVE_DELTA_FILES+set}" != "set" ] || [ "${#ACTIVE_DELTA_FILES[@]}" -eq 0 ]; then
+    echo "(none)"
+    return 0
+  fi
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --milestone-scope "${ACTIVE_DELTA_FILES[@]}" \
+    | paste -sd, - | sed 's/,/, /g' | grep . || echo "(none)"
+}
+
 plan_mapped_ids() {
   python3 -c "
 import json
@@ -2926,7 +2938,7 @@ sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$id"
         write_state plan_revisions $((revs + 1))
         echo "=== EM: revise decomposition (revision $((revs + 1))/$MAX_PLAN_REVISIONS) ==="
         em_call tasks/plan.json "$PLANE_DIR/scripts/schemas/plan.schema.json" \
-          "The decomposition is wrong around task $id: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan fixing it and reply with ONLY the JSON (same requirements as before: one file per task, every inventory-exercising test node-id mapped exactly once, no 'regression' key, erd_version $FROZEN_V, bump plan version, NO status fields). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). Keep all required frozen milestone tests. Only optional carried tests may be omitted (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) Keep entries for unrelated tasks byte-identical — completed work is preserved only where entries are unchanged." \
+          "The decomposition is wrong around task $id: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan fixing it and reply with ONLY the JSON (same requirements as before: one file per task, every inventory-exercising test node-id mapped exactly once, no 'regression' key, erd_version $FROZEN_V, bump plan version, NO status fields). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). These are REQUIRED and must stay mapped (the plan gate rejects a plan missing any, D-233): $(required_milestone_ids). Any other listed node-id not exercised by a file you are planning may be omitted — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) Keep entries for unrelated tasks byte-identical — completed work is preserved only where entries are unchanged." \
           "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:${CONTRACTS_DELTA:-$APPROVED/contracts.json}" "plan-being-revised:tasks/plan.json"
         ensure_plan
         compute_active_delta_scope
@@ -3249,7 +3261,7 @@ consult_em "DRIFT" "$drift_evidence"
 if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt "$MAX_PLAN_REVISIONS" ]; then
   write_state plan_revisions $(( $(plan_revisions_used) + 1 ))
   em_call tasks/plan.json "$PLANE_DIR/scripts/schemas/plan.schema.json" \
-    "Spec drift: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan to fix the decomposition and reply with ONLY the JSON (same requirements as before; keep unrelated entries byte-identical). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). Keep all required frozen milestone tests. Only optional carried tests may be omitted (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids)" \
+    "Spec drift: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan to fix the decomposition and reply with ONLY the JSON (same requirements as before; keep unrelated entries byte-identical). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). These are REQUIRED and must stay mapped (the plan gate rejects a plan missing any, D-233): $(required_milestone_ids). Any other listed node-id not exercised by a file you are planning may be omitted — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids)" \
     "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:${CONTRACTS_DELTA:-$APPROVED/contracts.json}" "plan-being-revised:tasks/plan.json"
   ensure_plan
   compute_active_delta_scope

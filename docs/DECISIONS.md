@@ -21,6 +21,43 @@
 
 ## Decisions
 
+## D-233 — 2026-12-06 — Every plan revision keeps the milestone's required tests; repair freezes synthesize mechanically
+
+**Status:** NEEDS CEO CONFIRMATION. Recorded after review (2026-12-06) of three
+commits made outside this review: `03023e0`, `d12127a` and `87073d8`. The
+CEO asked for them to be fixed and pushed. This entry records the two rule
+changes they carry, so they can be confirmed or reverted as decisions.
+
+**Decision:**
+1. **Gate (`d12127a`).** `validate()` rejects any plan, first emission or
+   revision, that leaves a runnable test of the frozen milestone scope
+   (`runnable_milestone_ids`, the D-124 slice) unmapped: "required milestone
+   tests missing from the plan". A revision may move a required test to
+   another task, never drop it. Both re-plan prompts (decomposition-wrong
+   and drift) now name those tests (`required_milestone_ids`), and
+   `em-plan.md` says the same. Previously a revision could swap a required
+   parameter case for another and pass.
+2. **Procedure (`87073d8`).** A repair freeze (subtree mode) first tries
+   mechanical synthesis from the frozen TPM briefs, dependencies and pins
+   (`--synthesize-plan --repair PRIOR SCOPE`), before any EM call. It
+   refuses, and falls back to the bounded EM path, if it would renumber a
+   task, change a carried task, drop a carried test, or touch a task outside
+   the inventory. Its output still goes through the plan gate.
+3. **Fix (`03023e0`, no rule change).** Gate-owned placement groups moves by
+   pinned owner. The old loop sent every misplaced test on a task to the
+   last owner it looked up, and each validation moved them again. This was
+   everything v24's T6 (hold, rows and screens tests all on T6), and the
+   reason its placement never settled in `tasks/plan.json`. Replayed on v24:
+   each module's tests land on their own task, and a second validation
+   leaves the file unchanged.
+
+**Reason:** everything v24–v28 spent most of its time in repair rounds. A
+plan revision could silently drop required coverage, and every repair freeze
+paid for an EM plan call even when the TPM had supplied complete briefs.
+
+**Do not suggest:** Letting a revision drop a required milestone test "to get
+the plan through"; repair synthesis that renumbers or rewrites carried tasks.
+
 ## D-232 — 2026-12-06 — A coder retry carries new information, or it does not happen
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: "didn't we ask for
