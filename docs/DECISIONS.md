@@ -21,6 +21,39 @@
 
 ## Decisions
 
+## D-237 — 2026-12-06 — A live CEO dashboard per app
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: "a new dashboard that
+actively covers the stage and status … CEO brief kind, not super
+technical"; item 1 of the blueprint work list).
+
+**Decision:** `scripts/dashboard.py` writes
+`<app>/.measurement/dashboard.html`, a self-refreshing page (every 15 s) in
+plain language. It answers, in order: where are we (stage, milestone, step
+progress), is it on track (on track, slower than usual, stuck), what is
+happening now, why it is slow, does the CEO need to do anything, and what has
+happened. Its sources are what the pipeline already writes: the `[refreeze]`,
+`[plan]`, `[task]` and `[success]` commits, the run lock, `timings.tsv`,
+`run-exit.log`, task status and `.lastfail`, the escalation batch, VERSION
+and the plan. `orchestrate.sh` rebuilds it at every `mark` and on exit, and
+`refreeze.sh` after a freeze. `swbp dashboard --app <app>` builds it on
+demand (`--open` opens it). `SWBP_DASHBOARD=0` turns it off. "Stuck" means no
+progress for 10 minutes, or a stop waiting for a person. "Slower than
+usual" means more than twice the median plan-to-success time of the app's
+earlier builds.
+
+**Reason:** The CEO kept having to ask "what's the status, why is it
+delayed, why is it taking so long". The answers existed only in logs and git
+history meant for engineers.
+
+**Alternatives considered:** (a) A hosted artifact page. Kept as an option
+for viewing away from the machine; the local file needs no network and no
+publishing. (b) A terminal status command. Rejected as the main surface: the
+CEO should not need a shell. `status.sh` stays the engineer's view.
+
+**Do not suggest:** Letting the dashboard gate or fail a run; showing node-ids
+or D-numbers on its front page (the details sections hold the evidence).
+
 ## D-236 — 2026-12-06 — The coder sees its dependencies, what to keep, and its language's conventions
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: items 2 and 3 of the

@@ -1027,6 +1027,8 @@ swbp_commit tpm "[refreeze v$NEW]" || {
 }
 REFREEZE_APPLIED=0   # committed — the exit trap must never roll back a frozen freeze
 rm -rf "$IN"
+# D-237: show the new spec version on the CEO dashboard (a view; never fails the freeze).
+[ "${SWBP_DASHBOARD:-1}" = "1" ] && { python3 "$PLANE_DIR/scripts/dashboard.py" . >/dev/null 2>&1 || true; }
 
 echo ""
 echo "=============================================="

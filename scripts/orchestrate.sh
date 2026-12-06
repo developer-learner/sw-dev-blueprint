@@ -600,7 +600,16 @@ case "$FLAKE_ESCALATION_THRESHOLD" in
   ''|*[!0-9]*|0) die "SWBP_FLAKE_ESCALATION_THRESHOLD must be a positive integer, got '$FLAKE_ESCALATION_THRESHOLD'" ;;
 esac
 run_elapsed() { echo $(( $(date +%s) - RUN_T0 )); }
-mark() { printf '%s\t%ss\t%s\n' "$(date '+%H:%M:%S')" "$(run_elapsed)" "$1" >> "$LOG_DIR/timings.tsv"; }
+mark() {
+  printf '%s\t%ss\t%s\n' "$(date '+%H:%M:%S')" "$(run_elapsed)" "$1" >> "$LOG_DIR/timings.tsv"
+  dashboard_refresh
+}
+# D-237: the CEO dashboard (.measurement/dashboard.html) is rebuilt at every
+# mark and at exit. A view only: it can never fail or slow-stop the run.
+dashboard_refresh() {
+  [ "${SWBP_DASHBOARD:-1}" = "1" ] || return 0
+  python3 "${PLANE_DIR:-.}/scripts/dashboard.py" . >/dev/null 2>&1 || true
+}
 
 # --- exit trap: record how the run ended, always ------------------------------
 # M33 v76 (2026-08-02): the run died mid-T1 with no HALT, no escalation, no
@@ -651,6 +660,7 @@ record_exit() {
   if [ "${SUCCESS_RECORDED:-0}" != "1" ]; then
     record_measurement "$rc" "$phase" "$task"
   fi
+  dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc
   return $rc
 }
 trap 'record_exit' EXIT
