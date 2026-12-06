@@ -9072,6 +9072,8 @@ def test_group2_tpm_agent_default_mode_uses_repo_settings_file(tmp_path):
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPTS / "tpm-agent.sh", repo / "scripts" / "tpm-agent.sh")
     shutil.copy(SCRIPTS / "spec_artifacts.py", repo / "scripts" / "spec_artifacts.py")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "TPM-ROLE.md").write_text("# TPM role\n")
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     claude = fakebin / "claude"
@@ -9101,6 +9103,8 @@ def test_group2_tpm_agent_view_mode_uses_view_settings_file(tmp_path):
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPTS / "tpm-agent.sh", repo / "scripts" / "tpm-agent.sh")
     shutil.copy(SCRIPTS / "spec_artifacts.py", repo / "scripts" / "spec_artifacts.py")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "TPM-ROLE.md").write_text("# TPM role\n")
     view_sh = repo / "scripts" / "tpm-view.sh"
     view_sh.write_text("#!/usr/bin/env bash\nmkdir -p .tpm/view\n")
     view_sh.chmod(0o755)
@@ -9123,6 +9127,61 @@ def test_group2_tpm_agent_view_mode_uses_view_settings_file(tmp_path):
     # D-186 stage A: resolved from the plane root (absolute), not cwd-relative
     assert "/scripts/tpm-view-settings.json" in recorded, recorded
     assert "scripts/tpm-agent-settings.json" not in recorded, recorded
+
+
+def _split_plane_and_app(tmp_path, scripts):
+    """A builder-targeted layout (D-186): the plane holds scripts/ and
+    docs/TPM-ROLE.md; the app holds neither."""
+    plane, app = tmp_path / "plane", tmp_path / "app"
+    (plane / "scripts").mkdir(parents=True)
+    (plane / "docs").mkdir()
+    (plane / "docs" / "TPM-ROLE.md").write_text("# plane role\n")
+    for name in scripts:
+        shutil.copy(SCRIPTS / name, plane / "scripts" / name)
+    (app / "tests").mkdir(parents=True)
+    (app / "tests" / "test_a.py").write_text("def test_a(): assert 1\n")
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_PLANE_SNAPSHOT"}
+    env["SWBP_APP_ROOT"] = str(app)
+    return plane, app, env
+
+
+def test_tpm_view_takes_the_role_from_the_plane(tmp_path):
+    """Review 2026-12-06: tpm-view read docs/TPM-ROLE.md from the APP, so a
+    builder-targeted app got a view without the role doc, and exit 0."""
+    plane, app, env = _split_plane_and_app(
+        tmp_path, ("tpm-view.sh", "spec_artifacts.py"))
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-view.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (app / ".tpm" / "view" / "TPM-ROLE.md").read_text() == "# plane role\n"
+    (plane / "docs" / "TPM-ROLE.md").unlink()
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-view.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "TPM-ROLE.md" in r.stderr
+
+
+def test_tpm_agent_repo_mode_reads_the_role_from_the_plane(tmp_path):
+    """Review 2026-12-06: repo mode told the agent to read docs/TPM-ROLE.md,
+    which a builder-targeted app does not have. The role is copied from the
+    plane into the app's .tpm/ and the prompt names that copy."""
+    plane, app, env = _split_plane_and_app(
+        tmp_path, ("tpm-agent.sh", "spec_artifacts.py"))
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    claude = fakebin / "claude"
+    claude.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CLAUDE_ARGS_OUT"\n')
+    claude.chmod(0o755)
+    args_out = tmp_path / "claude-args.txt"
+    env["PATH"] = f"{fakebin}:{env['PATH']}"
+    env["CLAUDE_ARGS_OUT"] = str(args_out)
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-agent.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (app / ".tpm" / "TPM-ROLE.md").read_text() == "# plane role\n"
+    recorded = args_out.read_text()
+    assert "read .tpm/TPM-ROLE.md" in recorded
+    assert "docs/TPM-ROLE.md" not in recorded
 
 
 def test_group2_new_project_preflight_refuses_thinking_model_reply(tmp_path):
