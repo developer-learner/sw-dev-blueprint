@@ -131,6 +131,8 @@ python3 scripts/selftest/selftest_plane_snapshot.py
 
 ## When the full suite runs
 
+Every plan revision must map every runnable test in the frozen milestone scope. The validator reports missing collected node IDs before accepting the plan. A revision may move a test to another task. The current frozen collection determines which parameter cases still exist.
+
 Steady-state cadence (D-28, D-75, D-112): each task's mapped frozen tests
 run right after that task; the delta's verdict run closes the milestone at
 run end — the mapped tests plus every DEPENDENT frozen test (its file

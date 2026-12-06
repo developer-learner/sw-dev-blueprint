@@ -553,18 +553,10 @@ def validate():
     delta_paths = active_delta_paths()
     inventory = active_inventory_files(delta_paths, contracts)
     errs.extend(_contract_inventory_membership_errors(contracts))
+    deltas = [load_json(path, "active milestone delta") for path in delta_paths]
+    runnable = runnable_milestone_ids(deltas, contracts, set(frozen_nodeids))
     if not tasks:
         changed_contracts = delta_changed_contract_ids(delta_paths)
-        runnable = set()
-        mapping = contracts.get("test_mapping") or {}
-        frozen_set = set(frozen_nodeids)
-        for path in delta_paths:
-            delta = load_json(path, "active milestone delta")
-            runnable.update(milestone_scope_ids(
-                mapping, delta.get("changed_files", []),
-                delta.get("changed_tests", []),
-                delta.get("changed_tests_granularity", "file"), frozen_set,
-            ))
         if inventory or changed_contracts or runnable:
             fail(errs + [
                 "plan.tasks may be empty only when the active milestone has "
@@ -1196,6 +1188,11 @@ def validate():
             )
         else:
             AUTO_REGRESSION.append(n)
+
+    final_mapping = {node for task in tasks for node in task["tests"]}
+    missing = sorted(runnable - final_mapping)
+    if missing:
+        errs.append(f"required milestone tests missing from the plan: {missing}")
 
     if errs:
         fail(errs)
@@ -2110,19 +2107,12 @@ def cmd_milestone_scope(delta_paths):
     is (D-130). Raw deltas' changed_tests are file-granular; this is the
     tiny-diff/big-file trim (58 -> 6 for orchestrate-testchat v87)."""
     contracts = load_json(CONTRACTS, "frozen contracts")
-    mapping = contracts.get("test_mapping") or {}
     current_ids = ({
         line.strip() for line in NODEIDS.read_text().splitlines()
         if line.strip()
     } if NODEIDS.exists() else None)
-    ids = []
-    for p in delta_paths:
-        d = load_json(Path(p), f"delta {p}")
-        ids += milestone_scope_ids(mapping, d.get("changed_files", []),
-                                   d.get("changed_tests", []),
-                                   d.get("changed_tests_granularity", "file"),
-                                   current_ids)
-    print("\n".join(sorted(set(ids))))
+    deltas = [load_json(Path(path), f"delta {path}") for path in delta_paths]
+    print("\n".join(sorted(runnable_milestone_ids(deltas, contracts, current_ids))))
 
 
 def changed_contracts_section(delta_paths: list[Path]) -> str:
@@ -2498,7 +2488,7 @@ def compact_active_erd_context(erd_texts, deltas_by_version=None):
     return compact if len(compact.encode()) <= len(raw.encode()) else raw.rstrip()
 
 
-def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+def runnable_milestone_ids(deltas, contracts, current_ids):
     scope = []
     for d in deltas:
         scope += milestone_scope_ids(
@@ -2506,10 +2496,6 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
             d.get("changed_files", []),
             d.get("changed_tests", []),
             d.get("changed_tests_granularity", "file"), current_ids)
-    pins = dict(contracts.get("test_mapping") or {})
-    for _, body in erd_texts:
-        pins.update(_parse_mapping_pins(body))
-    owners = _family_mapping(pins)
     runnable = set(scope)
     if current_ids is not None:
         # Completeness repair can add historical pin spellings. Emit the
@@ -2526,6 +2512,15 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
                 runnable.update(by_family.get(family, ()))
             elif family in current_ids:
                 runnable.add(family)
+    return runnable
+
+
+def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+    runnable = runnable_milestone_ids(deltas, contracts, current_ids)
+    pins = dict(contracts.get("test_mapping") or {})
+    for _, body in erd_texts:
+        pins.update(_parse_mapping_pins(body))
+    owners = _family_mapping(pins)
     return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
 
 

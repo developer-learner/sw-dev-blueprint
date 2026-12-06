@@ -655,6 +655,27 @@ def test_browser_test_auto_placed_at_final_task(repo):
     assert "tests/test_browser.py::test_sees_page" not in on_disk["tasks"][0]["tests"]
 
 
+def test_revised_plan_cannot_swap_out_a_required_parameter_case(repo):
+    approved = repo / "scripts/.approved"
+    family = "tests/test_ui.py::test_drag"
+    owed, sibling, extra = (family + suffix for suffix in ("[left]", "[right]", "[extra]"))
+    (approved / "test-nodeids").write_text("\n".join([*NODEIDS, owed, sibling, extra]))
+    (approved / "DELTA-v1.json").write_text(json.dumps({
+        "changed_contract_ids": ["src.a", "src.b:handler", "route-items"],
+        "changed_tests": [owed, sibling, family + "[retired]"],
+        "changed_tests_granularity": "function",
+    }))
+    plan = good_plan()
+    plan["tasks"][0]["tests"].extend([owed, sibling])
+    result = run_validate(repo, plan)
+    assert result.returncode == 0, result.stderr
+    plan["version"] += 1
+    plan["tasks"][0]["tests"][-1] = extra
+    result = run_validate(repo, plan)
+    assert result.returncode == 1
+    assert f"required milestone tests missing from the plan: {[sibling]}" in result.stderr
+
+
 def test_pins_for_multiple_owners_settle_in_one_validation(repo):
     approved = repo / "scripts/.approved"
     plan = good_plan()
