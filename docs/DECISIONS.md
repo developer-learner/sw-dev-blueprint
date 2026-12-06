@@ -21,6 +21,38 @@
 
 ## Decisions
 
+## D-229 — 2026-12-06 — Per-task acceptance stops a red run after a few failures
+
+**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
+everything v24–v28 review).
+
+**Decision:** Per-task acceptance runs its mapped tests with
+`pytest --maxfail=$SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 turns it off).
+`test-verdict.py` accepts the shortened report as a RED verdict only when
+pytest exited 1 and at least that many records failed or errored. The
+failing set then ends in a `MAXFAIL:<n>` token. The D-210 progress rule
+treats a capped set as a prefix: a drop from a capped run to an uncapped one
+is progress, and two capped runs are not. The milestone verdict, its flake
+triage and the full-suite check run uncapped.
+
+**Reason:** everything v26: `app.js` crashed at load, and acceptance of the
+final task ran all 49 mapped Playwright tests to their 30-second timeouts,
+14+ minutes before the run was killed. Every one of those failures had the
+same cause. Three failures are enough to send the task back to the coder.
+
+**Alternatives considered:** (a) A `pageerror` fixture that fails a browser
+test on the first page error. Rejected: fixtures live in the frozen,
+TPM-authored suite (INV-1), and a plane-injected plugin would reach into
+tests the TPM owns. (b) Capping the milestone verdict too. Rejected: D-77
+flake triage and DRIFT routing need the whole failing set. (c) Relaxing
+the coverage check for any red report. Rejected: only a run the shell
+capped may omit tests; the same short report without the cap is still
+incomplete evidence (D-189).
+
+**Do not suggest:** Letting a capped report produce a green verdict;
+capping the milestone verdict or the full-suite check; comparing capped
+failing sets as if they were complete.
+
 ## D-228 — 2026-12-06 — contracts.test_mapping merges by key
 
 **Status:** APPROVED by the CEO 2026-12-06 (requested in session after the

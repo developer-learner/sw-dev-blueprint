@@ -1450,6 +1450,13 @@ if not (prev.startswith("tests:") and cur.startswith("tests:")):
     sys.exit(1)
 before = {t for t in prev[6:].split("|") if t}
 after = {t for t in cur[6:].split("|") if t}
+# D-229: a MAXFAIL:<n> token marks a failing set cut off at n failures.
+capped_before = any(t.startswith("MAXFAIL:") for t in before)
+capped_after = any(t.startswith("MAXFAIL:") for t in after)
+if capped_after:
+    sys.exit(1)        # still at the cap: progress cannot be seen
+if capped_before:
+    sys.exit(0 if after else 1)   # under the cap now: fewer than before
 sys.exit(0 if after and after < before else 1)
 PYPROGRESS
   then
@@ -1858,10 +1865,18 @@ PYMYPYHASH
     mv "$mypy_green_tmp" "$mypy_green_marker"
   fi
   local pytest_rc=0
+  # D-229: per-task acceptance sets RUN_TESTS_MAXFAIL (others leave it
+  # unset), so a red task run stops after that many failures instead of
+  # waiting out every browser timeout (everything v26: app.js crashed at
+  # load and 49 Playwright tests ran to their 30s timeouts, 14+ minutes).
+  # test-verdict.py reads the same cap to accept the shortened red report.
+  local maxfail_args=() maxfail="${RUN_TESTS_MAXFAIL:-0}"
+  case "$maxfail" in ''|*[!0-9]*) die "RUN_TESTS_MAXFAIL must be a non-negative integer, got '$maxfail'" ;; esac
+  [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
   "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. --json-report \
-    --json-report-file=.cache/test-report.json "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
+    --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
   local out
-  if out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
+  if out=$(SWBP_MAXFAIL="$maxfail" python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
     TESTS_RC=0; FAILING=""; FAIL_DETAIL=""
   else
     TESTS_RC=$?
@@ -2715,9 +2730,11 @@ while :; do
       # MYPY_TASK_FILE (the type gate then skips mypy instead of dying on a
       # non-.py target). Polyglot projects — a Python API + a JS frontend —
       # otherwise halt the moment the DAG's final task is a frontend file.
+      # D-229: stop a red acceptance run after SWBP_ACCEPTANCE_MAXFAIL
+      # failures (default 3; 0 runs every mapped test).
       case "$file" in
-        *.py) MYPY_TASK_FILE="$file" run_tests "${mapped[@]}" ;;
-        *)    run_tests "${mapped[@]}" ;;
+        *.py) MYPY_TASK_FILE="$file" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
+        *)    RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
       [ "$TESTS_RC" -eq 0 ] || { pass=0; }
       if [ "$TESTS_RC" -eq 1 ]; then

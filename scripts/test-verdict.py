@@ -206,6 +206,22 @@ def skip_tolerated() -> set[str]:
         return set()
 
 
+def stopped_early(tests: list, runner: int) -> int:
+    """The --maxfail cap when it stopped this run, else 0 (D-229).
+
+    The shell passes the cap in SWBP_MAXFAIL only for per-task acceptance.
+    A run counts as stopped when pytest reported failures (exit 1) and at
+    least `cap` records failed or errored."""
+    try:
+        cap = int(os.environ.get("SWBP_MAXFAIL", "0") or 0)
+    except ValueError:
+        raise ValueError("SWBP_MAXFAIL must be an integer")
+    if cap <= 0 or runner != 1:
+        return 0
+    bad = sum(1 for t in tests if t.get("outcome") in ("failed", "error"))
+    return cap if bad >= cap else 0
+
+
 def verdict(r: dict, runner: int, expected: set[str]) -> int:
     tests, summary, collectors = r.get("tests"), r.get("summary"), r.get("collectors", [])
     if (not isinstance(tests, list) or not isinstance(summary, dict)
@@ -236,6 +252,13 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     if not tests and not failed_collectors:
         return emit(3, "NO_TESTS")
     missing, unexpected = coverage_gaps(set(ids), expected)
+    stopped = stopped_early(tests, runner)
+    if stopped:
+        # D-229: pytest --maxfail stopped a RED run; the tests after the cap
+        # never ran, so they are missing by construction. Only `missing` is
+        # relaxed, and only for a run already red: a green verdict can never
+        # reach the cap, so it still needs full frozen coverage (D-189).
+        missing = []
     if not failed_collectors and (missing or unexpected):
         raise ValueError(f"frozen test coverage mismatch: missing={missing}, "
                          f"unexpected={unexpected}")
@@ -263,6 +286,12 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
                 break
         where = source_frames(phases)
         details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else ""))
+    if stopped:
+        # A visible token, so the D-210 progress rule knows this failing set
+        # is a prefix of the real one, not all of it.
+        failed.append(f"MAXFAIL:{stopped}")
+        details.append(f"run stopped after {stopped} failures (--maxfail, "
+                       f"D-229); later mapped tests did not run")
     if failed_collectors:
         failed.append("COLLECTION_ERROR (see .cache/test-report.json)")
         details.append("collection: " + clip(failed_collectors[0].get("longrepr", "")))

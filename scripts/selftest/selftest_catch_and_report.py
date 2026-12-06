@@ -272,6 +272,22 @@ def test_a_different_failure_is_not_progress(tmp_path):
     assert "progress" not in r.stdout and _strikes(r) == 2
 
 
+def test_capped_to_uncapped_failures_is_progress(tmp_path):
+    """D-229: a MAXFAIL token marks a failing set cut off at the cap. Going
+    from a capped run (at least n failures) to an uncapped one (fewer than
+    n) is fewer failing tests, even though the ids differ."""
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    r = _attempt(tmp_path, "tests:d", "x = 2\n")
+    assert "progress on T1" in r.stdout and _strikes(r) == 1
+
+
+def test_capped_to_capped_failures_is_not_progress(tmp_path):
+    """Both runs at the cap: the real count is unknown, so no extension."""
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    r = _attempt(tmp_path, "tests:b|c|MAXFAIL:3", "x = 2\n")
+    assert "progress" not in r.stdout and _strikes(r) == 2
+
+
 def _verdict_with(tmp_path, records, tolerated=None):
     """Run test-verdict.py over records [(nodeid, outcome)], optionally with
     a D-215 skip-tolerated list."""
