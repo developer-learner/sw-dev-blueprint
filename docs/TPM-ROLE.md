@@ -183,7 +183,12 @@ change. Split the responsibilities:
     BLUEPRINT.md Rule 8 (atomic, no negative-constraint framing, self-verify
     step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate; a brief for
     an existing file describes ONLY this delta's change to it, never the whole
-    file (D-133).
+    file (D-133). When a milestone spans several freezes, a later brief for
+    the same file is ADDED to the earlier ones. When your brief restates the
+    file's whole change instead (a repair freeze rewriting a brief that did
+    not work), label it `(replaces)`, e.g. `### T11 — src/static/app.js
+    (replaces)`: the earlier briefs for that file then leave both the plan
+    and the EM's context (D-230).
   - **DAG statement** — the task dependency order, in either or both forms the
     parser accepts (`scripts/validate-plan.py:_parse_delta_dag`): explicit
     `` `A` depends on `B` `` lines (each side a `contracts.files` path in
@@ -207,7 +212,8 @@ Both are staged in `scripts/.approved/incoming/`, pinned together in
 the EM as combined context. If a milestone spans multiple freezes, the
 execution lane retains every immutable delta but deduplicates repeated briefs,
 ownership pins, and DAG edges in the model-facing view; unique incremental
-instructions remain in freeze order (D-166). The delta is authoritative for
+instructions remain in freeze order (D-166), except briefs a later
+`(replaces)` brief or planning-only freeze retired (D-230). The delta is authoritative for
 the current milestone when it explicitly supersedes standing prose. A non-behavioral
 freeze that refreshes `ERD.md` retires the prior delta automatically: that is
 the explicit consolidation point where the completed milestone is folded into

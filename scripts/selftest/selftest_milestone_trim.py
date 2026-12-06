@@ -280,6 +280,98 @@ def test_mechanical_plan_combines_repeated_file_briefs_across_freezes(tmp_path):
     assert "second skipped-freeze behavior" in brief
 
 
+def _brief_doc(heading, text):
+    return f"## Coder briefs (verbatim)\n\n### {heading}\n\n{text}\n"
+
+
+BEHAVIORAL = {"changed_files": ["src/static/app.js"], "changed_tests": [],
+              "retired_tests": [], "changed_contract_ids": []}
+PLANNING_ONLY = {"changed_files": [], "changed_tests": [],
+                 "retired_tests": [], "changed_contract_ids": []}
+
+
+def test_a_replaces_brief_retires_earlier_briefs_in_the_em_context():
+    """D-230 (everything v23..v28): repair freezes restated app.js's brief
+    four times and the EM context kept every copy. A brief labeled
+    `(replaces)` retires the earlier ones; an unlabeled one still adds."""
+    vp = _load_validate_plan()
+    texts = [
+        (23, _brief_doc("T11 — src/static/app.js", "Add step 3 row hold.")),
+        (24, _brief_doc("T11 — src/static/app.js", "Add frog wiring.")),
+        (25, _brief_doc("T11 — src/static/app.js (replaces)",
+                        "Restore frog wiring; keep step 3.")),
+    ]
+    deltas = {23: BEHAVIORAL, 24: BEHAVIORAL, 25: BEHAVIORAL}
+    compact = vp.compact_active_erd_context(texts, deltas)
+    assert "Restore frog wiring; keep step 3." in compact
+    assert "Add step 3 row hold." not in compact
+    assert "Add frog wiring." not in compact
+    unlabeled = vp.compact_active_erd_context(texts[:2], deltas)
+    assert "Add step 3 row hold." in unlabeled and "Add frog wiring." in unlabeled
+
+
+def test_a_planning_only_restatement_retires_earlier_briefs_in_the_em_context():
+    """Plan synthesis already let a planning-only freeze's brief supersede;
+    the EM context kept both. They now follow the same rule."""
+    vp = _load_validate_plan()
+    texts = [(4, _brief_doc("T1 — src/work.py", "Old instruction.")),
+             (5, _brief_doc("T1 — src/work.py", "Corrected instruction."))]
+    compact = vp.compact_active_erd_context(
+        texts, {4: BEHAVIORAL, 5: PLANNING_ONLY})
+    assert "Corrected instruction." in compact
+    assert "Old instruction." not in compact
+
+
+def test_em_context_and_plan_synthesis_share_the_brief_rule():
+    """Whatever the EM sees as the in-force briefs is exactly what plan
+    synthesis concatenates, for every combination of the two rules."""
+    vp = _load_validate_plan()
+    texts = [
+        (1, _brief_doc("T1 — src/a.js", "one")),
+        (2, _brief_doc("T1 — src/a.js", "two")),
+        (3, _brief_doc("T1 — src/a.js", "two")),
+        (4, _brief_doc("T1 — src/a.js (replaces)", "four")),
+        (5, _brief_doc("T1 — src/a.js", "five")),
+        (6, _brief_doc("T1 — src/a.js", "six")),
+    ]
+    deltas = {1: BEHAVIORAL, 2: BEHAVIORAL, 3: BEHAVIORAL, 4: BEHAVIORAL,
+              5: PLANNING_ONLY, 6: BEHAVIORAL}
+    segs = vp.active_brief_segments(texts, deltas)["src/a.js"]
+    assert [b for _, _, b in segs] == ["five", "six"]
+    compact = vp.compact_active_erd_context(texts, deltas)
+    for word in ("one", "two", "four"):
+        assert f"\n{word}\n" not in compact
+    assert "\nfive\n" in compact and "\nsix\n" in compact
+
+
+def test_synthesis_uses_only_the_replacing_brief(tmp_path):
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (tmp_path / ".gate-paths").write_text("build=src/\n")
+    (approved / "VERSION").write_text("3\n")
+    (approved / "test-nodeids").write_text("")
+    (approved / "contracts.json").write_text(json.dumps({
+        "erd_version": 3, "files": ["src/work.py"], "entry_points": []}))
+    delta_paths = []
+    for version, heading, text in (
+        (2, "T1 — src/work.py", "First attempt at the change."),
+        (3, "T1 — src/work.py (replaces)", "The whole change, restated."),
+    ):
+        delta = approved / f"DELTA-v{version}.json"
+        delta.write_text(json.dumps({**BEHAVIORAL,
+                                     "changed_files": ["src/work.py"],
+                                     "inventory_files": ["src/work.py"]}))
+        (approved / f"ERD-DELTA-v{version}.md").write_text(
+            _brief_doc(heading, text))
+        delta_paths.append(str(delta.relative_to(tmp_path)))
+    result = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--synthesize-plan", *delta_paths],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    brief = json.loads(result.stdout)["tasks"][0]["brief"]
+    assert brief == "The whole change, restated."
+
+
 def test_contract_slice_uses_active_inventory_not_standing_files(tmp_path):
     contracts = tmp_path / "contracts.json"
     contracts.write_text(json.dumps({

@@ -2179,7 +2179,13 @@ def cmd_active_erd_context(delta_paths):
     if not active_inventory_files(paths, contracts):
         print("(active milestone has no behavioral build inventory)")
         return
-    print(compact_active_erd_context(active_erd_delta_texts(paths)))
+    deltas_by_version = {
+        version: load_json(path, "active milestone delta")
+        for path in paths
+        if (version := _delta_version(path)) is not None
+    }
+    print(compact_active_erd_context(
+        active_erd_delta_texts(paths), deltas_by_version))
     print()
     print(changed_contracts_section(paths))
 
@@ -2221,6 +2227,62 @@ def _parse_brief_blocks(text):
             continue
         out[hm.group(2)] = (hm.group(1), body)
     return out
+
+
+_BRIEF_LABEL_RE = re.compile(
+    r"^###\s+T\d+\s*[—-]\s*(\S+?)\s*\(([^)]*)\)\s*$", re.M)
+_REPLACES_RE = re.compile(r"\breplaces\b", re.I)
+
+
+def _replacing_brief_files(text):
+    """Files whose brief heading carries a `replaces` label, e.g.
+    `### T11 — src/static/app.js (replaces)` (D-230): the TPM declares that
+    this brief restates the file's whole change and retires every earlier
+    brief for it in the active range."""
+    m = re.search(r"^##\s+Coder briefs \(verbatim\)\s*$", text, re.M)
+    if not m:
+        return set()
+    return {hm.group(1) for hm in _BRIEF_LABEL_RE.finditer(text[m.end():])
+            if _REPLACES_RE.search(hm.group(2))}
+
+
+def _is_planning_only_delta(delta):
+    """A freeze that changes no file, test or contract: its briefs are a
+    restatement for the plan, never new work (the B3 synthesis rule)."""
+    return not any(delta.get(key) for key in (
+        "changed_files", "changed_tests", "retired_tests",
+        "changed_contract_ids",
+    ))
+
+
+def active_brief_segments(erd_texts, deltas_by_version=None):
+    """{file: [(label, task_id, brief), ...]} — the coder-brief segments in
+    force across the active freeze range, oldest first (D-166, D-230).
+
+    The ONE rule both plan synthesis and the EM context use, so the plan
+    and the EM's view of it cannot disagree. A later freeze's brief for a
+    file is appended to the earlier ones (behavioral freezes add
+    incremental instructions), except that it REPLACES them when its
+    freeze is planning-only or its heading is labeled `(replaces)`. A
+    segment identical to one already in force is not repeated.
+    `deltas_by_version` None means no delta is known to be planning-only.
+    """
+    segments = {}
+    for version, body in erd_texts:
+        label = f"v{version}" if version is not None else "unversioned"
+        if deltas_by_version is None:
+            planning_only = False
+        else:
+            planning_only = _is_planning_only_delta(
+                deltas_by_version.get(version, {}))
+        replacing = _replacing_brief_files(body)
+        for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
+            current = segments.get(file_path)
+            if current is None or planning_only or file_path in replacing:
+                segments[file_path] = [(label, task_id, brief)]
+            elif all(brief != b for _, _, b in current):
+                current.append((label, task_id, brief))
+    return segments
 
 
 def _brief_backtick_symbols(brief):
@@ -2309,7 +2371,7 @@ def _top_sections(text):
     return preamble, sections
 
 
-def compact_active_erd_context(erd_texts):
+def compact_active_erd_context(erd_texts, deltas_by_version=None):
     """Semantically compact model-facing active-freeze instructions (D-166).
 
     Versioned ERD deltas remain immutable and plan synthesis still consumes
@@ -2320,6 +2382,13 @@ def compact_active_erd_context(erd_texts):
     ownership pins, and DAG edges are emitted once in first-seen order. Unique
     incremental execution instructions remain byte-for-byte present. A
     one-freeze milestone keeps its original body.
+
+    D-230: coder briefs come from active_brief_segments, the rule plan
+    synthesis uses, so a brief a later freeze replaced (planning-only
+    freeze, or a `(replaces)` label) is dropped from the model's view as it
+    is from the plan. Before, every distinct brief stayed: everything
+    v23..v28 carried five `app.js` briefs and pushed em-context past its
+    budget.
     """
     texts = list(erd_texts)
     if not texts:
@@ -2333,6 +2402,12 @@ def compact_active_erd_context(erd_texts):
     seen_sections = set()
     brief_rows = []
     seen_briefs = set()
+    in_force = {
+        (file_path, brief)
+        for file_path, segs in active_brief_segments(
+            texts, deltas_by_version).items()
+        for _, _, brief in segs
+    }
     mapping_rows = []
     seen_mappings = set()
     dag_edges = []
@@ -2349,7 +2424,7 @@ def compact_active_erd_context(erd_texts):
 
         for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
             key = (file_path, brief)
-            if key not in seen_briefs:
+            if key in in_force and key not in seen_briefs:
                 seen_briefs.add(key)
                 brief_rows.append((label, task_id, file_path, brief))
 
@@ -2540,26 +2615,15 @@ def cmd_synthesize_plan(delta_paths):
         for path, delta in zip(paths, deltas)
         if (version := _delta_version(path)) is not None
     }
-    briefs = {}
-    for version, body in erd_texts:
-        delta = deltas_by_version.get(version, {})
-        planning_only = not any(delta.get(key) for key in (
-            "changed_files", "changed_tests", "retired_tests",
-            "changed_contract_ids",
-        ))
-        for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
-            if file_path in briefs and not planning_only:
-                prior_id, prior_brief = briefs[file_path]
-                briefs[file_path] = (
-                    prior_id,
-                    f"{prior_brief.rstrip()}\n\n{brief.lstrip()}",
-                )
-            else:
-                # A planning-only/doc-only repair may restate the complete
-                # brief so a clean B3 rebuild has every task. It supersedes
-                # the historical copy; behavioral freezes still accumulate
-                # their incremental instructions across the active range.
-                briefs[file_path] = (task_id, brief)
+    # A planning-only/doc-only repair, or a brief labeled `(replaces)`,
+    # restates the complete brief and supersedes the historical copy;
+    # behavioral freezes otherwise accumulate their incremental
+    # instructions across the active range (active_brief_segments, D-230).
+    briefs = {
+        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
+        for file_path, segs in active_brief_segments(
+            erd_texts, deltas_by_version).items()
+    }
     missing = [f for f in files if f not in briefs]
     if missing:
         fail(["--synthesize-plan: no verbatim coder brief for "

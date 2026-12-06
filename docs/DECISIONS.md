@@ -21,6 +21,40 @@
 
 ## Decisions
 
+## D-230 — 2026-12-06 — A brief can declare that it replaces earlier briefs
+
+**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
+everything v24–v28 review).
+
+**Decision:** One function, `validate-plan.py:active_brief_segments`, decides
+which coder briefs are in force across the active freeze range. Plan
+synthesis and the EM's active ERD context both use it. A later freeze's brief
+for a file is appended to the earlier ones, as before. It replaces them
+instead when its freeze is planning-only (the existing B3 rule) or when its
+heading is labeled `(replaces)`, e.g. `### T11 — src/static/app.js
+(replaces)`. A segment identical to one already in force is not repeated.
+`TPM-ROLE.md` teaches the label.
+
+**Reason:** everything v23..v28 stacked five `app.js` briefs onto the EM
+context. v25, v27 and v28 each restated the whole change ("Restore…", "Fix…",
+"Verify…"), and em-context reached 75–95 KB against its 65 KB budget. All six
+freezes were behavioral, so no rule could tell a replacement from an
+addition. v24's brief was a real addition to v23's. Separately, synthesis
+already let a planning-only restatement supersede, but the EM context kept
+both copies, so the EM was shown briefs the plan no longer held. Replayed on
+v23..v28 with the label on the repair briefs: the active ERD context drops from
+31,514 to 24,542 bytes. Unlabeled, it is unchanged.
+
+**Alternatives considered:** (a) Keep only the newest brief per file.
+Rejected: it drops real incremental instructions (v24 added frog wiring on
+top of v23's step 3). (b) Guess replacement from text similarity or
+phrasing. Rejected: not mechanical, and a wrong guess silently drops work.
+(c) Change only the EM view. Rejected: the plan and the EM's view of it would
+then disagree.
+
+**Do not suggest:** Dropping briefs by age or similarity; letting the EM
+context and plan synthesis use different supersession rules.
+
 ## D-229 — 2026-12-06 — Per-task acceptance stops a red run after a few failures
 
 **Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
