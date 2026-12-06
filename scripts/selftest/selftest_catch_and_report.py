@@ -78,7 +78,7 @@ extract() { sed -n "/^$1() {/,/^}/p" "$ORCH"; }
 def test_both_coder_modes_offer_the_report(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src/old.py").write_text("x = 1\n")
-    r = _shell(EXTRACT + 'eval "$(extract coder_instr)"\n'
+    r = _shell(EXTRACT + 'eval "$(extract coder_conventions)"\neval "$(extract coder_instr)"\n'
                'echo "--EDIT--"; coder_instr src/old.py "brief"\n'
                'echo; echo "--CREATE--"; coder_instr src/new.py "brief"\n',
                tmp_path, ORCH=str(ORCHESTRATE))

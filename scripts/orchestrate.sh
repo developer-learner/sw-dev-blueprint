@@ -1477,9 +1477,71 @@ prefetch_reap() {
 # is reused only for a byte-identical prompt.
 coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
+  interface_context "$1"
   prototype_context "$1"
   printf '%s\n' "$2"
 }
+
+# BEGIN coder conventions (selftest extracts this function)
+# D-236 (item 3): the code conventions for the task file's LANGUAGE. coder.md
+# used to state Python rules (type hints, pydantic, logging) for every task,
+# though 10 of Everything's 12 milestone files were JS, HTML or CSS.
+coder_conventions() {
+  case "$1" in
+    *.py) printf '%s' "Conventions for this Python file: type hints on every signature, never Any; stdlib logging for diagnostics (never print() as application logging; deliberate stdout/stderr at a CLI boundary is fine); pydantic for data shapes; domain errors get their own exception types, mapped to a transport error (e.g. HTTPException) only at the boundary; never a bare except; configuration from the environment, never a hardcoded secret." ;;
+    *.js|*.mjs) printf '%s' "Conventions for this JavaScript file: ES modules — import only names the source file really exports and export what other files use; const/let, never var; no new dependencies or CDN scripts; no global variables beyond what the brief names; query each element by the exact id or data-* value the page and brief use, and handle a missing element instead of throwing at load (a load-time error breaks the whole page); never an empty catch or a swallowed promise rejection — show or rethrow the failure; no console.log left as application output." ;;
+    *.html|*.htm) printf '%s' "Conventions for this HTML file: keep every id, data-* attribute and element the scripts and tests rely on unless the brief changes it; semantic elements and accessible names (labels, aria-label for icon buttons); load scripts as ES modules; no inline event handlers (onclick=...) and no inline scripts unless the brief says so." ;;
+    *.css) printf '%s' "Conventions for this CSS file: change only the selectors the brief names; keep existing class and id selectors working; no !important unless the brief asks; use the custom properties (CSS variables) the file already defines rather than new hardcoded colors." ;;
+    *) printf '' ;;
+  esac
+}
+# END coder conventions
+
+# BEGIN interface context (selftest extracts this function)
+# D-236: the files this task depends on (plan depends_on), as the coder must
+# call them. A small file (<= SWBP_INTERFACE_FULL_LINES, default 150) is
+# pasted whole; a larger one as its surface (code_surface.py interface:
+# exports and call shapes, signatures, element ids and data-* values). All
+# within SWBP_INTERFACE_CHARS (default 12000). Everything M2's stops were at
+# seams: app.js called moveDayToPast, which store.js did not export.
+interface_context() {
+  local file="$1"
+  [ -f tasks/plan.json ] || return 0
+  python3 - "$file" "${PLANE_DIR:-.}/scripts/code_surface.py" \
+    "${SWBP_INTERFACE_FULL_LINES:-150}" "${SWBP_INTERFACE_CHARS:-12000}" <<'PYIFACE'
+import json, subprocess, sys
+from pathlib import Path
+file, tool, full_lines, budget = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+try:
+    tasks = json.load(open("tasks/plan.json")).get("tasks", [])
+except (OSError, ValueError):
+    sys.exit(0)
+by_id = {t.get("id"): t for t in tasks}
+me = next((t for t in tasks if t.get("file") == file), None)
+if me is None:
+    sys.exit(0)
+for dep in me.get("depends_on", []):
+    dep_file = (by_id.get(dep) or {}).get("file")
+    if not dep_file or not Path(dep_file).is_file():
+        continue
+    text = Path(dep_file).read_text(errors="replace")
+    if len(text.splitlines()) <= full_lines:
+        body, what = text, "the whole file"
+    else:
+        r = subprocess.run([sys.executable, tool, "interface", dep_file],
+                           capture_output=True, text=True)
+        body, what = r.stdout.strip(), "its interface"
+    if not body.strip():
+        continue
+    if len(body) > budget:
+        print(f"\n(interface of {dep_file} omitted: SWBP_INTERFACE_CHARS budget used up)")
+        continue
+    budget -= len(body)
+    print(f"\n### interface ({dep_file}) — {what}; your file depends on it: call, import "
+          f"and reference it exactly as defined here, and do not edit it\n```\n{body}\n```")
+PYIFACE
+}
+# END interface context
 
 # BEGIN prototype context (selftest extracts this function)
 # D-235: the CEO-approved design prototype is a frozen spec artifact
@@ -1643,8 +1705,18 @@ coder_instr() {
   # D-59: existing files are EDITED via anchored blocks, never retyped —
   # full-file regeneration made local coders silently delete working logic
   # (testchat M5..M7). New files still arrive as one sentinel-wrapped file.
+  local keep conventions
+  conventions=$(coder_conventions "$file")
   if [ -f "$file" ]; then
-    printf '%s' "$brief
+    # D-236: what the file already defines and wires. Everything v24: a step
+    # rewrote app.js from its brief and dropped step 2b's frog wiring.
+    keep=$(python3 "${PLANE_DIR:-.}/scripts/code_surface.py" keep "$file" 2>/dev/null \
+      | head -c "${SWBP_KEEP_CHARS:-3000}" | paste -sd ';' - | sed 's/;/; /g' || true)
+    printf '%s' "$brief${conventions:+
+
+$conventions}${keep:+
+
+This file already defines and wires: $keep. Keep every one of them working unless the brief says to remove or change it.}
 
 Reply with ONLY edit blocks in this exact format, nothing else:
 <<<<<<< SEARCH
@@ -1663,7 +1735,9 @@ Rules:
 - Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything — every design decision is already made in the brief. Prose before the blocks burns your output budget and truncates the edit mid-block.
 - Every block must be COMPLETE working code — never a stub, placeholder, or '...' body. If the brief needs a new function, write its full body in the block."
   else
-    printf '%s' "$brief
+    printf '%s' "$brief${conventions:+
+
+$conventions}
 
 Reply with ONLY this, nothing before or after it:
 === FILE: $file ===

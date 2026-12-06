@@ -21,6 +21,48 @@
 
 ## Decisions
 
+## D-236 — 2026-12-06 — The coder sees its dependencies, what to keep, and its language's conventions
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: items 2 and 3 of the
+blueprint work list).
+
+**Decision:** Three additions to every coder prompt. The new
+`scripts/code_surface.py` reads source files without running anything.
+1. **Dependency interfaces.** `interface_context` pastes each file the task
+   depends on (its plan `depends_on`). A file up to
+   `SWBP_INTERFACE_FULL_LINES` (150) goes in whole; a larger one as its
+   surface: JS exports and call shapes, Python signatures, HTML ids and
+   data-* values. The total is capped at `SWBP_INTERFACE_CHARS` (12000).
+   The coder is told to call them exactly as defined and not to edit them.
+2. **Keep-list in edit mode.** `coder_instr` lists what the file already
+   defines and wires (functions, classes, event listeners, action cases),
+   capped at `SWBP_KEEP_CHARS` (3000): "keep every one of them working
+   unless the brief says to remove or change it".
+3. **Language conventions.** `coder_conventions` picks a short block by the
+   task file's extension (Python, JavaScript, HTML, CSS). `coder.md` keeps
+   only the rules common to all languages.
+
+D-116 (the coder gets no contracts) and D-133 (briefs never restate carried
+behavior) are unchanged. These are file facts the shell reads, not brief
+text.
+
+**Reason:** Everything M2's build stops were mostly at seams. `app.js`
+called `moveDayToPast`, which `store.js` did not export; `rows.js` and
+`app.js` disagreed on `data-action` values; `frog.js` sent a drop as one
+object that `app.js` read as two values. Each fact was in a file the coder
+never saw. A later step also dropped step 2b's frog wiring from `app.js`
+(v24). And `coder.md` asked for type hints, pydantic and logging on
+JavaScript, HTML and CSS files, 10 of the milestone's 12.
+
+**Alternatives considered:** (a) Paste every dependency in full. Rejected:
+`app.js` and `store.js` are about 420 lines each, and the surface carries what
+a caller needs. (b) A gate rejecting an edit that deletes a kept symbol the
+brief does not name. Deferred: it is a new gate (rule change). The prompt
+list goes first, and the gate follows if drops continue.
+
+**Do not suggest:** Pasting the frozen tests (INV-1); letting the coder edit
+a dependency it was shown.
+
 ## D-235 — 2026-12-06 — The design prototype is a frozen spec artifact the coder sees
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: item 4, "the
