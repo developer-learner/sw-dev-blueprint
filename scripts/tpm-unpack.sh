@@ -59,7 +59,12 @@ REPLY_TMP=$(mktemp)
 trap 'rm -f "$REPLY_TMP"' EXIT
 printf '%s\n' "$INPUT" > "$REPLY_TMP"
 
-python3 - "$IN_DIR" "$REPLY_TMP" <<'PYEOF'
+# D-186: spec_artifacts.py is a plane file; resolve it from the plane root
+# (the builder snapshot swbp exports, else this script's own checkout).
+PLANE_SCRIPTS="${SWBP_PLANE_SNAPSHOT:+$SWBP_PLANE_SNAPSHOT/scripts}"
+PLANE_SCRIPTS="${PLANE_SCRIPTS:-$(cd "$(dirname "$0")" && pwd -P)}"
+
+python3 - "$IN_DIR" "$REPLY_TMP" "$PLANE_SCRIPTS" <<'PYEOF'
 import re
 import sys
 from pathlib import Path
@@ -67,7 +72,7 @@ from pathlib import Path
 in_dir = Path(sys.argv[1])
 text = Path(sys.argv[2]).read_text()
 
-sys.path.insert(0, str(Path("scripts").resolve()))
+sys.path.insert(0, sys.argv[3])
 from spec_artifacts import allowed_description, is_allowed
 
 # The same policy module is consumed by refreeze and tpm-pack. Validate here
