@@ -508,7 +508,8 @@ def _contract_inventory_membership_errors(contracts):
         for sc_file in sorted(
                 f for f in smoke_checks if isinstance(f, str) and f not in files):
             errs.append(
-                f"smoke_checks key '{sc_file}' is not in contracts.files"
+                f"smoke_checks key '{sc_file}' is not in contracts.files — "
+                f"drop a carried check with remove.smoke_checks (D-228)"
             )
     return errs
 

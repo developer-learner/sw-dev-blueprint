@@ -7471,6 +7471,28 @@ def test_contracts_merge_test_mapping_tombstones(tmp_path):
     assert json.loads(r.stdout)["test_mapping"] == {}
 
 
+def test_contracts_merge_smoke_checks_merge_by_file(tmp_path):
+    """2026-12-06: staging one changed smoke check replaced the standing
+    map and dropped every other file's carried check. smoke_checks now
+    merge by exact file key, with a remove.smoke_checks tombstone."""
+    standing = dict(_MERGE_STANDING)
+    standing["smoke_checks"] = {"src/a.py": "grep a src/a.py",
+                                "src/b.py": "grep b src/b.py"}
+    base = {"erd_version": 2, "files": ["src/app.py"], "entry_points": []}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "smoke_checks": {"src/b.py": "grep bb src/b.py"}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["smoke_checks"] == {
+        "src/a.py": "grep a src/a.py", "src/b.py": "grep bb src/b.py"}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"smoke_checks": ["src/a.py"]}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["smoke_checks"] == {"src/b.py": "grep b src/b.py"}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"smoke_checks": ["src/zzz.py"]}})
+    assert r.returncode != 0 and "not present" in r.stderr
+
+
 def test_contracts_merge_explicit_removals(tmp_path):
     """D-137 removes only exact family-scoped tombstones; omitted siblings
     remain byte-identical, entry points use the same explicit operation, and
@@ -7720,8 +7742,9 @@ def test_contract_removal_docs_match_staged_directive():
     decisions = (SCRIPTS.parent / "docs" / "DECISIONS.md").read_text()
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
-    assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, and "
-            "`test_mapping`") in compact_role
+    assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, "
+            "`test_mapping`, and `smoke_checks`") in compact_role
+    assert '"remove":{"smoke_checks"' in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
     # D-228: the test_mapping tombstone family travels with its docs.

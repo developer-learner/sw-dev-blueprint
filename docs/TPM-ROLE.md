@@ -103,10 +103,12 @@ This is what moved up the ladder and why the role exists at frontier tier:
   `"remove"` object whose family names the exact standing id or entry point,
   for example `{"remove":{"routes":["route:GET /old"],"entry_points":[]}}`
   (D-137). Allowed families are `routes`, `schemas`, `errors`, `ui`,
-  `entry_points`, and `test_mapping`. `test_mapping` merges by key (D-228):
-  stage only the pins this milestone adds or re-pins; every standing pin you
-  do not name is carried. A carried pin whose file leaves `files` fails the
-  freeze by name; drop it with `"remove":{"test_mapping":["<node-id>"]}`.
+  `entry_points`, `test_mapping`, and `smoke_checks`. `test_mapping` and
+  `smoke_checks` merge by key (D-228): stage only the pins or smoke checks
+  this milestone adds or changes; every standing entry you do not name is
+  carried. A carried entry whose file leaves `files` fails the freeze by
+  name; drop it with `"remove":{"test_mapping":["<node-id>"]}` or
+  `"remove":{"smoke_checks":["<file>"]}`.
   Never delete by omission: unknown, duplicate, wrong-family,
   and simultaneously changed+removed names fail closed, and the tombstone is
   stripped before installation. The v1 initial freeze is the sole exception:

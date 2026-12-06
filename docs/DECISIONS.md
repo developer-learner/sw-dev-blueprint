@@ -120,6 +120,13 @@ them explicitly.
 silently pruning carried pins in the merge; matching tombstones on exact
 spelling only (the spelling flips with collection, D-116).
 
+**Amendment (2026-12-06, smoke_checks):** `smoke_checks` had the same defect:
+staging one changed check replaced the map and dropped every other file's
+carried check. It now merges the same way, on the exact file-path key, with a
+`remove.smoke_checks` tombstone. `no_edit_files` and `externals` keep the
+D-136 behavior: they are restated whole when staged, because each is this
+milestone's own declaration rather than an accumulating map.
+
 ## D-227 — 2026-12-05 — A plan-budget halt sets the rejected plan aside
 
 **Status:** APPROVED by the CEO 2026-12-05. Hygiene only; the halt itself is
