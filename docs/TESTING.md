@@ -153,6 +153,11 @@ and the verdict block falls back to the full frozen suite (D-191). It never
 silently narrows to the mapped union: the silent exclusion of unparseable
 inputs is exactly how vortex v43 reached [success] with the full suite red.
 
+A non-Python inventory file (`app.js`, `index.html`, a stylesheet) has no
+import edge, so the import graph cannot see its tests. When the milestone
+touches one, every Playwright-importing test file and every test file that
+names the asset's basename join the dependent set (D-191 amendment).
+
 Every collected frozen test must finish with an ordinary `passed` outcome.
 Skipped, xfailed, xpassed, and xfail-marked passes are red acceptance results
 (D-103): pytest's process-level success policy does not override the frozen

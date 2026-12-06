@@ -1940,12 +1940,25 @@ testing), but the mapped union only covers tests the plan assigned, and the
     missing from the tree, or an unparseable file in the graph) instead of
     silently dropping it; the verdict block turns that into the full-suite
     fallback.
+
+    Non-Python inventory files (2026-12-06): no import edge reaches
+    `src/static/app.js` or `index.html`, so a milestone that edits only
+    frontend assets selected NO dependents, and a delta verdict passed while
+    8 frozen browser tests were red (everything v24; only --full-suite caught
+    it). When the inventory holds a non-Python file, two kinds of test file
+    depend on it: every Playwright-importing test file (D-64: a browser test
+    can exercise ANY inventory file — markup, styling and scripts all shape
+    what the page renders), and every test file whose source names the
+    asset's basename (an HTTP test that fetches `/static/app.js`). A test
+    that reaches an asset by neither route stays out of scope.
     """
     mods = _inventory_modules(task_files)
     conftest_dirs = [f.rsplit("/", 1)[0] if "/" in f else ""
                      for f in task_files
                      if f.endswith(".py") and Path(f).name == "conftest.py"]
-    if not mods and not conftest_dirs:
+    asset_names = sorted({Path(f).name for f in task_files
+                          if f and not f.endswith(".py")})
+    if not mods and not conftest_dirs and not asset_names:
         return []
     by_name, imports_by_file = _py_module_map(Path("."))
     missing = sorted({n.split("::")[0] for n in nodeids}
@@ -1964,7 +1977,22 @@ testing), but the mapped union only covers tests the plan assigned, and the
             for d in conftest_dirs)
         if under_conftest or _reaches_inventory(tf, mods, by_name, imports_by_file):
             out.append(n)
+        elif asset_names and _exercises_asset(tf, asset_names, imports_by_file):
+            out.append(n)
     return out
+
+
+def _exercises_asset(test_file, asset_names, imports_by_file):
+    """True when a frozen test file may observe a non-Python inventory file:
+    it drives a browser (imports playwright, D-64) or its source names the
+    asset by basename. Unreadable is uncertain, never 'no' (D-191)."""
+    if "playwright" in imports_by_file.get(test_file, ()):
+        return True
+    try:
+        text = Path(test_file).read_text()
+    except OSError as exc:
+        raise DependentLookupError(f"cannot read {test_file}: {exc}") from exc
+    return any(name in text for name in asset_names)
 
 
 def cmd_dependent_ids():

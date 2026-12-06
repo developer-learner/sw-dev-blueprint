@@ -594,6 +594,17 @@ as the canonical build context; un-guarding the sandbox files in
 
 **Do not suggest:** Restoring `|| true` around `--dependent-ids` "to keep the pipeline moving"; skipping the parse of directories like `spike/` or `examples/` "for speed" (an unparseable `.py` in the tree at verdict time is a signal); narrowing the fallback to "mapped plus the parseable dependents"; making the fallback opt-in per repo.
 
+**Amendment (2026-12-06, non-Python inventory):** An import graph cannot
+reach a frontend asset. A milestone that edited only `src/static/app.js`
+selected no dependents, and the everything v24 delta verdict passed with 8
+browser tests red; only `--full-suite` caught it. When the inventory holds a
+non-Python file, every Playwright-importing frozen test file is a dependent
+(D-64's reasoning: a browser test can exercise any inventory file), and so is
+every test file whose source names the asset's basename. This only adds
+tests to the verdict. An unreadable test file is uncertain and triggers the
+full-suite fallback. Replayed on everything v24: 0 of 15 frog browser tests
+were selected before, all 15 after.
+
 ## D-190 — 2026-09-30 — Source destination containment (security plan item 3)
 
 **Decision:** `source_paths.py` is shared by `validate-plan.py`, `run_coder`, and both coder write paths. Require canonical relative descendants of the configured build lane; refuse traversal and symlinked destinations or ancestors. Recheck at apply time and walk directory descriptors with `O_NOFOLLOW`. Write to an exclusive temporary file and atomically replace the destination, preserving existing permissions; a hard-linked destination cannot redirect the write into another file.
