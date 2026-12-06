@@ -390,6 +390,40 @@ set_tstat()   { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 
+# BEGIN stale-dependent-failure clear (selftest extracts this function)
+# A task that passes has new output. Its transitive dependents that are not
+# done failed, if they failed, against the OLD output: their .lastfail would
+# be appended to their next brief as the current problem (everything v27:
+# T12 was handed a failure from before T11's fix and answered SPEC PROBLEM),
+# and their .lastsig/.lasthash would let the D-210 no-progress rule call an
+# attempt "the same failure again". Clear those three; strikes stay.
+clear_dependent_failures() {
+  local id="$1" dep
+  for dep in $(python3 - "$id" <<'PYDEPS'
+import json, sys
+tasks = json.load(open("tasks/plan.json"))["tasks"]
+children = {}
+for t in tasks:
+    for d in t.get("depends_on", []):
+        children.setdefault(d, []).append(t["id"])
+seen, stack = set(), [sys.argv[1]]
+while stack:
+    for c in children.get(stack.pop(), []):
+        if c not in seen:
+            seen.add(c)
+            stack.append(c)
+print(" ".join(sorted(seen)))
+PYDEPS
+); do
+    [ "$(tstat "$dep")" = "done" ] && continue
+    if [ -f "$TASK_STATE/$dep.lastfail" ]; then
+      echo "  $dep: cleared a failure recorded before $id changed"
+    fi
+    rm -f "$TASK_STATE/$dep.lastfail" "$TASK_STATE/$dep.lastsig" "$TASK_STATE/$dep.lasthash"
+  done
+}
+# END stale-dependent-failure clear
+
 # BEGIN D-227 rejected-plan set-aside (selftest extracts this function)
 # A plan-budget halt must leave the tree as the next pre-flight requires it:
 # clean. The rejected plan (never valid, so never committed as a [plan]) is
@@ -2520,7 +2554,7 @@ reset_active_delta_tasks() {
     for id in $ACTIVE_AFFECTED; do
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
     done
   fi
   # escalated/blocked tasks get a fresh chance under the revised spec/plan
@@ -2598,7 +2632,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -2759,6 +2793,7 @@ while :; do
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lintbase" \
       "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+    clear_dependent_failures "$id"
     continue
   fi
 

@@ -12,7 +12,7 @@
 
 | Rung | Trigger | Actor | Bounded by |
 |------|---------|-------|-----------|
-| retry | task fails once | coder (same brief + failure appended) | `MAX_TASK_STRIKES` (2) |
+| retry | task fails once | coder (same brief + failure appended; a failure recorded before an upstream task passed again, or before a reset, is dropped as stale) | `MAX_TASK_STRIKES` (2) |
 | repair progress (D-210) | a retry fails on a strict subset of the previous attempt's failing tests | one more attempt even at the strike cap — progress is new evidence | `SWBP_REPAIR_ATTEMPTS` per brief (default 4) |
 | fast fail (D-229) | a task's mapped tests reach `SWBP_ACCEPTANCE_MAXFAIL` failures | pytest stops; the verdict is red, its failing set ends in `MAXFAIL:<n>`, and repair progress counts only a drop below the cap | `SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 runs every mapped test) |
 | no progress (D-210) | the same failure again with the file unchanged | skips the remaining retries: straight to the EM consult (matters when `MAX_TASK_STRIKES` > 2) | — |

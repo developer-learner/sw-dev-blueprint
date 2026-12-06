@@ -11591,3 +11591,53 @@ def test_spec_defect_bundle_does_not_need_the_plan():
     guard = block.index('if tid not in ("DRIFT", "SPEC-DEFECT"):')
     load = block.index('plan = json.load(open("tasks/plan.json"))')
     assert guard < load
+
+
+# --- stale dependent failures (2026-12-06, everything v27) ------------------
+# T12 was handed a .lastfail recorded before T11's fix and replied SPEC
+# PROBLEM. A passing task now clears its unfinished dependents' failure
+# state; resets clear .lastfail too. The REAL helper is extracted.
+
+def test_a_passing_task_clears_its_dependents_stale_failures(tmp_path):
+    helper = _orchestrate_block(
+        "# BEGIN stale-dependent-failure clear (selftest extracts this function)\n",
+        "# END stale-dependent-failure clear")
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks" / "plan.json").write_text(json.dumps({"tasks": [
+        {"id": "T1", "depends_on": []},
+        {"id": "T2", "depends_on": ["T1"]},
+        {"id": "T3", "depends_on": ["T2"]},
+        {"id": "T4", "depends_on": []},
+        {"id": "T5", "depends_on": ["T2"]},
+    ]}))
+    state = tmp_path / "state"
+    state.mkdir()
+    for tid in ("T2", "T3", "T4", "T5"):
+        for ext in ("lastfail", "lastsig", "lasthash", "strikes"):
+            (state / f"{tid}.{ext}").write_text("x\n")
+    (state / "T5.status").write_text("done\n")
+    script = f"""set -euo pipefail
+TASK_STATE=state
+tstat() {{ [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }}
+{helper}
+clear_dependent_failures T1
+"""
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    left = {p.name for p in state.iterdir()}
+    for tid in ("T2", "T3"):              # transitive, unfinished: cleared
+        assert not {f"{tid}.lastfail", f"{tid}.lastsig", f"{tid}.lasthash"} & left
+        assert f"{tid}.strikes" in left    # the retry budget is not reset
+    assert "T4.lastfail" in left           # not a dependent
+    assert "T5.lastfail" in left           # done: nothing to hand a coder
+    assert "T2: cleared a failure recorded before T1 changed" in r.stdout
+
+
+def test_pass_and_resets_drop_stale_failures():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    i = source.index('echo "task $id: PASS"')
+    assert 'clear_dependent_failures "$id"' in source[i:source.index("continue", i)]
+    resets = [line for line in source.splitlines()
+              if 'rm -f "$TASK_STATE/$id."{strikes,revisions,fp' in line]
+    assert len(resets) == 2 and all("lastfail" in line for line in resets)
