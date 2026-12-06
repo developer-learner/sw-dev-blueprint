@@ -11235,8 +11235,45 @@ def test_clean_plan_is_left_alone(tmp_path):
     assert not (tmp_path / ".pipeline-state").exists()
 
 
-def test_plan_budget_halt_sets_the_plan_aside_before_dying():
-    """The helper is wired into the plan-budget halt, right before its die."""
+def test_plan_budget_halt_sets_the_plan_aside_before_either_exit():
+    """Both plan-budget exits leave a clean tree. The SPEC-DEFECT branch
+    halts inside finalize_batch, so the set-aside must run BEFORE the D-79
+    audit — wiring it next to the actor-path die skipped it (2026-12-06)."""
     source = (SCRIPTS / "orchestrate.sh").read_text()
+    call = source.index("      set_aside_rejected_plan\n")
+    audit = source.index('--spec-preflight /dev/null "$APPROVED/contracts.json"')
+    finalize = source.index("        finalize_batch\n", audit)
     halt = source.index('die "plan invalid after $revs EM revisions')
-    assert "set_aside_rejected_plan" in source[halt - 200:halt]
+    assert call < audit < finalize < halt
+
+
+def test_rejected_subtree_is_kept_and_removed(tmp_path):
+    """A subtree re-plan halt leaves tasks/plan-subtree.json (never
+    committed); the set-aside keeps it in the log and removes it."""
+    git = _git_repo(tmp_path)
+    plan = tmp_path / "tasks" / "plan.json"
+    plan.write_text('{"version": 1}\n')
+    git("add", "-A")
+    git("commit", "-q", "-m", "[plan] validated")
+    (tmp_path / "tasks" / "plan-subtree.json").write_text('{"tasks": ["bad"]}\n')
+
+    r = _run_set_aside(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert _porcelain(tmp_path) == ""
+    assert not (tmp_path / "tasks" / "plan-subtree.json").exists()
+    kept = list((tmp_path / ".pipeline-state" / "logs")
+                .glob("plan-subtree-rejected-*.json"))
+    assert len(kept) == 1
+    assert kept[0].read_text() == '{"tasks": ["bad"]}\n'
+    assert plan.read_text() == '{"version": 1}\n'
+
+
+def test_spec_defect_bundle_does_not_need_the_plan():
+    """The set-aside may remove an uncommitted first plan before the
+    SPEC-DEFECT bundle is written; the bundle must not read it then."""
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    block = source[source.index("package_escalation() {"):]
+    block = block[:block.index("\n}\n")]
+    guard = block.index('if tid not in ("DRIFT", "SPEC-DEFECT"):')
+    load = block.index('plan = json.load(open("tasks/plan.json"))')
+    assert guard < load

@@ -46,6 +46,14 @@ protects lane attribution (testchat M2), and weakening it is a gate change.
 **Do not suggest:** committing a rejected plan; exempting `tasks/` from the
 pre-flight clean-tree check.
 
+**Amendment (2026-12-06, wiring fix):** The set-aside first ran only on the
+actor-path `die`. The SPEC-DEFECT branch halts inside `finalize_batch` before
+reaching it, so that halt still left a dirty tree. The set-aside now runs once,
+before the D-79 audit, so both exits leave a clean tree. It also keeps and
+removes `tasks/plan-subtree.json`, the never-committed subtree re-plan. The
+SPEC-DEFECT bundle reads `tasks/plan.json` only for task items, because by then
+the plan may be gone. The halts themselves are unchanged.
+
 ## D-226 — 2026-12-05 — The first milestone's delta baseline is v0
 
 **Status:** APPROVED by the CEO 2026-12-05. Fixes a D-113 defect found on the

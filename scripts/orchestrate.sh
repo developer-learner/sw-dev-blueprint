@@ -396,10 +396,22 @@ set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 # copied into the run's log dir as evidence, and tasks/plan.json goes back to
 # its committed version — or away, when no plan was ever committed. Leaving it
 # dirty made the next run refuse with "working tree not clean" (masterlist,
-# 2026-12-05). The halt itself is unchanged.
+# 2026-12-05). The halt itself is unchanged. A subtree re-plan's
+# tasks/plan-subtree.json is the EM's rejected subtree: it is never committed,
+# so it is kept beside the plan and removed (a frontend run, 2026-12-06: the
+# SPEC-DEFECT halt left it behind and broke the next pre-flight).
 set_aside_rejected_plan() {
+  local stamp
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  if [ -f tasks/plan-subtree.json ]; then
+    mkdir -p "$LOG_DIR"
+    cp tasks/plan-subtree.json "$LOG_DIR/plan-subtree-rejected-$stamp.json" \
+      || die "could not keep the rejected subtree at $LOG_DIR/plan-subtree-rejected-$stamp.json"
+    rm -f tasks/plan-subtree.json
+    echo "rejected subtree kept at $LOG_DIR/plan-subtree-rejected-$stamp.json; tasks/plan-subtree.json removed"
+  fi
   [ -n "$(git status --porcelain -- tasks/plan.json 2>/dev/null)" ] || return 0
-  local kept="$LOG_DIR/plan-rejected-$(date -u +%Y%m%dT%H%M%SZ).json"
+  local kept="$LOG_DIR/plan-rejected-$stamp.json"
   mkdir -p "$LOG_DIR"
   if [ -f tasks/plan.json ]; then
     cp tasks/plan.json "$kept" || die "could not keep the rejected plan at $kept"
@@ -2006,6 +2018,11 @@ ensure_plan() {
     revs=$(plan_revisions_used)
     [ "$revs" -lt "$MAX_PLAN_REVISIONS" ] || {
       echo "$verrs"
+      # D-227: both halts below exit (finalize_batch on a spec defect, die on
+      # the actor path), so the tree is cleaned here, before either can run.
+      # Nothing below reads the rejected plan: the SPEC-DEFECT bundle carries
+      # $verrs and the audit, not tasks/plan.json.
+      set_aside_rejected_plan
       # --- D-79: audit the puzzle before blaming the solver ------------------
       # Exhausting the plan budget is as much evidence about the SPEC as about
       # the EM: testchat M28 saw two different EM models fail identically at
@@ -2033,7 +2050,6 @@ $audit" "-"
         finalize_batch
       fi
       FAULT_ROLE="em"
-      set_aside_rejected_plan
   die "plan invalid after $revs EM revisions — halting for the human (Rule 4).
   The D-79 spec audit found no unsatisfiable contract, so the spec is not
   provably at fault — the ladder's actor path (EM model quality, prompt, or a
@@ -2304,9 +2320,11 @@ import json, sys
 tid = sys.argv[1]
 # contract entries referenced by the task
 try:
-    plan = json.load(open("tasks/plan.json"))
     contracts = json.load(open("scripts/.approved/contracts.json"))
     if tid not in ("DRIFT", "SPEC-DEFECT"):
+        # Task items only: a SPEC-DEFECT halt has already set the rejected
+        # plan aside (D-227), so tasks/plan.json may be gone by now.
+        plan = json.load(open("tasks/plan.json"))
         t = next(t for t in plan["tasks"] if t["id"] == tid)
         refs = set(t["contracts"])
         print("Referenced contract entries:")
