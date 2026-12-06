@@ -33,9 +33,10 @@ you ←── stuck? conductor reports; TPM reads BATCH.md ───┘
 
 Tell the conductor: "instantiate a project called X from the
 sw-dev-blueprint template and adapt the stack per Rule 3." It runs
-`scripts/new-project.sh` (which pre-flights whatever model you've loaded in
-LM Studio — no specific model required, D-41) and creates the project next to
-the blueprint, pinned to it — the project holds no pipeline code (D-186).
+`scripts/new-project.sh` (which checks that LM Studio has a model loaded — no
+specific model required, D-41 — and runs the Rule 1 seat check for every seat
+you have already mapped) and creates the project next to the blueprint, pinned
+to it — the project holds no pipeline code (D-186).
 
 ## Each milestone
 

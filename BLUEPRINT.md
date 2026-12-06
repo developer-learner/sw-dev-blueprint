@@ -378,26 +378,29 @@ admission rule governs only the advisory/never-blocking layer.
 > Do not write code or instantiate until all checks pass. Fail LOUDLY if any
 > check fails — a silent wrong-model is the most common and most expensive failure.
 
-**1. LM Studio reachable + a seat-compatible coder model loaded (Rule 1):**
+**1. LM Studio reachable, and every mapped seat admitted (Rules 1 and 4):**
 
 ```bash
-# discover whatever model the CEO has loaded (never hardcode one)
-MODEL=$(curl -s http://localhost:1234/v1/models | python3 -c \
-  'import sys,json; print(json.load(sys.stdin)["data"][0]["id"])')
-curl -s http://localhost:1234/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with just OK\"}],\"max_tokens\":5}"
+# a model is loaded (never hardcode one)
+curl -s http://localhost:1234/v1/models | python3 -c \
+  'import sys,json; print("\n".join(m["id"] for m in json.load(sys.stdin)["data"]))'
+# Rule 1 admission, through the real llm-call.sh path (D-209)
+scripts/seat-check.sh coder
+scripts/seat-check.sh em
 ```
 
 PASS only if BOTH:
-- the models endpoint returned at least one loaded model, AND
-- `content` is populated (e.g. `"OK"`) and `reasoning_content` is absent or empty.
+- the models endpoint listed at least one loaded model, AND
+- `seat-check.sh` printed `ADMITTED` for the coder and EM seats.
 
-If no model is listed → nothing loaded, fix in LM Studio.
-If `content` is empty and `reasoning_content` is populated → the backend is
-returning the answer as reasoning only; fix the model's profile (Rule 1) or
-seat another model. Before relying on a new seat, run
-`scripts/seat-check.sh coder` and `scripts/seat-check.sh em` (Rule 1 admission).
+A reasoning model may put text in `reasoning_content`; that is fine when the
+seat check still finds a complete artifact in `content` (Rule 1). If no model
+is listed, nothing is loaded: fix it in LM Studio. If a seat is not mapped,
+map it in `~/.config/sw-dev-blueprint/models.env` first. If a seat check is
+refused, its message names the cause (an empty or reasoning-only reply, a
+truncated reply, or an unparseable artifact): fix the model's profile or
+seat another model. `scripts/new-project.sh` runs the same checks for every
+seat already mapped.
 
 **2. git available and identity configured:**
 ```bash

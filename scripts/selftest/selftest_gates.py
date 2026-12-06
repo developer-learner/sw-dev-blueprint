@@ -9207,11 +9207,13 @@ def test_tpm_agent_repo_mode_reads_the_role_from_the_plane(tmp_path):
     assert "docs/TPM-ROLE.md" not in recorded
 
 
-def test_group2_new_project_preflight_refuses_thinking_model_reply(tmp_path):
-    """new-project.sh pre-flight must halt when the loaded local model answers
-    with reasoning only (empty content + reasoning_content): that is a thinking
-    model, which Hard Rule 1 forbids as coder/EM. A PATH-stubbed `curl` serves
-    the reasoning-only reply so no network or LM Studio is involved."""
+def _preflight_run(tmp_path, seat_check_rc=None, mapped=()):
+    """Run new-project.sh's real preflight against a throwaway builder
+    (D-218: the app is created as a SIBLING of the builder, inside
+    tmp_path). A PATH-stubbed curl lists one loaded model and answers any
+    chat call with a reasoning-only reply. HOME is isolated so the real
+    models.env is never read. With `seat_check_rc`, the builder carries a
+    stub seat-check.sh that records its role and exits with that code."""
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     curl = fakebin / "curl"
@@ -9224,34 +9226,67 @@ def test_group2_new_project_preflight_refuses_thinking_model_reply(tmp_path):
         "esac\n",
     )
     curl.chmod(0o755)
-    # A throwaway builder (D-218: new-project.sh creates the app as a SIBLING
-    # of the builder) so a passing preflight could never create ~/dev/proj,
-    # and an explicit identity so the identity check — which runs first —
-    # does not stop the run before the preflight on an identity-less CI host.
     builder = tmp_path / "builder"
     (builder / "scripts").mkdir(parents=True)
-    (builder / "app-template").mkdir()
+    (builder / "app-template" / ".github" / "workflows").mkdir(parents=True)
+    (builder / "app-template" / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci\n")
     (builder / "CLAUDE.md").write_text("# CLAUDE\n")
     swbp = builder / "scripts" / "swbp"
     swbp.write_text("#!/usr/bin/env bash\nexit 0\n")
     swbp.chmod(0o755)
+    calls = tmp_path / "seat-calls.txt"
+    if seat_check_rc is not None:
+        sc = builder / "scripts" / "seat-check.sh"
+        sc.write_text(f'#!/usr/bin/env bash\necho "$1" >> "{calls}"\n'
+                      f"exit {seat_check_rc}\n")
+        sc.chmod(0o755)
     ident = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=builder, check=True)
     subprocess.run(["git", "add", "-A"], cwd=builder, check=True)
     subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "b"],
                    cwd=builder, check=True, env={**os.environ, **ident})
-    env = {**os.environ, **ident}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("SWBP_CODER_MODEL", "SWBP_EM_MODEL")}
+    env.update(ident)
+    env["HOME"] = str(tmp_path / "home")
     env["PATH"] = f"{fakebin}:{env['PATH']}"
+    for role in mapped:
+        env[f"SWBP_{role.upper()}_MODEL"] = f"{role}-model"
     r = subprocess.run(
         ["bash", str(SCRIPTS / "new-project.sh"), "proj", "--from", str(builder)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
+    seen = calls.read_text().split() if calls.exists() else []
+    return r, seen
+
+
+def test_new_project_preflight_does_not_refuse_a_reasoning_reply(tmp_path):
+    """Review 2026-12-06: the old 5-token probe refused any reply with text
+    in reasoning_content, which Rule 1 allows when the artifact arrives in
+    content. With no seat mapped the preflight only checks that a model is
+    loaded, and says the seat checks are still to run."""
+    r, seen = _preflight_run(tmp_path)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "THINKING" not in r.stdout + r.stderr
+    assert "coder seat not mapped yet" in r.stdout
+    assert "em seat not mapped yet" in r.stdout
+    assert seen == []
+
+
+def test_new_project_preflight_runs_the_seat_check_for_mapped_seats(tmp_path):
+    r, seen = _preflight_run(tmp_path, seat_check_rc=0, mapped=("coder", "em"))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert seen == ["coder", "em"]
+
+
+def test_new_project_preflight_refuses_a_seat_the_seat_check_refuses(tmp_path):
+    r, seen = _preflight_run(tmp_path, seat_check_rc=1, mapped=("coder",))
     assert r.returncode != 0, (r.stdout, r.stderr)
-    assert "THINKING MODEL loaded" in r.stderr, (r.stdout, r.stderr)
+    assert seen == ["coder"]
+    assert "Rule 1 admission test" in r.stderr
     assert not (tmp_path / "proj").exists(), "a refused preflight must create nothing"
-    assert "ok: local LLM responded" not in r.stdout + r.stderr, \
-        (r.stdout, r.stderr)
 
 
 def _extract_shell_function(path, name):

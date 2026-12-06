@@ -21,6 +21,34 @@
 
 ## Decisions
 
+## D-231 — 2026-12-06 — Onboarding and Step 0 admit models by the seat check
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: "use the configured
+EM and coder seat checks as the admission decision").
+
+**Decision:** `BLUEPRINT.md` Step 0 and `new-project.sh`'s preflight use the
+D-209 admission test. A model must be loaded, and each mapped seat must pass
+`seat-check.sh coder` / `seat-check.sh em`. Step 0 no longer requires an
+empty `reasoning_content`. `new-project.sh` no longer probes the first listed
+model with a 5-token call. A seat that is not mapped yet is reported with
+the command to run, and app creation continues. The skipped check is never
+reported as an admission.
+
+**Reason:** D-209 made Rule 1 an admission test: a reasoning model is fine
+when its backend delivers a complete artifact in `content` within budget.
+Step 0 and the onboarding probe still enforced the older rule. They refused
+any reply with text in `reasoning_content`, and the 5-token budget could
+refuse a model that passes the real seat check (review of `2d846bc`).
+
+**Alternatives considered:** (a) Require both seats mapped before an app can
+be created. Rejected: onboarding tells the CEO to map seats after creation,
+and `orchestrate.sh` already halts on an unmapped role (D-52/D-53). (b) Keep
+the probe with a larger budget. Rejected: it would still test the first
+listed model, not the mapped seat, through a path that is not `llm-call.sh`.
+
+**Do not suggest:** Reinstating a "reasoning_content must be empty" check;
+probing a model outside `llm-call.sh` as an admission decision.
+
 ## D-230 — 2026-12-06 — A brief can declare that it replaces earlier briefs
 
 **Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
