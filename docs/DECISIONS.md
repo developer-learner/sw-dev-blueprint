@@ -21,6 +21,39 @@
 
 ## Decisions
 
+## D-235 — 2026-12-06 — The design prototype is a frozen spec artifact the coder sees
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: item 4, "the
+prototype as a frozen artifact"; direction in
+`docs/proposals/ui-app-blueprint-2026-12-06.md`).
+
+**Decision:** `prototype/` joins the spec artifact policy
+(`spec_artifacts.py`). `refreeze.sh` shows it in the freeze diff, installs
+it under `scripts/.approved/prototype/`, hash-pins every file in
+`frozen-manifest` and commits it, the same path as `captures/`.
+`contracts.prototype_refs` maps a source file to the prototype files it
+must match. Every path must be a staged or frozen prototype file (checked at
+freeze), and every key must be in `contracts.files` (the D-179 membership
+check). It merges by key (D-228) and has a `remove.prototype_refs`
+tombstone. `orchestrate.sh` pastes the referenced files into that file's
+coder prompt as the CEO-approved reference, within `SWBP_PROTOTYPE_CHARS`
+(default 16000). `tpm-view.sh` includes the prototype. The frozen tests
+remain the acceptance authority.
+
+**Reason:** Everything M2 passed 141 frozen tests yet differed visibly from
+the prototype the CEO approved. The coder only ever saw its brief. A UI's look
+and structure are exactly what briefs and tests capture worst and a
+prototype captures best.
+
+**Alternatives considered:** (a) Ship the whole prototype to every task.
+Rejected: it costs context on tasks it has nothing to do with. The TPM maps
+what each file must match. (b) Visual-diff acceptance against the prototype.
+Deferred: worth doing, but it is a new gate. The CEO's acceptance check
+(stage 6) compares against the prototype for now.
+
+**Do not suggest:** Treating the prototype as a test oracle; letting the
+coder or EM edit it (it is a frozen spec artifact).
+
 ## D-234 — 2026-12-06 — The EM can fix an earlier task's brief without a refreeze
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: item 3, "EM brief

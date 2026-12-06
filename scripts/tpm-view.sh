@@ -57,6 +57,8 @@ for doc in PRD.md ERD.md ERD-DELTA.md contracts.json; do
     echo "tpm-view: WARNING — no $APPROVED/$doc to materialize (skipped)" >&2
   fi
 done
+# D-235: the frozen design prototype is spec material the TPM authored.
+[ -d "$APPROVED/prototype" ] && cp -R "$APPROVED/prototype" "$VIEW/prototype"
 if [ -d "$APPROVED/captures" ]; then
   cp -R "$APPROVED/captures" "$VIEW/captures"
 else

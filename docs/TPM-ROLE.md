@@ -103,12 +103,23 @@ This is what moved up the ladder and why the role exists at frontier tier:
   `"remove"` object whose family names the exact standing id or entry point,
   for example `{"remove":{"routes":["route:GET /old"],"entry_points":[]}}`
   (D-137). Allowed families are `routes`, `schemas`, `errors`, `ui`,
-  `entry_points`, `test_mapping`, and `smoke_checks`. `test_mapping` and
-  `smoke_checks` merge by key (D-228): stage only the pins or smoke checks
-  this milestone adds or changes; every standing entry you do not name is
-  carried. A carried entry whose file leaves `files` fails the freeze by
-  name; drop it with `"remove":{"test_mapping":["<node-id>"]}` or
-  `"remove":{"smoke_checks":["<file>"]}`.
+  `entry_points`, `test_mapping`, `smoke_checks`, and `prototype_refs`.
+  `test_mapping`, `smoke_checks` and `prototype_refs` merge by key (D-228):
+  stage only the entries this milestone adds or changes; every standing entry
+  you do not name is carried. A carried entry whose file leaves `files` fails
+  the freeze by name; drop it with `"remove":{"test_mapping":["<node-id>"]}`,
+  `"remove":{"smoke_checks":["<file>"]}` or
+  `"remove":{"prototype_refs":["<file>"]}`.
+- **The design prototype is frozen with the spec (D-235).** For a UI app,
+  stage the CEO-approved prototype under `prototype/` (any files: pages,
+  styles, scripts, kept as approved). Map each source file to the prototype
+  files it must match in `contracts.prototype_refs`, for example
+  `{"src/static/index.html": ["prototype/index.html"]}`. The coder receives
+  those files as the reference for that task, so it builds what the CEO
+  approved rather than reinventing the look from your brief. Write briefs
+  that say what to match ("the Day screen as in prototype/index.html") and
+  keep the tests the acceptance authority: the prototype shows the target,
+  the tests decide pass or fail.
   Never delete by omission: unknown, duplicate, wrong-family,
   and simultaneously changed+removed names fail closed, and the tombstone is
   stripped before installation. The v1 initial freeze is the sole exception:

@@ -72,7 +72,8 @@ from pathlib import Path
 
 # The id-bearing arrays that accumulate across milestones and therefore merge.
 MERGE_KEYS = ("routes", "schemas", "errors", "ui")
-REMOVE_KEYS = ("entry_points",) + MERGE_KEYS + ("test_mapping", "smoke_checks")
+REMOVE_KEYS = ("entry_points",) + MERGE_KEYS + ("test_mapping", "smoke_checks",
+                                               "prototype_refs")
 
 
 def node_family(node_id: str) -> str:
@@ -185,7 +186,8 @@ def main() -> int:
     #     protections, external captures, test pins, or smoke checks just
     #     because a behavioural freeze forgot to restate them.
     merged = {key: value for key, value in staged.items() if key != "remove"}
-    for key in ("no_edit_files", "externals", "test_mapping", "smoke_checks"):
+    for key in ("no_edit_files", "externals", "test_mapping", "smoke_checks",
+                "prototype_refs"):
         if key not in merged and key in standing:
             merged[key] = standing[key]
 
@@ -269,7 +271,8 @@ def main() -> int:
     # The keyed accumulators merge by key, never wholesale (D-228):
     # test_mapping on node-id family, smoke_checks on the exact file path.
     for name, key_of in (("test_mapping", node_family),
-                         ("smoke_checks", lambda key: key)):
+                         ("smoke_checks", lambda key: key),
+                         ("prototype_refs", lambda key: key)):
         if name in staged or removals[name]:
             merged[name] = merge_keyed_map(
                 name, standing.get(name) or {}, staged.get(name),

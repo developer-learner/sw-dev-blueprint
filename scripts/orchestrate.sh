@@ -1477,23 +1477,48 @@ prefetch_reap() {
 # is reused only for a byte-identical prompt.
 coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
+  prototype_context "$1"
   printf '%s\n' "$2"
 }
+
+# BEGIN prototype context (selftest extracts this function)
+# D-235: the CEO-approved design prototype is a frozen spec artifact
+# (scripts/.approved/prototype/). contracts.prototype_refs maps a source file
+# to the prototype files it must match; those are pasted into that file's
+# coder prompt, within SWBP_PROTOTYPE_CHARS (default 16000) in all. Everything
+# M2 passed 141 tests yet looked different from the prototype, which the
+# coder had never seen.
+prototype_context() {
+  local file="$1" approved="${APPROVED:-scripts/.approved}"
+  [ -f "$approved/contracts.json" ] || return 0
+  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" <<'PYPROTO'
+import json, sys
+from pathlib import Path
+file, approved, budget = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
+try:
+    refs = json.loads((approved / "contracts.json").read_text()).get("prototype_refs") or {}
+except (OSError, json.JSONDecodeError):
+    sys.exit(0)
+for ref in refs.get(file, []):
+    path = approved / ref
+    if not (ref.startswith("prototype/") and ".." not in ref and path.is_file()):
+        continue
+    text = path.read_text(errors="replace")
+    if budget <= 0:
+        print(f"\n(prototype {ref} omitted: SWBP_PROTOTYPE_CHARS budget used up)")
+        continue
+    cut = text[:budget]
+    budget -= len(cut)
+    note = "" if len(cut) == len(text) else f"\n... (truncated at the prompt budget; {len(text) - len(cut)} more chars)"
+    print(f"\n### prototype ({ref}) — the CEO-approved reference for {file}: "
+          f"match its look, structure and behavior; it is NOT the file you write\n```\n{cut}{note}\n```")
+PYPROTO
+}
+# END prototype context
 
 # coder_instr <file> <brief> — the coder instruction text for one call. Shared
 # by run_coder and prefetch_launch so a prefetched prompt is byte-identical to
 # the one the sequential loop would build for the same task state.
-# fail_attempt <id> <evidence> <catch-gate> [<signature> <file>] — bookkeeping
-# for one failed task attempt: keep the evidence for the retry brief, record
-# which gate caught the local model (D-207), count the strike, and apply the
-# repair-loop rules (D-210). More attempts follow NEW evidence, never a repeat:
-#   - spec report (D-207): straight to the EM consult;
-#   - no progress — the same failure signature as the previous attempt AND an
-#     unchanged file: retrying the same request cannot help, straight to the
-#     EM consult;
-#   - progress — the failing tests are a strict subset of the previous
-#     attempt's: one more attempt even at the strike cap, up to
-#     SWBP_REPAIR_ATTEMPTS attempts per brief (default 4).
 # BEGIN retry-evidence check (selftest extracts this function)
 # D-232: a retry is worth a coder call only when it carries information the
 # failed attempt did not have. evidence_is_informative <task_catch> <evidence>
@@ -1535,6 +1560,17 @@ PYINFO
 }
 # END retry-evidence check
 
+# fail_attempt <id> <evidence> <catch-gate> [<signature> <file>] — bookkeeping
+# for one failed task attempt: keep the evidence for the retry brief, record
+# which gate caught the local model (D-207), count the strike, and apply the
+# repair-loop rules (D-210). More attempts follow NEW evidence, never a repeat:
+#   - spec report (D-207): straight to the EM consult;
+#   - no progress — the same failure signature as the previous attempt AND an
+#     unchanged file: retrying the same request cannot help, straight to the
+#     EM consult;
+#   - progress — the failing tests are a strict subset of the previous
+#     attempt's: one more attempt even at the strike cap, up to
+#     SWBP_REPAIR_ATTEMPTS attempts per brief (default 4).
 fail_attempt() {
   local id="$1" evidence="$2" gate="$3" sig="${4:-}" file="${5:-}"
   local strikes prev_sig prev_hash cur_hash brief_attempts cap

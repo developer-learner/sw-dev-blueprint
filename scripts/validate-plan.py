@@ -511,6 +511,13 @@ def _contract_inventory_membership_errors(contracts):
                 f"smoke_checks key '{sc_file}' is not in contracts.files — "
                 f"drop a carried check with remove.smoke_checks (D-228)"
             )
+    proto = contracts.get("prototype_refs", {})
+    if isinstance(proto, dict):
+        for src in sorted(f for f in proto if isinstance(f, str) and f not in files):
+            errs.append(
+                f"prototype_refs key '{src}' is not in contracts.files — "
+                f"drop a carried reference with remove.prototype_refs (D-235)"
+            )
     return errs
 
 

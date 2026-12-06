@@ -28,7 +28,7 @@ def prompt(tmp_path: Path, file_exists: bool) -> str:
     if file_exists:
         target.parent.mkdir(parents=True)
         target.write_text("def existing():\n    return 1\n")
-    script = (fn("build_context") + "\n" + fn("coder_prompt")
+    script = (fn("build_context") + "\n" + fn("prototype_context") + "\n" + fn("coder_prompt")
               + '\ncoder_prompt "pkg/mod.py" "BRIEF TEXT\nReply with ONLY edit blocks"\n')
     return subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], cwd=tmp_path,
                           capture_output=True, text=True, check=True).stdout
