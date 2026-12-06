@@ -92,6 +92,25 @@ if not blocks:
         "ask the TPM to resend using the mandatory reply format"
     )
 
+# An opener outside every complete block has no closing marker: the reply was
+# cut off (a chat length limit) or garbled. Staging the complete blocks alone
+# would silently drop that file's change (review 2026-12-06: a full PRD plus
+# an ERD with no END marker exited 0 and staged only the PRD). An opener
+# INSIDE a block is that file's content and stays legal.
+OPENER = re.compile(r"^=== FILE: (.+?) ===$", re.M)
+spans = [m.span() for m in BLOCK.finditer(text)]
+unclosed = [
+    m.group(1).strip() for m in OPENER.finditer(text)
+    if not any(start <= m.start() < end for start, end in spans)
+]
+if unclosed:
+    sys.exit(
+        "TPM-UNPACK FAIL: reply is incomplete — no '=== END FILE ===' for: "
+        + ", ".join(unclosed)
+        + " (truncated reply?) — nothing staged; ask the TPM to resend the "
+        "whole reply"
+    )
+
 errs, files = [], {}
 for raw_path, content in blocks:
     path = raw_path.strip()

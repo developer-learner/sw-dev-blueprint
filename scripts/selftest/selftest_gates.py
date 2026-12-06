@@ -8998,6 +8998,30 @@ def test_tpm_unpack_without_force_refuses_and_keeps_staging(tmp_path):
     assert sorted(p.name for p in incoming.iterdir()) == ["PRD.md"]
 
 
+def test_tpm_unpack_rejects_a_truncated_reply(tmp_path):
+    """Review 2026-12-06 (P2): a complete PRD followed by an ERD with no
+    END marker exited 0 and staged only the PRD — the ERD change was lost
+    silently. An opener outside every complete block rejects the reply."""
+    incoming = _unpack_repo(tmp_path)
+    reply = ("=== FILE: PRD.md ===\n# PRD\n=== END FILE ===\n"
+             "=== FILE: ERD.md ===\n# ERD, cut off here\n")
+    r = _unpack(tmp_path, reply)
+    assert r.returncode != 0
+    assert "ERD.md" in r.stderr and "incomplete" in r.stderr
+    assert not incoming.exists() or not any(incoming.iterdir())
+
+
+def test_tpm_unpack_allows_an_opener_line_inside_file_content(tmp_path):
+    """A file may quote the reply format; an opener INSIDE a complete
+    block is content, not an unclosed block."""
+    incoming = _unpack_repo(tmp_path)
+    reply = ("=== FILE: ERD.md ===\n# ERD\n=== FILE: example.md ===\n"
+             "=== END FILE ===\n")
+    r = _unpack(tmp_path, reply)
+    assert r.returncode == 0, r.stderr
+    assert "=== FILE: example.md ===" in (incoming / "ERD.md").read_text()
+
+
 def test_spec_artifact_policy_is_shared_by_all_shuttle_boundaries():
     """The refreeze, pack, and unpack allowlists previously drifted twice.
     All three runtime boundaries must consume one policy module."""
