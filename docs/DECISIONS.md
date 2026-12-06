@@ -21,6 +21,39 @@
 
 ## Decisions
 
+## D-228 — 2026-12-06 — contracts.test_mapping merges by key
+
+**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
+everything v24–v28 review).
+
+**Decision:** `contracts-merge.py` merges a staged `test_mapping` onto the
+standing one by key, instead of replacing it. A staged pin adds or re-pins one
+node-id, and every standing pin the delta does not name is carried. Keys match
+on family (D-116), so a re-spelled key (`name` vs `name[chromium]`) replaces
+the standing spelling. A new `remove.test_mapping` tombstone (D-137 shape)
+drops a standing pin. It must name an existing pin and may not also be staged.
+Omitting `test_mapping` still carries it whole, and staging `{}` still clears
+it (D-136/D-179).
+
+**Reason:** everything v25 staged its 8 new `test_ui_frog` pins, the shape
+`TPM-ROLE.md` teaches for every other contract family ("include only the
+entries this milestone CHANGES or ADDS"). The wholesale replace silently
+dropped the 8 carried module pins of `hold.js`, `rows.js`, `screens.js` and
+`toast.js`. The `contracts-merge.py` docstring already said the carried
+accumulators "merge like the id-arrays do"; for `test_mapping`, the code did
+not.
+
+**Alternatives considered:** (a) Keep the wholesale replace and tell the TPM
+to restate every pin. Rejected: it is the full-file-return shape D-136
+rejects, and a forgotten pin is lost silently. (b) Drop carried pins whose file
+leaves the inventory during the merge. Rejected by D-179's rule: stale entries
+fail by name at the freeze door (`check-spec-delta.py`), and the TPM retires
+them explicitly.
+
+**Do not suggest:** Replacing `test_mapping` wholesale when it is staged;
+silently pruning carried pins in the merge; matching tombstones on exact
+spelling only (the spelling flips with collection, D-116).
+
 ## D-227 — 2026-12-05 — A plan-budget halt sets the rejected plan aside
 
 **Status:** APPROVED by the CEO 2026-12-05. Hygiene only; the halt itself is

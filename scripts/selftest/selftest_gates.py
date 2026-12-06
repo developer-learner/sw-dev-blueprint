@@ -7401,6 +7401,76 @@ def test_contracts_merge_explicit_empty_clears_scalar(tmp_path):
     assert merged["smoke_checks"] == {}
 
 
+def test_contracts_merge_test_mapping_merges_by_key(tmp_path):
+    """D-228 (everything v25): staging only the new pins replaced the
+    standing test_mapping wholesale and dropped the 8 carried module pins.
+    Staged pins now add or re-pin by key; unnamed standing pins carry."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {
+        "tests/test_hold.py::test_a": "src/static/hold.js",
+        "tests/test_rows.py::test_b": "src/static/rows.js",
+    }
+    staged = {"erd_version": 2, "files": ["src/app.py"], "entry_points": [],
+              "test_mapping": {
+                  "tests/test_ui_frog.py::test_c": "src/static/sw.js",
+                  "tests/test_rows.py::test_b": "src/static/app.js"}}
+    r = _run_merge(tmp_path, standing, staged)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["test_mapping"] == {
+        "tests/test_hold.py::test_a": "src/static/hold.js",    # carried
+        "tests/test_rows.py::test_b": "src/static/app.js",     # re-pinned
+        "tests/test_ui_frog.py::test_c": "src/static/sw.js",   # added
+    }
+
+
+def test_contracts_merge_test_mapping_respelled_key_replaces_standing(tmp_path):
+    """`name[chromium]` and `name` are one test (D-116): a re-spelled staged
+    key replaces the standing spelling, never sits beside it."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {"tests/test_ui.py::test_a[chromium]": "src/a.js"}
+    staged = {"erd_version": 2, "files": ["src/app.py"], "entry_points": [],
+              "test_mapping": {"tests/test_ui.py::test_a": "src/b.js"}}
+    r = _run_merge(tmp_path, standing, staged)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["test_mapping"] == {
+        "tests/test_ui.py::test_a": "src/b.js"}
+
+
+def test_contracts_merge_test_mapping_tombstones(tmp_path):
+    """remove.test_mapping drops a standing pin (family-matched); an
+    unknown or simultaneously staged tombstone fails closed; staged {}
+    still clears every pin."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {
+        "tests/test_a.py::test_a[chromium]": "src/a.js",
+        "tests/test_b.py::test_b": "src/b.js",
+    }
+    base = {"erd_version": 2, "files": ["src/app.py"], "entry_points": []}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"test_mapping": ["tests/test_a.py::test_a"]}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    merged = json.loads(r.stdout)
+    assert merged["test_mapping"] == {"tests/test_b.py::test_b": "src/b.js"}
+    assert "remove" not in merged
+    cases = [
+        ({"remove": {"test_mapping": ["tests/test_x.py::test_x"]}}, "not present"),
+        ({"test_mapping": {"tests/test_b.py::test_b": "src/c.js"},
+          "remove": {"test_mapping": ["tests/test_b.py::test_b"]}},
+         "both staged and removed"),
+        ({"test_mapping": {},
+          "remove": {"test_mapping": ["tests/test_b.py::test_b"]}}, "use one"),
+    ]
+    for i, (extra, expected) in enumerate(cases):
+        case_dir = tmp_path / str(i)
+        case_dir.mkdir()
+        r = _run_merge(case_dir, standing, {**base, **extra})
+        assert r.returncode != 0, (extra, r.stdout)
+        assert expected in r.stderr, r.stderr
+    r = _run_merge(tmp_path, standing, {**base, "test_mapping": {}})
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["test_mapping"] == {}
+
+
 def test_contracts_merge_explicit_removals(tmp_path):
     """D-137 removes only exact family-scoped tombstones; omitted siblings
     remain byte-identical, entry points use the same explicit operation, and
@@ -7650,9 +7720,13 @@ def test_contract_removal_docs_match_staged_directive():
     decisions = (SCRIPTS.parent / "docs" / "DECISIONS.md").read_text()
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
-    assert "`routes`, `schemas`, `errors`, `ui`, and `entry_points`" in compact_role
+    assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, and "
+            "`test_mapping`") in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
+    # D-228: the test_mapping tombstone family travels with its docs.
+    assert '"remove":{"test_mapping"' in compact_role
+    assert "D-228" in compact_role and "## D-228" in decisions
 
 
 def test_check_spec_delta_validates_merged_not_partial_contracts(tmp_path):

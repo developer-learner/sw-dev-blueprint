@@ -317,7 +317,9 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
                 if pinned not in files:
                     errors.append(
                         f"contracts.test_mapping pins {node_id} to "
-                        f"{pinned}, which is not in contracts.files"
+                        f"{pinned}, which is not in contracts.files — "
+                        f"re-pin it, or drop a carried pin with "
+                        f"remove.test_mapping (D-228)"
                     )
         for key in ("routes", "schemas", "errors"):
             incoming_entries = {

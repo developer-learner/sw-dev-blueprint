@@ -44,6 +44,15 @@ test_mapping, smoke_checks) merge like the id-arrays do — omitted means
 carried byte-identical from standing, staged explicit-empty is the only way
 to clear them (D-136's remainder checksum applied to the scalar surface).
 
+test_mapping merges BY KEY (D-228). A staged mapping adds or re-pins only
+the node-ids it names; every standing pin it does not name is carried. Keys
+match on family (`name[chromium]` and `name` are one test, D-116), so a
+re-spelled key replaces the standing spelling instead of duplicating it. A
+staged `remove.test_mapping` tombstone drops a pin; it must name a standing
+pin and may not also be staged. Before D-228 a staged mapping replaced the
+standing one wholesale: everything v25 staged its 8 new pins and silently
+dropped the 8 carried module pins.
+
 The merge is a PRODUCER, never an authority: the merged file it emits still
 faces every existing freeze gate (check-spec-delta, check-test-surface,
 pin-gate, D-78 live interface). Its only job is to reconstruct the full
@@ -60,7 +69,49 @@ from pathlib import Path
 
 # The id-bearing arrays that accumulate across milestones and therefore merge.
 MERGE_KEYS = ("routes", "schemas", "errors", "ui")
-REMOVE_KEYS = ("entry_points",) + MERGE_KEYS
+REMOVE_KEYS = ("entry_points",) + MERGE_KEYS + ("test_mapping",)
+
+
+def node_family(node_id: str) -> str:
+    """A node-id without its parametrization suffix (D-116): the form the
+    pin gates match on, so `name[chromium]` and `name` are one test."""
+    module, sep, name = node_id.rpartition("::")
+    return (module + "::" + name.split("[", 1)[0]) if sep else node_id
+
+
+def merge_test_mapping(standing_map: object, staged_map: object,
+                       removed: set[str]) -> dict[str, str]:
+    """D-228: overlay the staged pins onto the standing pins by family.
+
+    `staged_map` is None when the staged file omits test_mapping. An
+    explicit empty object still clears every pin (D-136/D-179)."""
+    if not isinstance(standing_map, dict):
+        die("standing contracts.test_mapping must be an object")
+    if staged_map is not None and not isinstance(staged_map, dict):
+        die("staged contracts.test_mapping must be an object")
+    if staged_map == {}:
+        if removed:
+            die("contracts.test_mapping is staged empty (clear every pin) "
+                "and also names remove.test_mapping tombstones — use one")
+        return {}
+    staged_map = staged_map or {}
+    staged_families = {node_family(k) for k in staged_map}
+    merged = dict(standing_map)
+    for key in sorted(removed):
+        family = node_family(key)
+        if family in staged_families:
+            die(f"contracts.test_mapping pin {key} is both staged and removed")
+        matches = [k for k in merged if node_family(k) == family]
+        if not matches:
+            die(f"remove.test_mapping names {key}, which is not present in "
+                "standing contracts.test_mapping")
+        for k in matches:
+            del merged[k]
+    for key, owner in staged_map.items():
+        for k in [k for k in merged if node_family(k) == node_family(key)]:
+            del merged[k]
+        merged[key] = owner
+    return merged
 
 
 def die(msg: str) -> None:
@@ -209,6 +260,14 @@ def main() -> int:
 
         if key in standing or key in staged:
             merged[key] = out
+
+    # test_mapping: merged by key on family (D-228), never replaced wholesale.
+    if "test_mapping" in staged or removals["test_mapping"]:
+        merged["test_mapping"] = merge_test_mapping(
+            standing.get("test_mapping") or {},
+            staged.get("test_mapping"),
+            removals["test_mapping"],
+        )
 
     # entry_points: explicit D-137 removals, then the standing+delta union.
     standing_eps = standing.get("entry_points") or []
