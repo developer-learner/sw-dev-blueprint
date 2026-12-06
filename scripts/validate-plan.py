@@ -63,7 +63,7 @@ Modes:
                                             active freeze's immutable ERD
                                             instructions: current narrative plus
                                             deduplicated briefs, mappings, and DAG.
-  validate-plan.py --synthesize-plan DELTA.json [DELTA.json ...]
+  validate-plan.py --synthesize-plan [--repair PRIOR SCOPE] DELTA.json [DELTA.json ...]
                                             mechanical plan synthesis (B3-fast
                                             path): print the full plan JSON when
                                             the TPM's ERD-DELTA carries a verbatim
@@ -2552,7 +2552,7 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
 
 
-def cmd_synthesize_plan(delta_paths):
+def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
     complete decomposition — a verbatim coder brief for EVERY inventory file,
     a DAG statement, and a test-to-file pin for every milestone node-id — the
@@ -2680,6 +2680,36 @@ def cmd_synthesize_plan(delta_paths):
                                 if cpins.get(c) == f),
             "tests": sorted(n for n, owner in ownership.items() if owner == f),
         })
+    version = 1
+    if repair_inputs:
+        prior = _load_plan_lenient(repair_inputs[0])
+        scope = load_json(Path(repair_inputs[1]), "subtree scope")
+        previous = {t["file"]: t for t in prior["tasks"]}
+        carried_files = {t["file"] for t in scope["carried"]}
+        if previous.keys() - set(files):
+            fail(["repair synthesis cannot preserve a task outside the inventory"])
+        for i, task in enumerate(tasks):
+            old = previous.get(task["file"])
+            if old is None:
+                continue
+            if old["id"] != task["id"]:
+                fail([f"repair synthesis would renumber {old['id']} ({task['file']})"])
+            if task["file"] in carried_files:
+                if (task["brief"] != old["brief"]
+                        or set(task["depends_on"]) != set(old["depends_on"])
+                        or set(task["contracts"]) - set(old["contracts"])
+                        or set(task["tests"]) - set(old["tests"])):
+                    fail([f"repair synthesis conflicts with carried task {old['id']}"])
+                tasks[i] = old
+        # The subtree also owes still-runnable tests from the previous plan.
+        # Historical parameter spellings resolve against this freeze.
+        required = runnable_milestone_ids(
+            [{"changed_tests": scope["map_nodeids"], "changed_tests_granularity": "function"}],
+            {}, current_ids)
+        missing = required - {n for t in tasks for n in t["tests"]}
+        if missing:
+            fail([f"repair synthesis would drop carried tests: {sorted(missing)}"])
+        version = prior["version"] + 1
     frozen_v = 1
     if VERSION.exists():
         try:
@@ -2687,7 +2717,7 @@ def cmd_synthesize_plan(delta_paths):
         except ValueError:
             pass
     print(json.dumps({
-        "version": 1,
+        "version": version,
         "erd_version": frozen_v,
         "tasks": tasks,
     }, indent=2))
@@ -3280,6 +3310,9 @@ def main(argv):
         return
     if argv[0] == "--active-inventory" and len(argv) >= 2:
         cmd_active_inventory(argv[1:])
+        return
+    if argv[:2] == ["--synthesize-plan", "--repair"] and len(argv) >= 5:
+        cmd_synthesize_plan(argv[4:], repair_inputs=argv[2:4])
         return
     if argv[0] == "--synthesize-plan" and len(argv) >= 2:
         cmd_synthesize_plan(argv[1:])

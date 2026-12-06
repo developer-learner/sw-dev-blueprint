@@ -8,6 +8,13 @@
 > the orchestrator **batches** escalations and halts once, at a stopping
 > point, after every runnable subtree has been driven as far as it can go.
 
+For a repair freeze, the shell first tries the existing no-work and single-file
+constructors. Before requesting an EM plan it also tries the frozen TPM briefs,
+dependencies and test pins. A mechanical repair must preserve carried task
+entries, task IDs and required tests. Incomplete or incompatible inputs fall
+back to the bounded EM planning path. Every candidate goes through the plan
+validator before it can run.
+
 ## The ladder (all counters shell-owned, in `.pipeline-state/`)
 
 | Rung | Trigger | Actor | Bounded by |

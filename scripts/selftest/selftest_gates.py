@@ -8156,7 +8156,7 @@ def test_subtree_scope_transitive_dependents(subtree_repo):
     assert s["carried"] == []
 
 
-def test_affected_unions_every_delta_since_last_success(subtree_repo):
+def test_affected_unions_every_delta_since_last_success(subtree_repo, monkeypatch):
     """A run can skip more than one freeze. Reset/edit scope must include a
     task hit only by an intermediate delta as well as the newest delta."""
     current_plan = {
@@ -8180,6 +8180,8 @@ def test_affected_unions_every_delta_since_last_success(subtree_repo):
         "changed_contract_ids": [], "changed_tests": [],
         "changed_files": ["src/c.py"],
     }))
+    # The production caller exports the same active range to plan validation.
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "v2.json\nv3.json")
     affected = run_affected(subtree_repo, "v2.json", "v3.json")
     assert affected.returncode == 0, (affected.stdout, affected.stderr)
     assert set(affected.stdout.split()) == {"T1", "T2", "T3"}
@@ -8492,10 +8494,10 @@ def test_merge_empty_subtree_docs_only(subtree_repo):
     prior["tasks"][0]["tests"].append("tests/test_gone.py::test_gone")
     (subtree_repo / ".pipeline-state" / "plan-prior.json").write_text(
         json.dumps(prior))
-    (subtree_repo / "d.json").write_text(json.dumps(
+    (subtree_repo / "scripts/.approved/DELTA-v2.json").write_text(json.dumps(
         {"changed_contract_ids": [], "changed_tests": [],
          "changed_files": []}))
-    _scoped(subtree_repo, "d.json")
+    _scoped(subtree_repo)
     r = run_merge(subtree_repo, "-")
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "2 carried + 0 subtree" in r.stdout, r.stdout
@@ -8543,6 +8545,33 @@ def test_plan_subtree_replan_one_em_call(tmp_path):
     assert by_id["T2"]["brief"] == "rebuild b"
     assert not (work / ".pipeline-state" / "plan-prior.json").exists()
     assert not (work / "tasks" / "plan-subtree.json").exists()
+
+
+@pytest.mark.parametrize("carried_brief", ["build a", "changes to carried work"])
+def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_brief):
+    pins = {node: task["file"] for task in SUB_FULL_PLAN["tasks"] for node in task["tests"]}
+    work = plan_workdir(tmp_path, dict(SUB_CONTRACTS, test_mapping=pins), [json.dumps(SUB_GOOD_REPLY)])
+    approved = work / "scripts/.approved"
+    (approved / "test-nodeids").write_text("\n".join(SUB_NODEIDS))
+    (approved / "DELTA-v2.json").write_text(json.dumps(SUB_DELTA))
+    briefs = [dict(SUB_FULL_PLAN["tasks"][0], brief=carried_brief), *SUB_GOOD_REPLY["tasks"]]
+    (approved / "ERD-DELTA-v2.md").write_text(
+        "## Coder briefs (verbatim)\n" +
+        "\n".join(f"### {t['id']} — {t['file']}\n{t['brief']}" for t in briefs)
+        + "\n## Dependencies\n`src/b.py` depends on `src/a.py`\n"
+        "`src/c.py` depends on `src/b.py`\n")
+    (work / "tasks").mkdir()
+    (work / "tasks/plan.json").write_text(json.dumps(SUB_PRIOR))
+    result = run_drive_plan(work)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    used_em = carried_brief != SUB_PRIOR["tasks"][0]["brief"]
+    assert f"CALLS={int(used_em)}" in result.stdout
+    plan = json.loads((work / "tasks/plan.json").read_text())
+    assert plan["version"] == SUB_PRIOR["version"] + 1
+    assert plan["tasks"][0] == SUB_PRIOR["tasks"][0]
+    expected = [dict(t, tests=sorted(t["tests"])) for t in SUB_GOOD_REPLY["tasks"]]
+    actual = [dict(t, tests=sorted(t["tests"])) for t in plan["tasks"][1:]]
+    assert actual == expected
 
 
 def test_plan_subtree_first_rejected_merge_abandons_to_full(tmp_path):
