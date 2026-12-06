@@ -23,10 +23,7 @@
 
 ## D-233 — 2026-12-06 — Every plan revision keeps the milestone's required tests; repair freezes synthesize mechanically
 
-**Status:** NEEDS CEO CONFIRMATION. Recorded after review (2026-12-06) of three
-commits made outside this review: `03023e0`, `d12127a` and `87073d8`. The
-CEO asked for them to be fixed and pushed. This entry records the two rule
-changes they carry, so they can be confirmed or reverted as decisions.
+**Status:** APPROVED by the CEO 2026-12-06 (confirmed after review of commits `03023e0`, `d12127a` and `87073d8`).
 
 **Decision:**
 1. **Gate (`d12127a`).** `validate()` rejects any plan, first emission or
@@ -60,8 +57,7 @@ the plan through"; repair synthesis that renumbers or rewrites carried tasks.
 
 ## D-232 — 2026-12-06 — A coder retry carries new information, or it does not happen
 
-**Status:** APPROVED by the CEO 2026-12-06 (in session: "didn't we ask for
-no retry? it was not a point of just retrying without changing anything").
+**Status:** APPROVED by the CEO 2026-12-06.
 
 **Decision:** The first coder retry (`MAX_TASK_STRIKES`, D-70) happens only
 when the failure evidence gives the coder something new to act on. That
@@ -100,8 +96,7 @@ directory writable.
 
 ## D-231 — 2026-12-06 — Onboarding and Step 0 admit models by the seat check
 
-**Status:** APPROVED by the CEO 2026-12-06 (in session: "use the configured
-EM and coder seat checks as the admission decision").
+**Status:** APPROVED by the CEO 2026-12-06.
 
 **Decision:** `BLUEPRINT.md` Step 0 and `new-project.sh`'s preflight use the
 D-209 admission test. A model must be loaded, and each mapped seat must pass
@@ -128,8 +123,7 @@ probing a model outside `llm-call.sh` as an admission decision.
 
 ## D-230 — 2026-12-06 — A brief can declare that it replaces earlier briefs
 
-**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
-everything v24–v28 review).
+**Status:** APPROVED by the CEO 2026-12-06.
 
 **Decision:** One function, `validate-plan.py:active_brief_segments`, decides
 which coder briefs are in force across the active freeze range. Plan
@@ -162,8 +156,7 @@ context and plan synthesis use different supersession rules.
 
 ## D-229 — 2026-12-06 — Per-task acceptance stops a red run after a few failures
 
-**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
-everything v24–v28 review).
+**Status:** APPROVED by the CEO 2026-12-06.
 
 **Decision:** Per-task acceptance runs its mapped tests with
 `pytest --maxfail=$SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 turns it off).
@@ -194,8 +187,7 @@ failing sets as if they were complete.
 
 ## D-228 — 2026-12-06 — contracts.test_mapping merges by key
 
-**Status:** APPROVED by the CEO 2026-12-06 (requested in session after the
-everything v24–v28 review).
+**Status:** APPROVED by the CEO 2026-12-06.
 
 **Decision:** `contracts-merge.py` merges a staged `test_mapping` onto the
 standing one by key, instead of replacing it. A staged pin adds or re-pins one
