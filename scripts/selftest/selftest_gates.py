@@ -920,6 +920,47 @@ def test_spec_delta_mapping_bare_key_matches_parametric_nodeid(delta_repo):
     assert r.stdout.strip() == "behavioral"
 
 
+def test_spec_delta_mapping_pins_a_test_added_by_this_freeze(delta_repo):
+    """2026-12-06: the key check read only the PREVIOUS freeze's node-ids,
+    so a pin on a test this freeze adds was refused as unknown. Keys are
+    checked against the suite as it will be after the freeze."""
+    _, approved, staging = delta_repo
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text(
+        "def test_one():\n    pass\n\n\ndef test_new():\n    pass\n")
+    _stage_delta(staging, {"tests/test_a.py::test_new": "src/a.py",
+                           "tests/test_a.py::test_one": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 0, r.stderr
+
+
+def test_spec_delta_mapping_pin_on_a_test_this_freeze_removes_fails(delta_repo):
+    """The reverse: a test dropped from its restaged file (or its file
+    listed in REMOVED) leaves the suite, so a pin on it is a ghost."""
+    _, approved, staging = delta_repo
+    (approved / "test-nodeids").write_text(
+        "tests/test_a.py::test_one\ntests/test_b.py::test_two\n")
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text("def test_other():\n    pass\n")
+    (staging / "REMOVED").write_text("tests/test_b.py\n")
+    _stage_delta(staging, {"tests/test_a.py::test_one": "src/a.py",
+                           "tests/test_b.py::test_two": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 1
+    assert "unknown node-id tests/test_a.py::test_one" in r.stderr
+    assert "unknown node-id tests/test_b.py::test_two" in r.stderr
+
+
+def test_spec_delta_mapping_check_reports_an_unparseable_staged_test(delta_repo):
+    _, approved, staging = delta_repo
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text("def test_one(:\n")
+    _stage_delta(staging, {"tests/test_a.py::test_one": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 1
+    assert "tests/test_a.py does not parse" in r.stderr
+
+
 def test_spec_delta_mapping_file_outside_inventory_fails(delta_repo):
     """A mapping pinned to a file outside contracts.files claims the
     delta exercises work the freeze does not plan."""

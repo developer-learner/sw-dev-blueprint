@@ -149,7 +149,7 @@
    "additionalProperties": {
     "type": "string"
    },
-   "description": "M35 correction: the TPM's frozen declaration of behavioral ownership — maps each delta node-id to the inventory file that behaviorally owns it (one entry per node-id; the file must be in the files array). The plan gate places every pinned node-id at the task owning its pinned file, wherever the EM mapped it; placement is derived from this data, never from a heuristic or an EM interpretation. check-spec-delta.py rejects keys that are not frozen node-ids and targets outside the files array."
+   "description": "M35 correction: the TPM's frozen declaration of behavioral ownership — maps each delta node-id to the inventory file that behaviorally owns it (one entry per node-id; the file must be in the files array). The plan gate places every pinned node-id at the task owning its pinned file, wherever the EM mapped it; placement is derived from this data, never from a heuristic or an EM interpretation. check-spec-delta.py rejects keys that name no test the suite holds after the freeze (carried frozen node-ids plus staged test functions, matched on family so bare and [chromium] spellings are equivalent) and targets outside the files array."
   },
   "smoke_checks": {
    "type": "object",
