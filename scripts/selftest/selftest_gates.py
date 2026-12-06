@@ -655,6 +655,35 @@ def test_browser_test_auto_placed_at_final_task(repo):
     assert "tests/test_browser.py::test_sees_page" not in on_disk["tasks"][0]["tests"]
 
 
+def test_pins_for_multiple_owners_settle_in_one_validation(repo):
+    approved = repo / "scripts/.approved"
+    plan = good_plan()
+    tasks = plan["tasks"]
+    for i, name in enumerate(("c", "d"), 3):
+        tasks.append(dict(id=f"T{i}", file=f"src/{name}.py", depends_on=[f"T{i-1}"],
+                          brief=f"implement {name}", contracts=[f"src.{name}"],
+                          tests=[f"tests/test_{name}.py::test_original"]))
+    pins = {f"tests/test_shared.py::test_pin_{task['id']}": task["file"]
+            for task in tasks[:3]}
+    expected = {t["file"]: set(t["tests"]) for t in tasks}
+    for node, owner in pins.items():
+        expected[owner].add(node)
+    tasks[-1]["tests"].extend(pins)
+    contracts = dict(CONTRACTS, files=list(expected), test_mapping=pins,
+                     entry_points=[*CONTRACTS["entry_points"], "src.c", "src.d"])
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (approved / "test-nodeids").write_text("\n".join(n for t in tasks for n in t["tests"]))
+
+    result = run_validate(repo, plan)
+    assert result.returncode == 0, result.stderr
+    path = repo / "tasks/plan.json"
+    first = path.read_bytes()
+    assert {t["file"]: set(t["tests"]) for t in json.loads(first)["tasks"]} == expected
+    result = subprocess.run([sys.executable, str(VALIDATE_PLAN)], cwd=repo, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert path.read_bytes() == first
+
+
 def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
     """everything v24 (2026-12-06): gate-owned placement moved pinned tests
     onto T6 in memory only. The task loop wrote T6.fp from that validated

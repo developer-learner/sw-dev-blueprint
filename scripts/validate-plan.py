@@ -1015,29 +1015,29 @@ def validate():
     by_file = {t["file"]: t for t in tasks}
     if mapping:
         for t in tasks:
-            moved = []
+            moves = {}
+            keep = []
             for n in t["tests"]:
                 owner_file = family_map.get(_id_family(n))
                 if not owner_file or owner_file == t["file"]:
-                    continue
-                owner = by_file.get(owner_file)
-                if owner is None:
+                    keep.append(n)
+                elif owner_file not in by_file:
                     errs.append(
                         f"task {t['id']}: test {n} is pinned by "
                         f"contracts.test_mapping to {owner_file}, which no "
                         f"task in this plan owns"
                     )
-                    continue
-                moved.append(n)
-            if not moved:
-                continue
-            t["tests"] = [n for n in t["tests"] if n not in moved]
-            added = [n for n in moved if n not in owner["tests"]]
-            owner["tests"] = sorted(owner["tests"] + added)
-            AUTO_PLACED.append(
-                f"{t['id']} -> {owner['id']} (pinned by test_mapping): "
-                f"{', '.join(moved)}"
-            )
+                    keep.append(n)
+                else:
+                    moves.setdefault(owner_file, []).append(n)
+            t["tests"] = keep
+            for owner_file, moved in moves.items():
+                owner = by_file[owner_file]
+                owner["tests"] = sorted(set(owner["tests"]).union(moved))
+                AUTO_PLACED.append(
+                    f"{t['id']} -> {owner['id']} (pinned by test_mapping): "
+                    f"{', '.join(moved)}"
+                )
 
     # D-64: browser tests observe the app through the DOM, not imports, so
     # the closure analysis above cannot see their dependencies — a Playwright
