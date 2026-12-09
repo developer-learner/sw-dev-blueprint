@@ -33,7 +33,7 @@ commits, not `refreeze.sh` (children's specs still freeze there)
 - 2026-12-09: **Smoke-check evidence; two freeze-gate fixes (PR #5).**
       `765cf77` (on #4): a failed smoke check now hands the coder retry and
       the EM what the check printed, not just the command. `e5867e4` (#5):
-      the D-134 pin gate reads the merged contracts (or the standing file)
+      the D-134 pin gate reads the merged contracts (or the standing file; D-134 amended, CEO-approved 2026-12-09)
       so a modified test pinned only in standing contracts is no longer
       reported unpinned; `refreeze_delta.py pin-gate` given no files derives
       them from staging and always prints how much it checked. Backlog
