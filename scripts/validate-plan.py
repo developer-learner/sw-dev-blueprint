@@ -518,6 +518,56 @@ def _contract_inventory_membership_errors(contracts):
                 f"prototype_refs key '{src}' is not in contracts.files — "
                 f"drop a carried reference with remove.prototype_refs (D-235)"
             )
+    modules = contracts.get("modules", {})
+    if isinstance(modules, dict):
+        for src in sorted(f for f in modules if isinstance(f, str) and f not in files):
+            errs.append(
+                f"modules key '{src}' is not in contracts.files — "
+                f"drop a carried module with remove.modules (D-238)"
+            )
+    return errs
+
+
+# D-238: the module gate reads exported names from JavaScript and Python
+# files only (code_surface.py); a module contract on any other file could
+# never be checked, so it is refused at the freeze, not discovered at a task.
+MODULE_LANGUAGES = (".js", ".mjs", ".py")
+_EXPORT_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def _module_contract_errors(contracts):
+    """D-238: contracts.modules maps a module file to {"exports": [names]}.
+
+    The names are the module's frozen interface: the shell fails a coder task
+    whose file does not export one of them. The freeze preflight and the plan
+    gate both run this, so a malformed contract is refused before any plan
+    or coder call."""
+    modules = contracts.get("modules")
+    if modules is None:
+        return []
+    if not isinstance(modules, dict):
+        return ["contracts.modules must be an object of module file -> "
+                '{"exports": [names]} (D-238)']
+    errs = []
+    for src, spec in sorted(modules.items()):
+        where = f"contracts.modules[{src}]"
+        if not str(src).endswith(MODULE_LANGUAGES):
+            errs.append(f"{where}: the module gate reads JavaScript and Python "
+                        f"only ({', '.join(MODULE_LANGUAGES)}) (D-238)")
+        if not isinstance(spec, dict) or set(spec) != {"exports"}:
+            errs.append(f'{where} must be exactly {{"exports": [names]}} (D-238)')
+            continue
+        names = spec["exports"]
+        if not isinstance(names, list) or not names:
+            errs.append(f"{where}.exports must be a non-empty list (D-238)")
+            continue
+        bad = [n for n in names if not isinstance(n, str) or not _EXPORT_NAME.match(n)]
+        if bad:
+            errs.append(f"{where}.exports has names that are not identifiers: "
+                        f"{bad} (D-238)")
+        dupes = sorted({n for n in names if isinstance(n, str) and names.count(n) > 1})
+        if dupes:
+            errs.append(f"{where}.exports names {dupes} twice (D-238)")
     return errs
 
 
@@ -560,6 +610,7 @@ def validate():
     delta_paths = active_delta_paths()
     inventory = active_inventory_files(delta_paths, contracts)
     errs.extend(_contract_inventory_membership_errors(contracts))
+    errs.extend(_module_contract_errors(contracts))
     deltas = [load_json(path, "active milestone delta") for path in delta_paths]
     runnable = runnable_milestone_ids(deltas, contracts, set(frozen_nodeids))
     if not tasks:
@@ -1494,6 +1545,7 @@ def spec_preflight(old_path, new_path):
     editable = files - set(new.get("no_edit_files", []))
     editable_py = {f for f in editable if f.endswith(".py")}
     errs = _contract_inventory_membership_errors(new)
+    errs.extend(_module_contract_errors(new))
     checked = 0
 
     # D-86: changed_files is the TPM's scope declaration and reaches the coder

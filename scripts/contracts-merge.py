@@ -54,7 +54,8 @@ standing one wholesale: everything v25 staged its 8 new pins and silently
 dropped the 8 carried module pins.
 smoke_checks (keyed by file path) merge the same way, with exact keys and a
 `remove.smoke_checks` tombstone (2026-12-06: staging one changed check
-dropped every other file's carried check).
+dropped every other file's carried check). prototype_refs (D-235) and
+modules (D-238) are keyed by file path too, with their own tombstones.
 
 The merge is a PRODUCER, never an authority: the merged file it emits still
 faces every existing freeze gate (check-spec-delta, check-test-surface,
@@ -73,7 +74,7 @@ from pathlib import Path
 # The id-bearing arrays that accumulate across milestones and therefore merge.
 MERGE_KEYS = ("routes", "schemas", "errors", "ui")
 REMOVE_KEYS = ("entry_points",) + MERGE_KEYS + ("test_mapping", "smoke_checks",
-                                               "prototype_refs")
+                                               "prototype_refs", "modules")
 
 
 def node_family(node_id: str) -> str:
@@ -187,7 +188,7 @@ def main() -> int:
     #     because a behavioural freeze forgot to restate them.
     merged = {key: value for key, value in staged.items() if key != "remove"}
     for key in ("no_edit_files", "externals", "test_mapping", "smoke_checks",
-                "prototype_refs"):
+                "prototype_refs", "modules"):
         if key not in merged and key in standing:
             merged[key] = standing[key]
 
@@ -272,7 +273,8 @@ def main() -> int:
     # test_mapping on node-id family, smoke_checks on the exact file path.
     for name, key_of in (("test_mapping", node_family),
                          ("smoke_checks", lambda key: key),
-                         ("prototype_refs", lambda key: key)):
+                         ("prototype_refs", lambda key: key),
+                         ("modules", lambda key: key)):  # D-238
         if name in staged or removals[name]:
             merged[name] = merge_keyed_map(
                 name, standing.get(name) or {}, staged.get(name),
