@@ -4286,6 +4286,45 @@ def test_pin_gate_cli_exits_0_when_pinned(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_pin_gate_cli_without_files_derives_them_from_staging(tmp_path):
+    """vortex v47: a hand-run `pin-gate` that omitted the file list exited 0
+    having examined nothing, while the freeze later rejected the same delta.
+    With no files named, the gate derives the changed test files from the
+    staging dir exactly as refreeze.sh does (new or differing under tests/)."""
+    old = tmp_path / "tests"
+    old.mkdir()
+    (old / "test_a.py").write_text(_src_a_v1())
+    (old / "test_same.py").write_text(_src_a_v1())
+    new = tmp_path / "in"
+    (new / "tests").mkdir(parents=True)
+    (new / "tests" / "test_a.py").write_text(
+        _src_a_v1() + "\ndef test_added():\n    assert True\n")
+    (new / "tests" / "test_same.py").write_text(_src_a_v1())
+    proc = subprocess.run(
+        [sys.executable, str(REFREEZE_DELTA), "pin-gate",
+         "--old-root", str(tmp_path), "--new-root", str(new)],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "test_added" in proc.stderr, proc.stderr
+    assert "1 changed test file(s)" in proc.stderr, proc.stderr
+
+
+def test_pin_gate_cli_reports_how_much_it_checked(tmp_path):
+    """A pass that examined nothing must be visible as such: the gate always
+    prints how many changed test functions and files it checked."""
+    new = tmp_path / "in"
+    new.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(REFREEZE_DELTA), "pin-gate",
+         "--old-root", str(tmp_path), "--new-root", str(new)],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "0 changed test function(s)" in proc.stderr, proc.stderr
+    assert "0 changed test file(s)" in proc.stderr, proc.stderr
+
+
 # --- validate-plan.py --spec-preflight (D-78) --------------------------------
 # testchat M28 v51: a spec froze GET /api/v1/models/catalog with no
 # implementing file in contracts.files; the plan gate's exact bijection made

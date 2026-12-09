@@ -480,6 +480,19 @@ def cmd_pin_gate(argv: list[str]) -> int:
     ap.add_argument("--erd-delta")
     ap.add_argument("files", nargs="*")
     args = ap.parse_args(argv)
+    if not args.files:
+        # vortex v47: a hand-run gate given no files exited 0 having examined
+        # nothing. Derive the list the way refreeze.sh does: every staged
+        # file under tests/ that is new or differs from the current tree.
+        tests_dir = Path(args.new_root) / "tests"
+        if tests_dir.is_dir():
+            for p in sorted(tests_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                rel = p.relative_to(args.new_root).as_posix()
+                old_p = Path(args.old_root) / rel
+                if not old_p.is_file() or old_p.read_bytes() != p.read_bytes():
+                    args.files.append(rel)
     old_sources: dict[str, str] = {}
     new_sources: dict[str, str] = {}
     for f in args.files:
@@ -500,6 +513,11 @@ def cmd_pin_gate(argv: list[str]) -> int:
         erd = Path(args.erd_delta).read_text()
     bad = pin_gate_violations(
         args.files, old_sources, new_sources, test_mapping, erd)
+    checked = sum(
+        len(function_changes(f, old_sources.get(f, ""), new_sources[f])[0])
+        for f in args.files if f in new_sources)
+    print(f"pin gate: {checked} changed test function(s) checked in "
+          f"{len(args.files)} changed test file(s)", file=sys.stderr)
     if bad:
         print(f"PIN GATE FAIL: {len(bad)} changed test function(s) carry no "
               "owning-file pin:", file=sys.stderr)
