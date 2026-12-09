@@ -185,9 +185,31 @@ def clip(value: object, limit: int = 240) -> str:
     return text[:head] + " ... " + text[-(limit - head):]
 
 
+def evidence_chars() -> int:
+    """D-232: the retry evidence budget, total characters for the detail
+    line. The old fixed 900 cut a browser failure down to one test's
+    timeout; capable seats read more. SWBP_RETRY_EVIDENCE_CHARS overrides."""
+    try:
+        return max(900, int(os.environ.get("SWBP_RETRY_EVIDENCE_CHARS", "3000")))
+    except ValueError:
+        return 3000
+
+
+def page_errors(test: dict, limit: int = 3) -> str:
+    """D-232: browser page and console errors the swbp_page_errors plugin
+    recorded for this test (user_properties), so a load-time ReferenceError
+    reaches the retry instead of the 30 s timeout it caused."""
+    found: list[str] = []
+    for prop in test.get("user_properties") or []:
+        if isinstance(prop, dict) and isinstance(prop.get("swbp_page_errors"), list):
+            found += [str(e) for e in prop["swbp_page_errors"]]
+    unique = list(dict.fromkeys(found))
+    return "; ".join(unique[:limit])
+
+
 def emit(rc: int, label: str, detail: str = "") -> int:
     print(re.sub(r"[\r\n]", " ", label))
-    print(clip(detail, 900))
+    print(clip(detail, evidence_chars()))
     return rc
 
 
@@ -204,6 +226,22 @@ def skip_tolerated() -> set[str]:
         return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
     except OSError:
         return set()
+
+
+def stopped_early(tests: list, runner: int) -> int:
+    """The --maxfail cap when it stopped this run, else 0 (D-229).
+
+    The shell passes the cap in SWBP_MAXFAIL only for per-task acceptance.
+    A run counts as stopped when pytest reported failures (exit 1) and at
+    least `cap` records failed or errored."""
+    try:
+        cap = int(os.environ.get("SWBP_MAXFAIL", "0") or 0)
+    except ValueError:
+        raise ValueError("SWBP_MAXFAIL must be an integer")
+    if cap <= 0 or runner != 1:
+        return 0
+    bad = sum(1 for t in tests if t.get("outcome") in ("failed", "error"))
+    return cap if bad >= cap else 0
 
 
 def verdict(r: dict, runner: int, expected: set[str]) -> int:
@@ -236,6 +274,13 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     if not tests and not failed_collectors:
         return emit(3, "NO_TESTS")
     missing, unexpected = coverage_gaps(set(ids), expected)
+    stopped = stopped_early(tests, runner)
+    if stopped:
+        # D-229: pytest --maxfail stopped a RED run; the tests after the cap
+        # never ran, so they are missing by construction. Only `missing` is
+        # relaxed, and only for a run already red: a green verdict can never
+        # reach the cap, so it still needs full frozen coverage (D-189).
+        missing = []
     if not failed_collectors and (missing or unexpected):
         raise ValueError(f"frozen test coverage mismatch: missing={missing}, "
                          f"unexpected={unexpected}")
@@ -259,17 +304,25 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
             if not isinstance(crash, dict):
                 raise ValueError("invalid crash record")
             if crash.get("message") or p.get("longrepr"):
-                reason = clip(crash.get("message") or p["longrepr"])
+                reason = clip(crash.get("message") or p["longrepr"], 600)
                 break
         where = source_frames(phases)
-        details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else ""))
+        errors = page_errors(t)
+        details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else "")
+                       + (f"; page errors: {clip(errors, 400)}" if errors else ""))
+    if stopped:
+        # A visible token, so the D-210 progress rule knows this failing set
+        # is a prefix of the real one, not all of it.
+        failed.append(f"MAXFAIL:{stopped}")
+        details.append(f"run stopped after {stopped} failures (--maxfail, "
+                       f"D-229); later mapped tests did not run")
     if failed_collectors:
         failed.append("COLLECTION_ERROR (see .cache/test-report.json)")
         details.append("collection: " + clip(failed_collectors[0].get("longrepr", "")))
     if runner not in (0, 1, 2):
         return emit(3, "RUNNER_ERROR", f"pytest/sandbox exited {runner}")
     if failed:
-        return emit(1, "|".join(failed), " || ".join(details[:3]))
+        return emit(1, "|".join(failed), " || ".join(details[:5]))
     if runner != 0:
         return emit(3, "RUNNER_ERROR", f"pytest/sandbox exited {runner} despite passed records")
     return 0

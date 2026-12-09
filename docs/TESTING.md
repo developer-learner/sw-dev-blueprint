@@ -131,6 +131,8 @@ python3 scripts/selftest/selftest_plane_snapshot.py
 
 ## When the full suite runs
 
+Every plan revision must map every runnable test in the frozen milestone scope. The validator reports missing collected node IDs before accepting the plan. A revision may move a test to another task. The current frozen collection determines which parameter cases still exist.
+
 Steady-state cadence (D-28, D-75, D-112): each task's mapped frozen tests
 run right after that task; the delta's verdict run closes the milestone at
 run end — the mapped tests plus every DEPENDENT frozen test (its file
@@ -152,6 +154,24 @@ missing, or an unparseable file in the import graph — the command exits 1
 and the verdict block falls back to the full frozen suite (D-191). It never
 silently narrows to the mapped union: the silent exclusion of unparseable
 inputs is exactly how vortex v43 reached [success] with the full suite red.
+
+A non-Python inventory file (`app.js`, `index.html`, a stylesheet) has no
+import edge, so the import graph cannot see its tests. When the milestone
+touches one, every Playwright-importing test file and every test file that
+names the asset's basename join the dependent set (D-191 amendment).
+
+At freeze time, `refreeze.sh` prints an advisory warning for every editable
+`.js` file in `changed_files` that no test pins (`contracts.test_mapping` or
+the ERD-DELTA mapping). A grep smoke check on a wiring file such as `app.js`
+cannot see a load-time `ReferenceError`, a duplicate import or a dropped
+event handler. The warning never blocks the freeze.
+
+Acceptance runs load a read-only builder plugin, `swbp_page_errors`
+(D-232). For every test that uses Playwright's `page`, it records the
+browser's uncaught page errors and console errors in the report. It only
+observes and never changes an outcome. The failure evidence then quotes the
+real cause, such as a load-time `ReferenceError`, instead of only the
+timeout it caused.
 
 Every collected frozen test must finish with an ordinary `passed` outcome.
 Skipped, xfailed, xpassed, and xfail-marked passes are red acceptance results

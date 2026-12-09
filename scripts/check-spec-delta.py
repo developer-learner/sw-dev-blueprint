@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refreeze_delta import _test_nodes  # noqa: E402  (plane sibling)
 
 
 AC_ID = re.compile(r"\bAC-\d+\b")
@@ -89,6 +93,41 @@ def contracts_changed(contracts_path: Path, approved: Path) -> tuple[bool, list[
         value.pop("erd_version", None)
         value.pop("changed_files", None)
     return incoming != current or bool(changed_files), changed_files
+
+
+def post_freeze_families(staging: Path, approved: Path) -> tuple[set[str], list[str]]:
+    """Test families the suite will hold once this freeze installs:
+    the frozen node-ids of every test file the freeze neither restages nor
+    removes, plus the test functions of every staged test file (static AST,
+    the collector's fallback). Returns (families, parse errors).
+
+    The test_mapping key check used the PREVIOUS freeze's node-ids alone, so
+    a pin on a test this freeze adds was refused as unknown, and a pin on a
+    test this freeze deletes was accepted (2026-12-06)."""
+    staged = {
+        str(path.relative_to(staging)): path
+        for path in staged_test_files(staging) if path.suffix == ".py"
+    }
+    replaced = set(staged) | set(removed_tests(staging))
+    families: set[str] = set()
+    nodeids_path = approved / "test-nodeids"
+    if nodeids_path.is_file():
+        for line in nodeids_path.read_text().splitlines():
+            node_id = line.strip()
+            if node_id and node_id.split("::", 1)[0] not in replaced:
+                families.add(_node_family(node_id))
+    errors: list[str] = []
+    for rel, path in sorted(staged.items()):
+        name = path.name
+        if not (name.startswith("test_") or name.endswith("_test.py")):
+            continue
+        try:
+            tree = ast.parse(path.read_text(), filename=rel)
+        except SyntaxError as exc:
+            errors.append(f"staged test file {rel} does not parse: {exc}")
+            continue
+        families.update(f"{rel}{suffix}" for suffix in _test_nodes(tree))
+    return families, errors
 
 
 def staged_changed_test_files(staging: Path, repo: Path) -> set[str]:
@@ -265,23 +304,22 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
         if not isinstance(mapping, dict):
             errors.append("contracts.test_mapping must be an object")
         else:
-            nodeids_path = approved / "test-nodeids"
-            nodeids = {
-                _node_family(line.strip())
-                for line in nodeids_path.read_text().splitlines()
-                if line.strip()
-            } if nodeids_path.is_file() else set()
+            nodeids, parse_errors = post_freeze_families(staging, approved)
+            errors.extend(parse_errors)
             for node_id, pinned in sorted(mapping.items()):
                 if _node_family(node_id) not in nodeids:
                     errors.append(
                         f"contracts.test_mapping pins unknown node-id "
-                        f"{node_id} — every key must be a frozen node-id "
-                        f"in test-nodeids"
+                        f"{node_id} — every key must name a test the suite "
+                        f"holds after this freeze (carried in test-nodeids "
+                        f"or defined in a staged test file)"
                     )
                 if pinned not in files:
                     errors.append(
                         f"contracts.test_mapping pins {node_id} to "
-                        f"{pinned}, which is not in contracts.files"
+                        f"{pinned}, which is not in contracts.files — "
+                        f"re-pin it, or drop a carried pin with "
+                        f"remove.test_mapping (D-228)"
                     )
         for key in ("routes", "schemas", "errors"):
             incoming_entries = {

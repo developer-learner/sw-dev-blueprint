@@ -55,6 +55,15 @@ case "${1:-}" in
 esac
 
 mkdir -p .tpm/outbox
+# TPM-ROLE.md is a PLANE file (D-186): a builder-targeted app has no docs/,
+# so the repo-mode prompt pointed the agent at a file that was not there
+# (review 2026-12-06). Copy it from the plane into .tpm/ (git-ignored, inside
+# the agent's read allowance) on every launch, as tpm-pack and tpm-view do.
+[ -f "$PLANE_DIR/docs/TPM-ROLE.md" ] || {
+  echo "tpm-agent: no TPM-ROLE.md at $PLANE_DIR/docs/ — the plane is incomplete" >&2
+  exit 1
+}
+cp "$PLANE_DIR/docs/TPM-ROLE.md" .tpm/TPM-ROLE.md
 ALLOWED_ARTIFACTS=$(python3 "$PLANE_DIR/scripts/spec_artifacts.py" describe) || {
   echo "tpm-agent: shared spec-artifact policy unavailable" >&2
   exit 1
@@ -68,4 +77,4 @@ if [ "$MODE" = view ]; then
 fi
 
 exec claude --settings "$PLANE_DIR/scripts/tpm-agent-settings.json" \
-  "You are the TPM for this project, running in AGENT MODE. Before anything else, read docs/TPM-ROLE.md in full — it is your job description and its Agent mode section governs where you write. Summary of your lane: read the repo freely EXCEPT src/ (never attempt it — oracle independence is the point of your role); write only these spec artifacts ($ALLOWED_ARTIFACTS) under .tpm/outbox/ with paths preserved; escalation bundles are at .pipeline-state/escalations/BATCH.md — read them yourself, no one will paste them. You run nothing: the operator installs your outbox via scripts/refreeze.sh and drives the pipeline. When ready, tell the CEO you are and ask for the business intent."
+  "You are the TPM for this project, running in AGENT MODE. Before anything else, read .tpm/TPM-ROLE.md in full (a copy of the builder's role document, refreshed on every launch) — it is your job description and its Agent mode section governs where you write. Summary of your lane: read the repo freely EXCEPT src/ (never attempt it — oracle independence is the point of your role); write only these spec artifacts ($ALLOWED_ARTIFACTS) under .tpm/outbox/ with paths preserved; escalation bundles are at .pipeline-state/escalations/BATCH.md — read them yourself, no one will paste them. You run nothing: the operator installs your outbox via scripts/refreeze.sh and drives the pipeline. When ready, tell the CEO you are and ask for the business intent."

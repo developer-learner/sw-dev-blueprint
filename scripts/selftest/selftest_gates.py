@@ -655,6 +655,114 @@ def test_browser_test_auto_placed_at_final_task(repo):
     assert "tests/test_browser.py::test_sees_page" not in on_disk["tasks"][0]["tests"]
 
 
+def test_revised_plan_cannot_swap_out_a_required_parameter_case(repo):
+    approved = repo / "scripts/.approved"
+    family = "tests/test_ui.py::test_drag"
+    owed, sibling, extra = (family + suffix for suffix in ("[left]", "[right]", "[extra]"))
+    (approved / "test-nodeids").write_text("\n".join([*NODEIDS, owed, sibling, extra]))
+    (approved / "DELTA-v1.json").write_text(json.dumps({
+        "changed_contract_ids": ["src.a", "src.b:handler", "route-items"],
+        "changed_tests": [owed, sibling, family + "[retired]"],
+        "changed_tests_granularity": "function",
+    }))
+    plan = good_plan()
+    plan["tasks"][0]["tests"].extend([owed, sibling])
+    result = run_validate(repo, plan)
+    assert result.returncode == 0, result.stderr
+    plan["version"] += 1
+    plan["tasks"][0]["tests"][-1] = extra
+    result = run_validate(repo, plan)
+    assert result.returncode == 1
+    assert f"required milestone tests missing from the plan: {[sibling]}" in result.stderr
+
+
+def test_pins_for_multiple_owners_settle_in_one_validation(repo):
+    approved = repo / "scripts/.approved"
+    plan = good_plan()
+    tasks = plan["tasks"]
+    for i, name in enumerate(("c", "d"), 3):
+        tasks.append(dict(id=f"T{i}", file=f"src/{name}.py", depends_on=[f"T{i-1}"],
+                          brief=f"implement {name}", contracts=[f"src.{name}"],
+                          tests=[f"tests/test_{name}.py::test_original"]))
+    pins = {f"tests/test_shared.py::test_pin_{task['id']}": task["file"]
+            for task in tasks[:3]}
+    expected = {t["file"]: set(t["tests"]) for t in tasks}
+    for node, owner in pins.items():
+        expected[owner].add(node)
+    tasks[-1]["tests"].extend(pins)
+    contracts = dict(CONTRACTS, files=list(expected), test_mapping=pins,
+                     entry_points=[*CONTRACTS["entry_points"], "src.c", "src.d"])
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (approved / "test-nodeids").write_text("\n".join(n for t in tasks for n in t["tests"]))
+
+    result = run_validate(repo, plan)
+    assert result.returncode == 0, result.stderr
+    path = repo / "tasks/plan.json"
+    first = path.read_bytes()
+    assert {t["file"]: set(t["tests"]) for t in json.loads(first)["tasks"]} == expected
+    result = subprocess.run([sys.executable, str(VALIDATE_PLAN)], cwd=repo, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert path.read_bytes() == first
+
+
+def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
+    """everything v24 (2026-12-06): gate-owned placement moved pinned tests
+    onto T6 in memory only. The task loop wrote T6.fp from that validated
+    view (`--task --field fingerprint`), the ledger fingerprinted the raw
+    tasks/plan.json, and `record` died "fingerprint is missing or stale"
+    after a green run. Both now read the same view (`--validated`)."""
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_browser.py").write_text(
+        "from playwright.sync_api import sync_playwright\n"
+        "def test_sees_page():\n    assert True\n")
+    (repo / "scripts" / ".approved" / "test-nodeids").write_text(
+        "tests/test_a.py::test_one\ntests/test_b.py::test_two\n"
+        "tests/test_browser.py::test_sees_page\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("A = 1\n")
+    (repo / "src" / "b.py").write_text("B = 1\n")
+    plan = good_plan()
+    plan["tasks"][0]["tests"] = ["tests/test_a.py::test_one",
+                                 "tests/test_browser.py::test_sees_page"]
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+    state = repo / ".pipeline-state" / "tasks"
+    state.mkdir(parents=True)
+    for tid in ("T1", "T2"):
+        fp = subprocess.run(
+            [sys.executable, str(VALIDATE_PLAN), "--task", tid, "--field",
+             "fingerprint"], cwd=repo, env=env, capture_output=True, text=True)
+        assert fp.returncode == 0, fp.stderr
+        (state / f"{tid}.fp").write_text(fp.stdout)
+        (state / f"{tid}.status").write_text("done\n")
+    snap = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--validated"],
+                          cwd=repo, env=env, capture_output=True, text=True)
+    assert snap.returncode == 0, snap.stderr
+    (repo / "plan-validated.json").write_text(snap.stdout)
+
+    def record(plan_path):
+        return subprocess.run(
+            [sys.executable, str(COMPLETION_LEDGER), "record",
+             "--spec-version", "1", "--ledger", str(repo / "ledger.json"),
+             "--plan", str(plan_path), "--task-state", str(state)],
+            cwd=repo, capture_output=True, text=True)
+
+    raw = record(repo / "tasks" / "plan.json")
+    assert raw.returncode != 0 and "stale" in raw.stderr   # the v24 failure
+    r = record(repo / "plan-validated.json")
+    assert r.returncode == 0, r.stderr
+
+
+def test_both_ledger_calls_read_the_validated_plan():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    for action in ("restore", "record"):
+        i = source.index(f'python3 "$COMPLETION_LEDGER_TOOL" {action} \\')
+        call = source[i:source.index("|| die", i)]
+        assert '--plan "$STATE_DIR/plan-validated.json"' in call, action
+        snap = source.rindex("validate-plan.py\" --validated >", 0, i)
+        assert i - snap < 400, action
+
+
 def test_browser_test_already_on_final_task_untouched(repo):
     """A browser test already mapped to the final task is left alone."""
     (repo / "tests").mkdir()
@@ -918,6 +1026,47 @@ def test_spec_delta_mapping_bare_key_matches_parametric_nodeid(delta_repo):
     r = run_spec_delta(staging, approved, staging.parents[2])
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "behavioral"
+
+
+def test_spec_delta_mapping_pins_a_test_added_by_this_freeze(delta_repo):
+    """2026-12-06: the key check read only the PREVIOUS freeze's node-ids,
+    so a pin on a test this freeze adds was refused as unknown. Keys are
+    checked against the suite as it will be after the freeze."""
+    _, approved, staging = delta_repo
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text(
+        "def test_one():\n    pass\n\n\ndef test_new():\n    pass\n")
+    _stage_delta(staging, {"tests/test_a.py::test_new": "src/a.py",
+                           "tests/test_a.py::test_one": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 0, r.stderr
+
+
+def test_spec_delta_mapping_pin_on_a_test_this_freeze_removes_fails(delta_repo):
+    """The reverse: a test dropped from its restaged file (or its file
+    listed in REMOVED) leaves the suite, so a pin on it is a ghost."""
+    _, approved, staging = delta_repo
+    (approved / "test-nodeids").write_text(
+        "tests/test_a.py::test_one\ntests/test_b.py::test_two\n")
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text("def test_other():\n    pass\n")
+    (staging / "REMOVED").write_text("tests/test_b.py\n")
+    _stage_delta(staging, {"tests/test_a.py::test_one": "src/a.py",
+                           "tests/test_b.py::test_two": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 1
+    assert "unknown node-id tests/test_a.py::test_one" in r.stderr
+    assert "unknown node-id tests/test_b.py::test_two" in r.stderr
+
+
+def test_spec_delta_mapping_check_reports_an_unparseable_staged_test(delta_repo):
+    _, approved, staging = delta_repo
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_a.py").write_text("def test_one(:\n")
+    _stage_delta(staging, {"tests/test_a.py::test_one": "src/a.py"})
+    r = run_spec_delta(staging, approved, staging.parents[2])
+    assert r.returncode == 1
+    assert "tests/test_a.py does not parse" in r.stderr
 
 
 def test_spec_delta_mapping_file_outside_inventory_fails(delta_repo):
@@ -2411,6 +2560,10 @@ def test_replan_contexts_scope_nodeids_not_full_file():
         "expected the scoped list at decomp-wrong AND drift re-plan"
     )
     assert src.count("the shell routes carried coverage itself (D-119)") == 2
+    # D-233: both re-plan prompts name the tests the gate will require, so
+    # the EM is not told to keep "required" tests it cannot identify.
+    assert src.count("These are REQUIRED and must stay mapped") == 2
+    assert src.count("$(required_milestone_ids)") == 2
 
 
 def test_prompt_files_match_d116_context_rules():
@@ -7360,6 +7513,98 @@ def test_contracts_merge_explicit_empty_clears_scalar(tmp_path):
     assert merged["smoke_checks"] == {}
 
 
+def test_contracts_merge_test_mapping_merges_by_key(tmp_path):
+    """D-228 (everything v25): staging only the new pins replaced the
+    standing test_mapping wholesale and dropped the 8 carried module pins.
+    Staged pins now add or re-pin by key; unnamed standing pins carry."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {
+        "tests/test_hold.py::test_a": "src/static/hold.js",
+        "tests/test_rows.py::test_b": "src/static/rows.js",
+    }
+    staged = {"erd_version": 2, "files": ["src/app.py"], "entry_points": [],
+              "test_mapping": {
+                  "tests/test_ui_frog.py::test_c": "src/static/sw.js",
+                  "tests/test_rows.py::test_b": "src/static/app.js"}}
+    r = _run_merge(tmp_path, standing, staged)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["test_mapping"] == {
+        "tests/test_hold.py::test_a": "src/static/hold.js",    # carried
+        "tests/test_rows.py::test_b": "src/static/app.js",     # re-pinned
+        "tests/test_ui_frog.py::test_c": "src/static/sw.js",   # added
+    }
+
+
+def test_contracts_merge_test_mapping_respelled_key_replaces_standing(tmp_path):
+    """`name[chromium]` and `name` are one test (D-116): a re-spelled staged
+    key replaces the standing spelling, never sits beside it."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {"tests/test_ui.py::test_a[chromium]": "src/a.js"}
+    staged = {"erd_version": 2, "files": ["src/app.py"], "entry_points": [],
+              "test_mapping": {"tests/test_ui.py::test_a": "src/b.js"}}
+    r = _run_merge(tmp_path, standing, staged)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["test_mapping"] == {
+        "tests/test_ui.py::test_a": "src/b.js"}
+
+
+def test_contracts_merge_test_mapping_tombstones(tmp_path):
+    """remove.test_mapping drops a standing pin (family-matched); an
+    unknown or simultaneously staged tombstone fails closed; staged {}
+    still clears every pin."""
+    standing = dict(_MERGE_STANDING)
+    standing["test_mapping"] = {
+        "tests/test_a.py::test_a[chromium]": "src/a.js",
+        "tests/test_b.py::test_b": "src/b.js",
+    }
+    base = {"erd_version": 2, "files": ["src/app.py"], "entry_points": []}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"test_mapping": ["tests/test_a.py::test_a"]}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    merged = json.loads(r.stdout)
+    assert merged["test_mapping"] == {"tests/test_b.py::test_b": "src/b.js"}
+    assert "remove" not in merged
+    cases = [
+        ({"remove": {"test_mapping": ["tests/test_x.py::test_x"]}}, "not present"),
+        ({"test_mapping": {"tests/test_b.py::test_b": "src/c.js"},
+          "remove": {"test_mapping": ["tests/test_b.py::test_b"]}},
+         "both staged and removed"),
+        ({"test_mapping": {},
+          "remove": {"test_mapping": ["tests/test_b.py::test_b"]}}, "use one"),
+    ]
+    for i, (extra, expected) in enumerate(cases):
+        case_dir = tmp_path / str(i)
+        case_dir.mkdir()
+        r = _run_merge(case_dir, standing, {**base, **extra})
+        assert r.returncode != 0, (extra, r.stdout)
+        assert expected in r.stderr, r.stderr
+    r = _run_merge(tmp_path, standing, {**base, "test_mapping": {}})
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["test_mapping"] == {}
+
+
+def test_contracts_merge_smoke_checks_merge_by_file(tmp_path):
+    """2026-12-06: staging one changed smoke check replaced the standing
+    map and dropped every other file's carried check. smoke_checks now
+    merge by exact file key, with a remove.smoke_checks tombstone."""
+    standing = dict(_MERGE_STANDING)
+    standing["smoke_checks"] = {"src/a.py": "grep a src/a.py",
+                                "src/b.py": "grep b src/b.py"}
+    base = {"erd_version": 2, "files": ["src/app.py"], "entry_points": []}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "smoke_checks": {"src/b.py": "grep bb src/b.py"}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["smoke_checks"] == {
+        "src/a.py": "grep a src/a.py", "src/b.py": "grep bb src/b.py"}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"smoke_checks": ["src/a.py"]}})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert json.loads(r.stdout)["smoke_checks"] == {"src/b.py": "grep b src/b.py"}
+    r = _run_merge(tmp_path, standing,
+                   {**base, "remove": {"smoke_checks": ["src/zzz.py"]}})
+    assert r.returncode != 0 and "not present" in r.stderr
+
+
 def test_contracts_merge_explicit_removals(tmp_path):
     """D-137 removes only exact family-scoped tombstones; omitted siblings
     remain byte-identical, entry points use the same explicit operation, and
@@ -7609,9 +7854,14 @@ def test_contract_removal_docs_match_staged_directive():
     decisions = (SCRIPTS.parent / "docs" / "DECISIONS.md").read_text()
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
-    assert "`routes`, `schemas`, `errors`, `ui`, and `entry_points`" in compact_role
+    assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, "
+            "`test_mapping`, `smoke_checks`, and `prototype_refs`") in compact_role
+    assert '"remove":{"smoke_checks"' in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
+    # D-228: the test_mapping tombstone family travels with its docs.
+    assert '"remove":{"test_mapping"' in compact_role
+    assert "D-228" in compact_role and "## D-228" in decisions
 
 
 def test_check_spec_delta_validates_merged_not_partial_contracts(tmp_path):
@@ -7910,7 +8160,7 @@ def test_subtree_scope_transitive_dependents(subtree_repo):
     assert s["carried"] == []
 
 
-def test_affected_unions_every_delta_since_last_success(subtree_repo):
+def test_affected_unions_every_delta_since_last_success(subtree_repo, monkeypatch):
     """A run can skip more than one freeze. Reset/edit scope must include a
     task hit only by an intermediate delta as well as the newest delta."""
     current_plan = {
@@ -7934,6 +8184,8 @@ def test_affected_unions_every_delta_since_last_success(subtree_repo):
         "changed_contract_ids": [], "changed_tests": [],
         "changed_files": ["src/c.py"],
     }))
+    # The production caller exports the same active range to plan validation.
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "v2.json\nv3.json")
     affected = run_affected(subtree_repo, "v2.json", "v3.json")
     assert affected.returncode == 0, (affected.stdout, affected.stderr)
     assert set(affected.stdout.split()) == {"T1", "T2", "T3"}
@@ -8246,10 +8498,10 @@ def test_merge_empty_subtree_docs_only(subtree_repo):
     prior["tasks"][0]["tests"].append("tests/test_gone.py::test_gone")
     (subtree_repo / ".pipeline-state" / "plan-prior.json").write_text(
         json.dumps(prior))
-    (subtree_repo / "d.json").write_text(json.dumps(
+    (subtree_repo / "scripts/.approved/DELTA-v2.json").write_text(json.dumps(
         {"changed_contract_ids": [], "changed_tests": [],
          "changed_files": []}))
-    _scoped(subtree_repo, "d.json")
+    _scoped(subtree_repo)
     r = run_merge(subtree_repo, "-")
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "2 carried + 0 subtree" in r.stdout, r.stdout
@@ -8297,6 +8549,33 @@ def test_plan_subtree_replan_one_em_call(tmp_path):
     assert by_id["T2"]["brief"] == "rebuild b"
     assert not (work / ".pipeline-state" / "plan-prior.json").exists()
     assert not (work / "tasks" / "plan-subtree.json").exists()
+
+
+@pytest.mark.parametrize("carried_brief", ["build a", "changes to carried work"])
+def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_brief):
+    pins = {node: task["file"] for task in SUB_FULL_PLAN["tasks"] for node in task["tests"]}
+    work = plan_workdir(tmp_path, dict(SUB_CONTRACTS, test_mapping=pins), [json.dumps(SUB_GOOD_REPLY)])
+    approved = work / "scripts/.approved"
+    (approved / "test-nodeids").write_text("\n".join(SUB_NODEIDS))
+    (approved / "DELTA-v2.json").write_text(json.dumps(SUB_DELTA))
+    briefs = [dict(SUB_FULL_PLAN["tasks"][0], brief=carried_brief), *SUB_GOOD_REPLY["tasks"]]
+    (approved / "ERD-DELTA-v2.md").write_text(
+        "## Coder briefs (verbatim)\n" +
+        "\n".join(f"### {t['id']} — {t['file']}\n{t['brief']}" for t in briefs)
+        + "\n## Dependencies\n`src/b.py` depends on `src/a.py`\n"
+        "`src/c.py` depends on `src/b.py`\n")
+    (work / "tasks").mkdir()
+    (work / "tasks/plan.json").write_text(json.dumps(SUB_PRIOR))
+    result = run_drive_plan(work)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    used_em = carried_brief != SUB_PRIOR["tasks"][0]["brief"]
+    assert f"CALLS={int(used_em)}" in result.stdout
+    plan = json.loads((work / "tasks/plan.json").read_text())
+    assert plan["version"] == SUB_PRIOR["version"] + 1
+    assert plan["tasks"][0] == SUB_PRIOR["tasks"][0]
+    expected = [dict(t, tests=sorted(t["tests"])) for t in SUB_GOOD_REPLY["tasks"]]
+    actual = [dict(t, tests=sorted(t["tests"])) for t in plan["tasks"][1:]]
+    assert actual == expected
 
 
 def test_plan_subtree_first_rejected_merge_abandons_to_full(tmp_path):
@@ -8831,6 +9110,82 @@ def test_tpm_shuttle_carries_erd_delta_end_to_end(tmp_path):
         "# Replacement delta\n"
 
 
+def _unpack_repo(tmp_path):
+    (tmp_path / "scripts" / ".approved").mkdir(parents=True)
+    for name in ("tpm-unpack.sh", "spec_artifacts.py"):
+        (tmp_path / "scripts" / name).write_bytes((SCRIPTS / name).read_bytes())
+    return tmp_path / "scripts" / ".approved" / "incoming"
+
+
+def _unpack(repo, reply, *args):
+    return subprocess.run(
+        ["bash", "scripts/tpm-unpack.sh", *args], cwd=repo, input=reply,
+        capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items()
+             if k not in ("SWBP_APP_ROOT", "SWBP_PLANE_SNAPSHOT")},
+    )
+
+
+def test_tpm_unpack_force_keeps_staging_when_the_replacement_is_invalid(tmp_path):
+    """Review 2026-12-06 (P1): --force deleted the staged spec BEFORE
+    validating the replacement, so a malformed reply erased a valid PRD."""
+    incoming = _unpack_repo(tmp_path)
+    good = "=== FILE: PRD.md ===\n# Valid PRD\n=== END FILE ===\n"
+    r = _unpack(tmp_path, good)
+    assert r.returncode == 0, r.stderr
+    for bad in ("no blocks at all\n",
+                "=== FILE: src/app.py ===\nx = 1\n=== END FILE ===\n",
+                "=== FILE: ERD.md ===\n\n=== END FILE ===\n"):
+        r = _unpack(tmp_path, bad, "--force")
+        assert r.returncode != 0, bad
+        assert (incoming / "PRD.md").read_text() == "# Valid PRD\n", bad
+        assert sorted(p.name for p in incoming.iterdir()) == ["PRD.md"], bad
+
+
+def test_tpm_unpack_force_replaces_staging_with_a_valid_reply(tmp_path):
+    incoming = _unpack_repo(tmp_path)
+    r = _unpack(tmp_path, "=== FILE: PRD.md ===\n# Old\n=== END FILE ===\n")
+    assert r.returncode == 0, r.stderr
+    r = _unpack(tmp_path, "=== FILE: ERD.md ===\n# New\n=== END FILE ===\n",
+                "--force")
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in incoming.iterdir()) == ["ERD.md"]
+    assert (incoming / "ERD.md").read_text() == "# New\n"
+    assert "staged: scripts/.approved/incoming/ERD.md" in r.stdout
+
+
+def test_tpm_unpack_without_force_refuses_and_keeps_staging(tmp_path):
+    incoming = _unpack_repo(tmp_path)
+    _unpack(tmp_path, "=== FILE: PRD.md ===\n# Old\n=== END FILE ===\n")
+    r = _unpack(tmp_path, "=== FILE: ERD.md ===\n# New\n=== END FILE ===\n")
+    assert r.returncode != 0 and "--force" in r.stderr
+    assert sorted(p.name for p in incoming.iterdir()) == ["PRD.md"]
+
+
+def test_tpm_unpack_rejects_a_truncated_reply(tmp_path):
+    """Review 2026-12-06 (P2): a complete PRD followed by an ERD with no
+    END marker exited 0 and staged only the PRD — the ERD change was lost
+    silently. An opener outside every complete block rejects the reply."""
+    incoming = _unpack_repo(tmp_path)
+    reply = ("=== FILE: PRD.md ===\n# PRD\n=== END FILE ===\n"
+             "=== FILE: ERD.md ===\n# ERD, cut off here\n")
+    r = _unpack(tmp_path, reply)
+    assert r.returncode != 0
+    assert "ERD.md" in r.stderr and "incomplete" in r.stderr
+    assert not incoming.exists() or not any(incoming.iterdir())
+
+
+def test_tpm_unpack_allows_an_opener_line_inside_file_content(tmp_path):
+    """A file may quote the reply format; an opener INSIDE a complete
+    block is content, not an unclosed block."""
+    incoming = _unpack_repo(tmp_path)
+    reply = ("=== FILE: ERD.md ===\n# ERD\n=== FILE: example.md ===\n"
+             "=== END FILE ===\n")
+    r = _unpack(tmp_path, reply)
+    assert r.returncode == 0, r.stderr
+    assert "=== FILE: example.md ===" in (incoming / "ERD.md").read_text()
+
+
 def test_spec_artifact_policy_is_shared_by_all_shuttle_boundaries():
     """The refreeze, pack, and unpack allowlists previously drifted twice.
     All three runtime boundaries must consume one policy module."""
@@ -8881,6 +9236,8 @@ def test_group2_tpm_agent_default_mode_uses_repo_settings_file(tmp_path):
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPTS / "tpm-agent.sh", repo / "scripts" / "tpm-agent.sh")
     shutil.copy(SCRIPTS / "spec_artifacts.py", repo / "scripts" / "spec_artifacts.py")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "TPM-ROLE.md").write_text("# TPM role\n")
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     claude = fakebin / "claude"
@@ -8910,6 +9267,8 @@ def test_group2_tpm_agent_view_mode_uses_view_settings_file(tmp_path):
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPTS / "tpm-agent.sh", repo / "scripts" / "tpm-agent.sh")
     shutil.copy(SCRIPTS / "spec_artifacts.py", repo / "scripts" / "spec_artifacts.py")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "TPM-ROLE.md").write_text("# TPM role\n")
     view_sh = repo / "scripts" / "tpm-view.sh"
     view_sh.write_text("#!/usr/bin/env bash\nmkdir -p .tpm/view\n")
     view_sh.chmod(0o755)
@@ -8934,11 +9293,68 @@ def test_group2_tpm_agent_view_mode_uses_view_settings_file(tmp_path):
     assert "scripts/tpm-agent-settings.json" not in recorded, recorded
 
 
-def test_group2_new_project_preflight_refuses_thinking_model_reply(tmp_path):
-    """new-project.sh pre-flight must halt when the loaded local model answers
-    with reasoning only (empty content + reasoning_content): that is a thinking
-    model, which Hard Rule 1 forbids as coder/EM. A PATH-stubbed `curl` serves
-    the reasoning-only reply so no network or LM Studio is involved."""
+def _split_plane_and_app(tmp_path, scripts):
+    """A builder-targeted layout (D-186): the plane holds scripts/ and
+    docs/TPM-ROLE.md; the app holds neither."""
+    plane, app = tmp_path / "plane", tmp_path / "app"
+    (plane / "scripts").mkdir(parents=True)
+    (plane / "docs").mkdir()
+    (plane / "docs" / "TPM-ROLE.md").write_text("# plane role\n")
+    for name in scripts:
+        shutil.copy(SCRIPTS / name, plane / "scripts" / name)
+    (app / "tests").mkdir(parents=True)
+    (app / "tests" / "test_a.py").write_text("def test_a(): assert 1\n")
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_PLANE_SNAPSHOT"}
+    env["SWBP_APP_ROOT"] = str(app)
+    return plane, app, env
+
+
+def test_tpm_view_takes_the_role_from_the_plane(tmp_path):
+    """Review 2026-12-06: tpm-view read docs/TPM-ROLE.md from the APP, so a
+    builder-targeted app got a view without the role doc, and exit 0."""
+    plane, app, env = _split_plane_and_app(
+        tmp_path, ("tpm-view.sh", "spec_artifacts.py"))
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-view.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (app / ".tpm" / "view" / "TPM-ROLE.md").read_text() == "# plane role\n"
+    (plane / "docs" / "TPM-ROLE.md").unlink()
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-view.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "TPM-ROLE.md" in r.stderr
+
+
+def test_tpm_agent_repo_mode_reads_the_role_from_the_plane(tmp_path):
+    """Review 2026-12-06: repo mode told the agent to read docs/TPM-ROLE.md,
+    which a builder-targeted app does not have. The role is copied from the
+    plane into the app's .tpm/ and the prompt names that copy."""
+    plane, app, env = _split_plane_and_app(
+        tmp_path, ("tpm-agent.sh", "spec_artifacts.py"))
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    claude = fakebin / "claude"
+    claude.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CLAUDE_ARGS_OUT"\n')
+    claude.chmod(0o755)
+    args_out = tmp_path / "claude-args.txt"
+    env["PATH"] = f"{fakebin}:{env['PATH']}"
+    env["CLAUDE_ARGS_OUT"] = str(args_out)
+    r = subprocess.run(["bash", str(plane / "scripts" / "tpm-agent.sh")],
+                       cwd=app, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (app / ".tpm" / "TPM-ROLE.md").read_text() == "# plane role\n"
+    recorded = args_out.read_text()
+    assert "read .tpm/TPM-ROLE.md" in recorded
+    assert "docs/TPM-ROLE.md" not in recorded
+
+
+def _preflight_run(tmp_path, seat_check_rc=None, mapped=()):
+    """Run new-project.sh's real preflight against a throwaway builder
+    (D-218: the app is created as a SIBLING of the builder, inside
+    tmp_path). A PATH-stubbed curl lists one loaded model and answers any
+    chat call with a reasoning-only reply. HOME is isolated so the real
+    models.env is never read. With `seat_check_rc`, the builder carries a
+    stub seat-check.sh that records its role and exits with that code."""
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     curl = fakebin / "curl"
@@ -8951,34 +9367,67 @@ def test_group2_new_project_preflight_refuses_thinking_model_reply(tmp_path):
         "esac\n",
     )
     curl.chmod(0o755)
-    # A throwaway builder (D-218: new-project.sh creates the app as a SIBLING
-    # of the builder) so a passing preflight could never create ~/dev/proj,
-    # and an explicit identity so the identity check — which runs first —
-    # does not stop the run before the preflight on an identity-less CI host.
     builder = tmp_path / "builder"
     (builder / "scripts").mkdir(parents=True)
-    (builder / "app-template").mkdir()
+    (builder / "app-template" / ".github" / "workflows").mkdir(parents=True)
+    (builder / "app-template" / ".github" / "workflows" / "ci.yml").write_text(
+        "name: ci\n")
     (builder / "CLAUDE.md").write_text("# CLAUDE\n")
     swbp = builder / "scripts" / "swbp"
     swbp.write_text("#!/usr/bin/env bash\nexit 0\n")
     swbp.chmod(0o755)
+    calls = tmp_path / "seat-calls.txt"
+    if seat_check_rc is not None:
+        sc = builder / "scripts" / "seat-check.sh"
+        sc.write_text(f'#!/usr/bin/env bash\necho "$1" >> "{calls}"\n'
+                      f"exit {seat_check_rc}\n")
+        sc.chmod(0o755)
     ident = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=builder, check=True)
     subprocess.run(["git", "add", "-A"], cwd=builder, check=True)
     subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "b"],
                    cwd=builder, check=True, env={**os.environ, **ident})
-    env = {**os.environ, **ident}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("SWBP_CODER_MODEL", "SWBP_EM_MODEL")}
+    env.update(ident)
+    env["HOME"] = str(tmp_path / "home")
     env["PATH"] = f"{fakebin}:{env['PATH']}"
+    for role in mapped:
+        env[f"SWBP_{role.upper()}_MODEL"] = f"{role}-model"
     r = subprocess.run(
         ["bash", str(SCRIPTS / "new-project.sh"), "proj", "--from", str(builder)],
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
+    seen = calls.read_text().split() if calls.exists() else []
+    return r, seen
+
+
+def test_new_project_preflight_does_not_refuse_a_reasoning_reply(tmp_path):
+    """Review 2026-12-06: the old 5-token probe refused any reply with text
+    in reasoning_content, which Rule 1 allows when the artifact arrives in
+    content. With no seat mapped the preflight only checks that a model is
+    loaded, and says the seat checks are still to run."""
+    r, seen = _preflight_run(tmp_path)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "THINKING" not in r.stdout + r.stderr
+    assert "coder seat not mapped yet" in r.stdout
+    assert "em seat not mapped yet" in r.stdout
+    assert seen == []
+
+
+def test_new_project_preflight_runs_the_seat_check_for_mapped_seats(tmp_path):
+    r, seen = _preflight_run(tmp_path, seat_check_rc=0, mapped=("coder", "em"))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert seen == ["coder", "em"]
+
+
+def test_new_project_preflight_refuses_a_seat_the_seat_check_refuses(tmp_path):
+    r, seen = _preflight_run(tmp_path, seat_check_rc=1, mapped=("coder",))
     assert r.returncode != 0, (r.stdout, r.stderr)
-    assert "THINKING MODEL loaded" in r.stderr, (r.stdout, r.stderr)
+    assert seen == ["coder"]
+    assert "Rule 1 admission test" in r.stderr
     assert not (tmp_path / "proj").exists(), "a refused preflight must create nothing"
-    assert "ok: local LLM responded" not in r.stdout + r.stderr, \
-        (r.stdout, r.stderr)
 
 
 def _extract_shell_function(path, name):
@@ -11183,8 +11632,167 @@ def test_clean_plan_is_left_alone(tmp_path):
     assert not (tmp_path / ".pipeline-state").exists()
 
 
-def test_plan_budget_halt_sets_the_plan_aside_before_dying():
-    """The helper is wired into the plan-budget halt, right before its die."""
+def test_plan_budget_halt_sets_the_plan_aside_before_either_exit():
+    """Both plan-budget exits leave a clean tree. The SPEC-DEFECT branch
+    halts inside finalize_batch, so the set-aside must run BEFORE the D-79
+    audit — wiring it next to the actor-path die skipped it (2026-12-06)."""
     source = (SCRIPTS / "orchestrate.sh").read_text()
+    call = source.index("      set_aside_rejected_plan\n")
+    audit = source.index('--spec-preflight /dev/null "$APPROVED/contracts.json"')
+    finalize = source.index("        finalize_batch\n", audit)
     halt = source.index('die "plan invalid after $revs EM revisions')
-    assert "set_aside_rejected_plan" in source[halt - 200:halt]
+    assert call < audit < finalize < halt
+
+
+def test_rejected_subtree_is_kept_and_removed(tmp_path):
+    """A subtree re-plan halt leaves tasks/plan-subtree.json (never
+    committed); the set-aside keeps it in the log and removes it."""
+    git = _git_repo(tmp_path)
+    plan = tmp_path / "tasks" / "plan.json"
+    plan.write_text('{"version": 1}\n')
+    git("add", "-A")
+    git("commit", "-q", "-m", "[plan] validated")
+    (tmp_path / "tasks" / "plan-subtree.json").write_text('{"tasks": ["bad"]}\n')
+
+    r = _run_set_aside(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert _porcelain(tmp_path) == ""
+    assert not (tmp_path / "tasks" / "plan-subtree.json").exists()
+    kept = list((tmp_path / ".pipeline-state" / "logs")
+                .glob("plan-subtree-rejected-*.json"))
+    assert len(kept) == 1
+    assert kept[0].read_text() == '{"tasks": ["bad"]}\n'
+    assert plan.read_text() == '{"version": 1}\n'
+
+
+def test_spec_defect_bundle_does_not_need_the_plan():
+    """The set-aside may remove an uncommitted first plan before the
+    SPEC-DEFECT bundle is written; the bundle must not read it then."""
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    block = source[source.index("package_escalation() {"):]
+    block = block[:block.index("\n}\n")]
+    guard = block.index('if tid not in ("DRIFT", "SPEC-DEFECT"):')
+    load = block.index('plan = json.load(open("tasks/plan.json"))')
+    assert guard < load
+
+
+# --- stale dependent failures (2026-12-06, everything v27) ------------------
+# T12 was handed a .lastfail recorded before T11's fix and replied SPEC
+# PROBLEM. A passing task now clears its unfinished dependents' failure
+# state; resets clear .lastfail too. The REAL helper is extracted.
+
+def test_a_passing_task_clears_its_dependents_stale_failures(tmp_path):
+    helper = _orchestrate_block(
+        "# BEGIN stale-dependent-failure clear (selftest extracts this function)\n",
+        "# END stale-dependent-failure clear")
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks" / "plan.json").write_text(json.dumps({"tasks": [
+        {"id": "T1", "depends_on": []},
+        {"id": "T2", "depends_on": ["T1"]},
+        {"id": "T3", "depends_on": ["T2"]},
+        {"id": "T4", "depends_on": []},
+        {"id": "T5", "depends_on": ["T2"]},
+    ]}))
+    state = tmp_path / "state"
+    state.mkdir()
+    for tid in ("T2", "T3", "T4", "T5"):
+        for ext in ("lastfail", "lastsig", "lasthash", "strikes"):
+            (state / f"{tid}.{ext}").write_text("x\n")
+    (state / "T5.status").write_text("done\n")
+    script = f"""set -euo pipefail
+TASK_STATE=state
+tstat() {{ [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }}
+{helper}
+clear_dependent_failures T1
+"""
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    left = {p.name for p in state.iterdir()}
+    for tid in ("T2", "T3"):              # transitive, unfinished: cleared
+        assert not {f"{tid}.lastfail", f"{tid}.lastsig", f"{tid}.lasthash"} & left
+        assert f"{tid}.strikes" in left    # the retry budget is not reset
+    assert "T4.lastfail" in left           # not a dependent
+    assert "T5.lastfail" in left           # done: nothing to hand a coder
+    assert "T2: cleared a failure recorded before T1 changed" in r.stdout
+
+
+def test_pass_and_resets_drop_stale_failures():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    i = source.index('echo "task $id: PASS"')
+    assert 'clear_dependent_failures "$id"' in source[i:source.index("continue", i)]
+    resets = [line for line in source.splitlines()
+              if 'rm -f "$TASK_STATE/$id."{strikes,revisions,fp' in line]
+    assert len(resets) == 2 and all("lastfail" in line for line in resets)
+
+
+# --- advisory: editable JS with no pinned test (2026-12-06) -----------------
+
+def _untested_js(tmp_path, contracts, erd=""):
+    (tmp_path / "c.json").write_text(json.dumps(contracts))
+    (tmp_path / "e.md").write_text(erd)
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "refreeze_delta.py"), "untested-js",
+         str(tmp_path / "c.json"), str(tmp_path / "e.md")],
+        capture_output=True, text=True)
+
+
+def test_untested_js_advisory_names_unpinned_editable_js(tmp_path):
+    """everything v24/v26: app.js was gated by a grep smoke check alone.
+    The freeze now warns, and never fails, for an editable .js file no
+    test pins."""
+    r = _untested_js(tmp_path, {
+        "changed_files": ["src/static/app.js", "src/static/sw.js",
+                          "src/static/hold.js", "src/main.py"],
+        "no_edit_files": ["src/static/hold.js"],
+        "test_mapping": {"tests/test_sw.py::test_a": "src/static/sw.js"},
+    })
+    assert r.returncode == 0, r.stderr
+    assert "editable src/static/app.js has no pinned test" in r.stdout
+    for quiet in ("sw.js", "hold.js", "main.py"):
+        assert quiet not in r.stdout
+
+
+def test_untested_js_advisory_counts_erd_delta_pins(tmp_path):
+    r = _untested_js(
+        tmp_path, {"changed_files": ["src/static/app.js"]},
+        "## Test-to-file mapping\n\n"
+        "* `tests/test_ui.py::test_load` -> `src/static/app.js`\n")
+    assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
+
+
+def test_refreeze_runs_the_untested_js_advisory_without_blocking():
+    source = (SCRIPTS / "refreeze.sh").read_text()
+    i = source.index("refreeze_delta.py\" untested-js")
+    call = source[i:source.index("\n\n", i)]
+    assert '|| echo "WARNING: could not finish the untested-JS advisory"' in call
+
+
+# --- D-233: re-plan prompts name the required milestone tests ---------------
+
+def test_required_milestone_ids_lists_the_runnable_scope(tmp_path):
+    body = (SCRIPTS / "orchestrate.sh").read_text()
+    start = body.index("required_milestone_ids() {")
+    helper = body[start:body.index("\n}\n", start) + 2]
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "contracts.json").write_text(json.dumps({"files": ["src/a.py"]}))
+    (approved / "test-nodeids").write_text(
+        "tests/test_a.py::test_one[x]\ntests/test_a.py::test_one[y]\n"
+        "tests/test_b.py::test_other\n")
+    (approved / "DELTA-v2.json").write_text(json.dumps({
+        "changed_tests": ["tests/test_a.py::test_one"],
+        "changed_tests_granularity": "function"}))
+
+    def run(active):
+        script = (f"set -euo pipefail\nPLANE_DIR={SCRIPTS.parent}\n{active}\n{helper}\n"
+                  "required_milestone_ids\n")
+        env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+        return subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env,
+                              capture_output=True, text=True)
+
+    r = run("ACTIVE_DELTA_FILES=(scripts/.approved/DELTA-v2.json)")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "tests/test_a.py::test_one[x], tests/test_a.py::test_one[y]"
+    r = run("ACTIVE_DELTA_FILES=()")
+    assert r.stdout.strip() == "(none)"

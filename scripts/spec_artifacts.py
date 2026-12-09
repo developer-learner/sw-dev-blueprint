@@ -10,9 +10,12 @@ from pathlib import Path
 
 DOCUMENT_PATHS = ("PRD.md", "ERD.md", "ERD-DELTA.md", "contracts.json")
 EXACT_PATHS = frozenset((*DOCUMENT_PATHS, "REMOVED"))
-DISPLAY_PATHS = (*DOCUMENT_PATHS, "REMOVED", "tests/<...>", "captures/<...>")
+DISPLAY_PATHS = (*DOCUMENT_PATHS, "REMOVED", "tests/<...>", "captures/<...>",
+                 "prototype/<...>")
 TEST_PATH = re.compile(r"tests/[A-Za-z0-9_./-]+")
 CAPTURE_PATH = re.compile(r"captures/[A-Za-z0-9_./-]+")
+# D-235: the CEO-approved design prototype, frozen as a reference artifact.
+PROTOTYPE_PATH = re.compile(r"prototype/[A-Za-z0-9_./-]+")
 
 
 def allowed_description() -> str:
@@ -27,7 +30,8 @@ def is_allowed(path: str) -> bool:
         return False
     if path in EXACT_PATHS:
         return True
-    return bool(TEST_PATH.fullmatch(path) or CAPTURE_PATH.fullmatch(path))
+    return bool(TEST_PATH.fullmatch(path) or CAPTURE_PATH.fullmatch(path)
+                or PROTOTYPE_PATH.fullmatch(path))
 
 
 def invalid_under(root: Path) -> list[str]:

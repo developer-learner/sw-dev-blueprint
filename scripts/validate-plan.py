@@ -63,7 +63,7 @@ Modes:
                                             active freeze's immutable ERD
                                             instructions: current narrative plus
                                             deduplicated briefs, mappings, and DAG.
-  validate-plan.py --synthesize-plan DELTA.json [DELTA.json ...]
+  validate-plan.py --synthesize-plan [--repair PRIOR SCOPE] DELTA.json [DELTA.json ...]
                                             mechanical plan synthesis (B3-fast
                                             path): print the full plan JSON when
                                             the TPM's ERD-DELTA carries a verbatim
@@ -508,7 +508,15 @@ def _contract_inventory_membership_errors(contracts):
         for sc_file in sorted(
                 f for f in smoke_checks if isinstance(f, str) and f not in files):
             errs.append(
-                f"smoke_checks key '{sc_file}' is not in contracts.files"
+                f"smoke_checks key '{sc_file}' is not in contracts.files — "
+                f"drop a carried check with remove.smoke_checks (D-228)"
+            )
+    proto = contracts.get("prototype_refs", {})
+    if isinstance(proto, dict):
+        for src in sorted(f for f in proto if isinstance(f, str) and f not in files):
+            errs.append(
+                f"prototype_refs key '{src}' is not in contracts.files — "
+                f"drop a carried reference with remove.prototype_refs (D-235)"
             )
     return errs
 
@@ -552,18 +560,10 @@ def validate():
     delta_paths = active_delta_paths()
     inventory = active_inventory_files(delta_paths, contracts)
     errs.extend(_contract_inventory_membership_errors(contracts))
+    deltas = [load_json(path, "active milestone delta") for path in delta_paths]
+    runnable = runnable_milestone_ids(deltas, contracts, set(frozen_nodeids))
     if not tasks:
         changed_contracts = delta_changed_contract_ids(delta_paths)
-        runnable = set()
-        mapping = contracts.get("test_mapping") or {}
-        frozen_set = set(frozen_nodeids)
-        for path in delta_paths:
-            delta = load_json(path, "active milestone delta")
-            runnable.update(milestone_scope_ids(
-                mapping, delta.get("changed_files", []),
-                delta.get("changed_tests", []),
-                delta.get("changed_tests_granularity", "file"), frozen_set,
-            ))
         if inventory or changed_contracts or runnable:
             fail(errs + [
                 "plan.tasks may be empty only when the active milestone has "
@@ -1014,29 +1014,29 @@ def validate():
     by_file = {t["file"]: t for t in tasks}
     if mapping:
         for t in tasks:
-            moved = []
+            moves = {}
+            keep = []
             for n in t["tests"]:
                 owner_file = family_map.get(_id_family(n))
                 if not owner_file or owner_file == t["file"]:
-                    continue
-                owner = by_file.get(owner_file)
-                if owner is None:
+                    keep.append(n)
+                elif owner_file not in by_file:
                     errs.append(
                         f"task {t['id']}: test {n} is pinned by "
                         f"contracts.test_mapping to {owner_file}, which no "
                         f"task in this plan owns"
                     )
-                    continue
-                moved.append(n)
-            if not moved:
-                continue
-            t["tests"] = [n for n in t["tests"] if n not in moved]
-            added = [n for n in moved if n not in owner["tests"]]
-            owner["tests"] = sorted(owner["tests"] + added)
-            AUTO_PLACED.append(
-                f"{t['id']} -> {owner['id']} (pinned by test_mapping): "
-                f"{', '.join(moved)}"
-            )
+                    keep.append(n)
+                else:
+                    moves.setdefault(owner_file, []).append(n)
+            t["tests"] = keep
+            for owner_file, moved in moves.items():
+                owner = by_file[owner_file]
+                owner["tests"] = sorted(set(owner["tests"]).union(moved))
+                AUTO_PLACED.append(
+                    f"{t['id']} -> {owner['id']} (pinned by test_mapping): "
+                    f"{', '.join(moved)}"
+                )
 
     # D-64: browser tests observe the app through the DOM, not imports, so
     # the closure analysis above cannot see their dependencies — a Playwright
@@ -1195,6 +1195,11 @@ def validate():
             )
         else:
             AUTO_REGRESSION.append(n)
+
+    final_mapping = {node for task in tasks for node in task["tests"]}
+    missing = sorted(runnable - final_mapping)
+    if missing:
+        errs.append(f"required milestone tests missing from the plan: {missing}")
 
     if errs:
         fail(errs)
@@ -1813,9 +1818,20 @@ def milestone_scope_ids(mapping, changed_files, changed_tests,
         pinned = {_id_family(k) for k in mapping}
         if granularity != "function":
             scope = {n for n in scope if _id_family(n) in pinned}
-        scope |= {n for n, owner in mapping.items()
-                  if owner in set(changed_files)
-                  and (current is None or _id_family(n) in current_families)}
+        staged = set(changed_files)
+        for n, owner in mapping.items():
+            if owner not in staged:
+                continue
+            if current is None or n in current:
+                scope.add(n)
+                continue
+            # The pin's spelling is not a collected node-id (bare key,
+            # `[chromium]` ids, or the reverse — D-116). Emit the collected
+            # spellings of its family, never the pin itself: everything v25
+            # (2026-12-06) froze 8 bare test_ui_frog pins against suffixed
+            # ids, the repair emitted the bare keys, and the plan gate
+            # rejected them as unrunnable.
+            scope |= {c for c in current if _id_family(c) == _id_family(n)}
     return sorted(scope)
 
 
@@ -1940,12 +1956,25 @@ testing), but the mapped union only covers tests the plan assigned, and the
     missing from the tree, or an unparseable file in the graph) instead of
     silently dropping it; the verdict block turns that into the full-suite
     fallback.
+
+    Non-Python inventory files (2026-12-06): no import edge reaches
+    `src/static/app.js` or `index.html`, so a milestone that edits only
+    frontend assets selected NO dependents, and a delta verdict passed while
+    8 frozen browser tests were red (everything v24; only --full-suite caught
+    it). When the inventory holds a non-Python file, two kinds of test file
+    depend on it: every Playwright-importing test file (D-64: a browser test
+    can exercise ANY inventory file — markup, styling and scripts all shape
+    what the page renders), and every test file whose source names the
+    asset's basename (an HTTP test that fetches `/static/app.js`). A test
+    that reaches an asset by neither route stays out of scope.
     """
     mods = _inventory_modules(task_files)
     conftest_dirs = [f.rsplit("/", 1)[0] if "/" in f else ""
                      for f in task_files
                      if f.endswith(".py") and Path(f).name == "conftest.py"]
-    if not mods and not conftest_dirs:
+    asset_names = sorted({Path(f).name for f in task_files
+                          if f and not f.endswith(".py")})
+    if not mods and not conftest_dirs and not asset_names:
         return []
     by_name, imports_by_file = _py_module_map(Path("."))
     missing = sorted({n.split("::")[0] for n in nodeids}
@@ -1964,7 +1993,22 @@ testing), but the mapped union only covers tests the plan assigned, and the
             for d in conftest_dirs)
         if under_conftest or _reaches_inventory(tf, mods, by_name, imports_by_file):
             out.append(n)
+        elif asset_names and _exercises_asset(tf, asset_names, imports_by_file):
+            out.append(n)
     return out
+
+
+def _exercises_asset(test_file, asset_names, imports_by_file):
+    """True when a frozen test file may observe a non-Python inventory file:
+    it drives a browser (imports playwright, D-64) or its source names the
+    asset by basename. Unreadable is uncertain, never 'no' (D-191)."""
+    if "playwright" in imports_by_file.get(test_file, ()):
+        return True
+    try:
+        text = Path(test_file).read_text()
+    except OSError as exc:
+        raise DependentLookupError(f"cannot read {test_file}: {exc}") from exc
+    return any(name in text for name in asset_names)
 
 
 def cmd_dependent_ids():
@@ -2070,19 +2114,12 @@ def cmd_milestone_scope(delta_paths):
     is (D-130). Raw deltas' changed_tests are file-granular; this is the
     tiny-diff/big-file trim (58 -> 6 for orchestrate-testchat v87)."""
     contracts = load_json(CONTRACTS, "frozen contracts")
-    mapping = contracts.get("test_mapping") or {}
     current_ids = ({
         line.strip() for line in NODEIDS.read_text().splitlines()
         if line.strip()
     } if NODEIDS.exists() else None)
-    ids = []
-    for p in delta_paths:
-        d = load_json(Path(p), f"delta {p}")
-        ids += milestone_scope_ids(mapping, d.get("changed_files", []),
-                                   d.get("changed_tests", []),
-                                   d.get("changed_tests_granularity", "file"),
-                                   current_ids)
-    print("\n".join(sorted(set(ids))))
+    deltas = [load_json(Path(path), f"delta {path}") for path in delta_paths]
+    print("\n".join(sorted(runnable_milestone_ids(deltas, contracts, current_ids))))
 
 
 def changed_contracts_section(delta_paths: list[Path]) -> str:
@@ -2140,7 +2177,13 @@ def cmd_active_erd_context(delta_paths):
     if not active_inventory_files(paths, contracts):
         print("(active milestone has no behavioral build inventory)")
         return
-    print(compact_active_erd_context(active_erd_delta_texts(paths)))
+    deltas_by_version = {
+        version: load_json(path, "active milestone delta")
+        for path in paths
+        if (version := _delta_version(path)) is not None
+    }
+    print(compact_active_erd_context(
+        active_erd_delta_texts(paths), deltas_by_version))
     print()
     print(changed_contracts_section(paths))
 
@@ -2182,6 +2225,62 @@ def _parse_brief_blocks(text):
             continue
         out[hm.group(2)] = (hm.group(1), body)
     return out
+
+
+_BRIEF_LABEL_RE = re.compile(
+    r"^###\s+T\d+\s*[—-]\s*(\S+?)\s*\(([^)]*)\)\s*$", re.M)
+_REPLACES_RE = re.compile(r"\breplaces\b", re.I)
+
+
+def _replacing_brief_files(text):
+    """Files whose brief heading carries a `replaces` label, e.g.
+    `### T11 — src/static/app.js (replaces)` (D-230): the TPM declares that
+    this brief restates the file's whole change and retires every earlier
+    brief for it in the active range."""
+    m = re.search(r"^##\s+Coder briefs \(verbatim\)\s*$", text, re.M)
+    if not m:
+        return set()
+    return {hm.group(1) for hm in _BRIEF_LABEL_RE.finditer(text[m.end():])
+            if _REPLACES_RE.search(hm.group(2))}
+
+
+def _is_planning_only_delta(delta):
+    """A freeze that changes no file, test or contract: its briefs are a
+    restatement for the plan, never new work (the B3 synthesis rule)."""
+    return not any(delta.get(key) for key in (
+        "changed_files", "changed_tests", "retired_tests",
+        "changed_contract_ids",
+    ))
+
+
+def active_brief_segments(erd_texts, deltas_by_version=None):
+    """{file: [(label, task_id, brief), ...]} — the coder-brief segments in
+    force across the active freeze range, oldest first (D-166, D-230).
+
+    The ONE rule both plan synthesis and the EM context use, so the plan
+    and the EM's view of it cannot disagree. A later freeze's brief for a
+    file is appended to the earlier ones (behavioral freezes add
+    incremental instructions), except that it REPLACES them when its
+    freeze is planning-only or its heading is labeled `(replaces)`. A
+    segment identical to one already in force is not repeated.
+    `deltas_by_version` None means no delta is known to be planning-only.
+    """
+    segments = {}
+    for version, body in erd_texts:
+        label = f"v{version}" if version is not None else "unversioned"
+        if deltas_by_version is None:
+            planning_only = False
+        else:
+            planning_only = _is_planning_only_delta(
+                deltas_by_version.get(version, {}))
+        replacing = _replacing_brief_files(body)
+        for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
+            current = segments.get(file_path)
+            if current is None or planning_only or file_path in replacing:
+                segments[file_path] = [(label, task_id, brief)]
+            elif all(brief != b for _, _, b in current):
+                current.append((label, task_id, brief))
+    return segments
 
 
 def _brief_backtick_symbols(brief):
@@ -2270,7 +2369,7 @@ def _top_sections(text):
     return preamble, sections
 
 
-def compact_active_erd_context(erd_texts):
+def compact_active_erd_context(erd_texts, deltas_by_version=None):
     """Semantically compact model-facing active-freeze instructions (D-166).
 
     Versioned ERD deltas remain immutable and plan synthesis still consumes
@@ -2281,6 +2380,13 @@ def compact_active_erd_context(erd_texts):
     ownership pins, and DAG edges are emitted once in first-seen order. Unique
     incremental execution instructions remain byte-for-byte present. A
     one-freeze milestone keeps its original body.
+
+    D-230: coder briefs come from active_brief_segments, the rule plan
+    synthesis uses, so a brief a later freeze replaced (planning-only
+    freeze, or a `(replaces)` label) is dropped from the model's view as it
+    is from the plan. Before, every distinct brief stayed: everything
+    v23..v28 carried five `app.js` briefs and pushed em-context past its
+    budget.
     """
     texts = list(erd_texts)
     if not texts:
@@ -2294,6 +2400,12 @@ def compact_active_erd_context(erd_texts):
     seen_sections = set()
     brief_rows = []
     seen_briefs = set()
+    in_force = {
+        (file_path, brief)
+        for file_path, segs in active_brief_segments(
+            texts, deltas_by_version).items()
+        for _, _, brief in segs
+    }
     mapping_rows = []
     seen_mappings = set()
     dag_edges = []
@@ -2310,7 +2422,7 @@ def compact_active_erd_context(erd_texts):
 
         for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
             key = (file_path, brief)
-            if key not in seen_briefs:
+            if key in in_force and key not in seen_briefs:
                 seen_briefs.add(key)
                 brief_rows.append((label, task_id, file_path, brief))
 
@@ -2383,7 +2495,7 @@ def compact_active_erd_context(erd_texts):
     return compact if len(compact.encode()) <= len(raw.encode()) else raw.rstrip()
 
 
-def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+def runnable_milestone_ids(deltas, contracts, current_ids):
     scope = []
     for d in deltas:
         scope += milestone_scope_ids(
@@ -2391,10 +2503,6 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
             d.get("changed_files", []),
             d.get("changed_tests", []),
             d.get("changed_tests_granularity", "file"), current_ids)
-    pins = dict(contracts.get("test_mapping") or {})
-    for _, body in erd_texts:
-        pins.update(_parse_mapping_pins(body))
-    owners = _family_mapping(pins)
     runnable = set(scope)
     if current_ids is not None:
         # Completeness repair can add historical pin spellings. Emit the
@@ -2411,6 +2519,15 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
                 runnable.update(by_family.get(family, ()))
             elif family in current_ids:
                 runnable.add(family)
+    return runnable
+
+
+def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+    runnable = runnable_milestone_ids(deltas, contracts, current_ids)
+    pins = dict(contracts.get("test_mapping") or {})
+    for _, body in erd_texts:
+        pins.update(_parse_mapping_pins(body))
+    owners = _family_mapping(pins)
     return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
 
 
@@ -2442,7 +2559,7 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
 
 
-def cmd_synthesize_plan(delta_paths):
+def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
     complete decomposition — a verbatim coder brief for EVERY inventory file,
     a DAG statement, and a test-to-file pin for every milestone node-id — the
@@ -2501,26 +2618,15 @@ def cmd_synthesize_plan(delta_paths):
         for path, delta in zip(paths, deltas)
         if (version := _delta_version(path)) is not None
     }
-    briefs = {}
-    for version, body in erd_texts:
-        delta = deltas_by_version.get(version, {})
-        planning_only = not any(delta.get(key) for key in (
-            "changed_files", "changed_tests", "retired_tests",
-            "changed_contract_ids",
-        ))
-        for file_path, (task_id, brief) in _parse_brief_blocks(body).items():
-            if file_path in briefs and not planning_only:
-                prior_id, prior_brief = briefs[file_path]
-                briefs[file_path] = (
-                    prior_id,
-                    f"{prior_brief.rstrip()}\n\n{brief.lstrip()}",
-                )
-            else:
-                # A planning-only/doc-only repair may restate the complete
-                # brief so a clean B3 rebuild has every task. It supersedes
-                # the historical copy; behavioral freezes still accumulate
-                # their incremental instructions across the active range.
-                briefs[file_path] = (task_id, brief)
+    # A planning-only/doc-only repair, or a brief labeled `(replaces)`,
+    # restates the complete brief and supersedes the historical copy;
+    # behavioral freezes otherwise accumulate their incremental
+    # instructions across the active range (active_brief_segments, D-230).
+    briefs = {
+        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
+        for file_path, segs in active_brief_segments(
+            erd_texts, deltas_by_version).items()
+    }
     missing = [f for f in files if f not in briefs]
     if missing:
         fail(["--synthesize-plan: no verbatim coder brief for "
@@ -2581,6 +2687,36 @@ def cmd_synthesize_plan(delta_paths):
                                 if cpins.get(c) == f),
             "tests": sorted(n for n, owner in ownership.items() if owner == f),
         })
+    version = 1
+    if repair_inputs:
+        prior = _load_plan_lenient(repair_inputs[0])
+        scope = load_json(Path(repair_inputs[1]), "subtree scope")
+        previous = {t["file"]: t for t in prior["tasks"]}
+        carried_files = {t["file"] for t in scope["carried"]}
+        if previous.keys() - set(files):
+            fail(["repair synthesis cannot preserve a task outside the inventory"])
+        for i, task in enumerate(tasks):
+            old = previous.get(task["file"])
+            if old is None:
+                continue
+            if old["id"] != task["id"]:
+                fail([f"repair synthesis would renumber {old['id']} ({task['file']})"])
+            if task["file"] in carried_files:
+                if (task["brief"] != old["brief"]
+                        or set(task["depends_on"]) != set(old["depends_on"])
+                        or set(task["contracts"]) - set(old["contracts"])
+                        or set(task["tests"]) - set(old["tests"])):
+                    fail([f"repair synthesis conflicts with carried task {old['id']}"])
+                tasks[i] = old
+        # The subtree also owes still-runnable tests from the previous plan.
+        # Historical parameter spellings resolve against this freeze.
+        required = runnable_milestone_ids(
+            [{"changed_tests": scope["map_nodeids"], "changed_tests_granularity": "function"}],
+            {}, current_ids)
+        missing = required - {n for t in tasks for n in t["tests"]}
+        if missing:
+            fail([f"repair synthesis would drop carried tests: {sorted(missing)}"])
+        version = prior["version"] + 1
     frozen_v = 1
     if VERSION.exists():
         try:
@@ -2588,7 +2724,7 @@ def cmd_synthesize_plan(delta_paths):
         except ValueError:
             pass
     print(json.dumps({
-        "version": 1,
+        "version": version,
         "erd_version": frozen_v,
         "tasks": tasks,
     }, indent=2))
@@ -2865,12 +3001,49 @@ def cmd_merge_subtree(prior_path, subtree_path, scope_path):
           f"version {merged['version']})")
 
 
+def _brief_task_errors(d):
+    """D-234: `brief_task` names the task whose brief a brief_wrong verdict
+    revises when the failure surfaced on a later task (everything v24/v27:
+    T12's browser tests failed because of T11's app.js). It must be the
+    consulted task or one it depends on, transitively; a DRIFT consult
+    (all tasks passed, the verdict run failed) may name any task."""
+    target = d.get("brief_task")
+    if target is None:
+        return []
+    if not isinstance(target, str) or not target.strip():
+        return ["diagnosis.brief_task must be a non-empty task id"]
+    if d.get("verdict") != "brief_wrong":
+        return ["diagnosis.brief_task is only valid with verdict brief_wrong"]
+    try:
+        tasks = json.loads(PLAN.read_text()).get("tasks", [])
+    except (OSError, json.JSONDecodeError):
+        return [f"diagnosis.brief_task {target}: cannot read {PLAN}"]
+    deps = {t.get("id"): set(t.get("depends_on", [])) for t in tasks
+            if isinstance(t, dict)}
+    if target not in deps:
+        return [f"diagnosis.brief_task {target} is not a task in the plan"]
+    consulted = d.get("task_id")
+    if consulted in ("DRIFT", target):
+        return []
+    seen, stack = set(), list(deps.get(consulted, ()))
+    while stack:
+        t = stack.pop()
+        if t not in seen:
+            seen.add(t)
+            stack.extend(deps.get(t, ()))
+    if target not in seen:
+        return [f"diagnosis.brief_task {target} is not a task {consulted} "
+                f"depends on — only an earlier task in its dependency chain "
+                f"can cause its failure"]
+    return []
+
+
 def cmd_diagnosis(path):
     d = load_json(Path(path), "diagnosis")
     errs = []
     if not isinstance(d, dict):
         fail(["diagnosis must be a JSON object"])
-    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief"}
+    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief", "brief_task"}
     if unknown:
         errs.append(f"diagnosis unknown keys: {sorted(unknown)}")
     for key in ("task_id", "verdict", "reason"):
@@ -2880,6 +3053,7 @@ def cmd_diagnosis(path):
         errs.append(f"diagnosis.verdict must be one of {sorted(VERDICTS)}")
     if d.get("verdict") == "brief_wrong" and not str(d.get("revised_brief", "")).strip():
         errs.append("verdict brief_wrong requires a non-empty revised_brief")
+    errs.extend(_brief_task_errors(d))
     rb = d.get("revised_brief", "")
     if isinstance(rb, str) and len(rb) > MAX_BRIEF_CHARS:
         errs.append(
@@ -3141,6 +3315,15 @@ def main(argv):
         _, order = validate()
         print("\n".join(order))
         return
+    if argv == ["--validated"]:
+        # The plan as every --task query sees it: gate-owned placement and
+        # repairs applied in memory. completion-ledger.py fingerprints this
+        # view, the one the task loop wrote each .fp from (everything v24:
+        # placement moved 7 pinned tests onto T6 in memory only, the ledger
+        # fingerprinted the on-disk T6, and record died "stale").
+        plan, _ = validate()
+        print(json.dumps(plan, indent=2))
+        return
     if argv[0] == "--task" and len(argv) == 4 and argv[2] == "--field":
         plan, _ = validate()
         tid, field = argv[1], argv[3]
@@ -3172,6 +3355,9 @@ def main(argv):
         return
     if argv[0] == "--active-inventory" and len(argv) >= 2:
         cmd_active_inventory(argv[1:])
+        return
+    if argv[:2] == ["--synthesize-plan", "--repair"] and len(argv) >= 5:
+        cmd_synthesize_plan(argv[4:], repair_inputs=argv[2:4])
         return
     if argv[0] == "--synthesize-plan" and len(argv) >= 2:
         cmd_synthesize_plan(argv[1:])

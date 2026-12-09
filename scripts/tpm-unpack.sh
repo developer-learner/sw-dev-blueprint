@@ -12,7 +12,8 @@
 # path (traversal, src/, anything unexpected) rejects the whole reply.
 #
 # Usage: tpm-unpack.sh [--force] [reply-file]
-#   --force   replace a non-empty staging dir (previous milestone leftovers)
+#   --force   replace a non-empty staging dir (previous milestone leftovers);
+#             the old staging is removed only after the new reply validates
 set -euo pipefail
 cd "${SWBP_APP_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"  # D-186: swbp sets the app root
 
@@ -44,30 +45,38 @@ else
 fi
 [ -n "$INPUT" ] || die "reply is empty"
 
+REPLACING=0
 if [ -d "$IN_DIR" ] && [ -n "$(find "$IN_DIR" -type f 2>/dev/null | head -1)" ]; then
-  if [ "$FORCE" -eq 1 ]; then
-    rm -rf "$IN_DIR"
-  else
-    die "staging dir not empty: $IN_DIR (leftovers from a previous freeze?) — rerun with --force to replace"
-  fi
+  [ "$FORCE" -eq 1 ] \
+    || die "staging dir not empty: $IN_DIR (leftovers from a previous freeze?) — rerun with --force to replace"
+  REPLACING=1
 fi
-mkdir -p "$IN_DIR"
 
 # The reply goes through a temp file: python3 - takes its PROGRAM from stdin,
 # so the heredoc below owns stdin and a pipe would be silently clobbered.
+# The files are written to a fresh temp dir and replace $IN_DIR only after the
+# WHOLE reply validates: a malformed --force reply must never cost the CEO a
+# valid staged spec (review 2026-12-06: the old order deleted first).
 REPLY_TMP=$(mktemp)
-trap 'rm -f "$REPLY_TMP"' EXIT
+NEW_DIR=$(mktemp -d)
+trap 'rm -f "$REPLY_TMP"; rm -rf "$NEW_DIR"' EXIT
 printf '%s\n' "$INPUT" > "$REPLY_TMP"
 
-python3 - "$IN_DIR" "$REPLY_TMP" <<'PYEOF'
+# D-186: spec_artifacts.py is a plane file; resolve it from the plane root
+# (the builder snapshot swbp exports, else this script's own checkout).
+PLANE_SCRIPTS="${SWBP_PLANE_SNAPSHOT:+$SWBP_PLANE_SNAPSHOT/scripts}"
+PLANE_SCRIPTS="${PLANE_SCRIPTS:-$(cd "$(dirname "$0")" && pwd -P)}"
+
+python3 - "$NEW_DIR" "$REPLY_TMP" "$PLANE_SCRIPTS" "$IN_DIR" <<'PYEOF'
 import re
 import sys
 from pathlib import Path
 
-in_dir = Path(sys.argv[1])
+new_dir = Path(sys.argv[1])
 text = Path(sys.argv[2]).read_text()
+in_dir = Path(sys.argv[4])
 
-sys.path.insert(0, str(Path("scripts").resolve()))
+sys.path.insert(0, sys.argv[3])
 from spec_artifacts import allowed_description, is_allowed
 
 # The same policy module is consumed by refreeze and tpm-pack. Validate here
@@ -81,6 +90,25 @@ if not blocks:
     sys.exit(
         "TPM-UNPACK FAIL: no '=== FILE: <path> ===' blocks found in the reply — "
         "ask the TPM to resend using the mandatory reply format"
+    )
+
+# An opener outside every complete block has no closing marker: the reply was
+# cut off (a chat length limit) or garbled. Staging the complete blocks alone
+# would silently drop that file's change (review 2026-12-06: a full PRD plus
+# an ERD with no END marker exited 0 and staged only the PRD). An opener
+# INSIDE a block is that file's content and stays legal.
+OPENER = re.compile(r"^=== FILE: (.+?) ===$", re.M)
+spans = [m.span() for m in BLOCK.finditer(text)]
+unclosed = [
+    m.group(1).strip() for m in OPENER.finditer(text)
+    if not any(start <= m.start() < end for start, end in spans)
+]
+if unclosed:
+    sys.exit(
+        "TPM-UNPACK FAIL: reply is incomplete — no '=== END FILE ===' for: "
+        + ", ".join(unclosed)
+        + " (truncated reply?) — nothing staged; ask the TPM to resend the "
+        "whole reply"
     )
 
 errs, files = [], {}
@@ -106,11 +134,21 @@ if errs:
     sys.exit(1)
 
 for path, content in files.items():
-    dest = in_dir / path
+    dest = new_dir / path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(content)
-    print(f"staged: {dest} ({len(content.splitlines())} lines)")
+    print(f"staged: {in_dir / path} ({len(content.splitlines())} lines)")
 PYEOF
+
+# The reply is valid and fully written: only now does it replace the staging.
+if [ "$REPLACING" -eq 1 ]; then
+  rm -rf "$IN_DIR"
+fi
+mkdir -p "$IN_DIR"
+if ! cp -R "$NEW_DIR"/. "$IN_DIR"/; then
+  trap 'rm -f "$REPLY_TMP"' EXIT   # keep the validated copy for the operator
+  die "could not install the validated reply into $IN_DIR — it is kept at $NEW_DIR"
+fi
 
 echo
 echo "tpm-unpack: staged under $IN_DIR — review and install with: scripts/refreeze.sh"

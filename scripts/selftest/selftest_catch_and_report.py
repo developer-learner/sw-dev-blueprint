@@ -78,7 +78,7 @@ extract() { sed -n "/^$1() {/,/^}/p" "$ORCH"; }
 def test_both_coder_modes_offer_the_report(tmp_path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src/old.py").write_text("x = 1\n")
-    r = _shell(EXTRACT + 'eval "$(extract coder_instr)"\n'
+    r = _shell(EXTRACT + 'eval "$(extract coder_conventions)"\neval "$(extract coder_instr)"\n'
                'echo "--EDIT--"; coder_instr src/old.py "brief"\n'
                'echo; echo "--CREATE--"; coder_instr src/new.py "brief"\n',
                tmp_path, ORCH=str(ORCHESTRATE))
@@ -96,9 +96,10 @@ counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0;
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 meas() { printf '%s\n' "$1" >> meas.log; }
 eval "$(extract record_catch)"
+eval "$(extract evidence_is_informative)"
 eval "$(extract fail_attempt)"
 CODER_SPEC_REPORT="$SPEC"
-fail_attempt T1 "some evidence" "$GATE" "${SIG:-}" "${FILE:-}"
+fail_attempt T1 "${EVIDENCE:-mapped tests failing: tests/t.py::t_a — tests/t.py::t_a: AssertionError: expected 201, got 200}" "$GATE" "${SIG:-}" "${FILE:-}"
 echo "STRIKES=$(counter T1 strikes)"
 '''
 
@@ -270,6 +271,70 @@ def test_a_different_failure_is_not_progress(tmp_path):
     _attempt(tmp_path, "tests:a|b", "x = 1\n")
     r = _attempt(tmp_path, "tests:c", "x = 2\n")
     assert "progress" not in r.stdout and _strikes(r) == 2
+
+
+def test_capped_to_uncapped_failures_is_progress(tmp_path):
+    """D-229: a MAXFAIL token marks a failing set cut off at the cap. Going
+    from a capped run (at least n failures) to an uncapped one (fewer than
+    n) is fewer failing tests, even though the ids differ."""
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    r = _attempt(tmp_path, "tests:d", "x = 2\n")
+    assert "progress on T1" in r.stdout and _strikes(r) == 1
+
+
+def test_capped_to_capped_failures_is_not_progress(tmp_path):
+    """Both runs at the cap: the real count is unknown, so no extension."""
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    r = _attempt(tmp_path, "tests:b|c|MAXFAIL:3", "x = 2\n")
+    assert "progress" not in r.stdout and _strikes(r) == 2
+
+
+def test_uninformative_failure_skips_the_retry_and_goes_to_the_em(tmp_path):
+    """D-232: re-sending the same brief with nothing new to act on is the
+    retry-without-changing-anything the CEO ruled out. Timeouts only, bare
+    outcomes and "no verdict" go straight to the EM consult."""
+    for i, evidence in enumerate((
+        "mapped tests failing: no verdict (rc=3)",
+        "mapped tests failing: tests/u.py::t_a[chromium]|MAXFAIL:3 — "
+        "tests/u.py::t_a[chromium]: TimeoutError: Timeout 30000ms exceeded. "
+        "waiting for locator('#frog') || run stopped after 3 failures",
+        "mapped tests failing: tests/t.py::t_a — tests/t.py::t_a: "
+        "outcome=failed (not an ordinary complete pass)",
+    )):
+        d = tmp_path / str(i)
+        d.mkdir()
+        r = _shell(FAIL_HARNESS, d, ORCH=str(ORCHESTRATE), REPO=str(REPO),
+                   SPEC="0", GATE="test-verdict", EVIDENCE=evidence)
+        assert "STRIKES=2" in r.stdout, (evidence, r.stdout, r.stderr)
+        assert "no actionable evidence for T1" in r.stdout
+
+
+def test_informative_failures_keep_the_retry(tmp_path):
+    """An assertion message, a source frame, a browser page error, or any
+    gate that quotes its problem (lint, mypy, edit-apply) is new
+    information: the coder gets its retry."""
+    cases = [
+        ("test-verdict", "mapped tests failing: tests/t.py::t_a — tests/t.py::"
+                         "t_a: AssertionError: expected 201, got 200"),
+        ("test-verdict", "mapped tests failing: tests/u.py::t_a — tests/u.py::"
+                         "t_a: TimeoutError: Timeout 30000ms exceeded; page errors: "
+                         "ReferenceError: moveDayToPast is not defined"),
+        ("lint-changed", "lint failed (D-74): src/a.py:3:1 F401 unused import"),
+        ("apply-edit-blocks", "SEARCH block 2 not found in src/a.py"),
+    ]
+    for i, (gate, evidence) in enumerate(cases):
+        d = tmp_path / str(i)
+        d.mkdir()
+        r = _shell(FAIL_HARNESS, d, ORCH=str(ORCHESTRATE), REPO=str(REPO),
+                   SPEC="0", GATE=gate, EVIDENCE=evidence)
+        assert "STRIKES=1" in r.stdout, (gate, r.stdout, r.stderr)
+
+
+def test_a_failed_model_call_is_not_re_sent_blind(tmp_path):
+    """The cardinal rule: a failed EM/coder call is never re-run unchanged."""
+    r = _shell(FAIL_HARNESS, tmp_path, ORCH=str(ORCHESTRATE), REPO=str(REPO),
+               SPEC="0", GATE="", EVIDENCE="coder call failed: HTTP 503")
+    assert "STRIKES=2" in r.stdout, (r.stdout, r.stderr)
 
 
 def _verdict_with(tmp_path, records, tolerated=None):

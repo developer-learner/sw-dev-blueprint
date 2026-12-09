@@ -103,6 +103,9 @@ extract() {
 # no-op and the call is made exactly as before.
 PREFETCH_DIR="$STATE_DIR/prefetch"
 eval "$(extract build_context)"
+eval "$(extract interface_context)"
+eval "$(extract prototype_context)"
+eval "$(extract coder_conventions)"
 eval "$(extract coder_instr)"
 eval "$(extract prefetch_take)"
 eval "$(extract run_coder)"

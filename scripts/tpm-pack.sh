@@ -194,11 +194,14 @@ state intent in business terms.
 HDR
   echo
   role_slice="$(mktemp "${TMPDIR:-/tmp}/role-slice.XXXXXX")"
-  if generate_role_slice docs/TPM-ROLE.md > "$role_slice" 2>/dev/null \
-    && accept_slice role-slice "$role_slice" docs/TPM-ROLE.md; then
+  # D-186: the role doc is a plane file; a builder-targeted app carries no
+  # docs/TPM-ROLE.md, so read it from the plane root, never the app root.
+  role_doc="$PLANE_DIR/docs/TPM-ROLE.md"
+  if generate_role_slice "$role_doc" > "$role_slice" 2>/dev/null \
+    && accept_slice role-slice "$role_slice" "$role_doc"; then
     emit "$role_slice" "docs/TPM-ROLE.md (chat bundle — agent-mode annex omitted, review 2026-08-13)"
   else
-    emit docs/TPM-ROLE.md
+    emit "$role_doc" docs/TPM-ROLE.md
     echo "tpm-pack: role slice unavailable — shipped the full TPM-ROLE.md" >&2
   fi
   rm -f "$role_slice"

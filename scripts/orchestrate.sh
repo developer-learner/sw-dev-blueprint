@@ -164,6 +164,18 @@ PY
 # D-112 verdict union. Re-plan calls print it as a flat list instead of
 # shipping the full 198-id test-nodeids file; the EM keeps its safe-omit
 # rule, and the validator names any node-id it must still map.
+# required_milestone_ids — the frozen milestone tests every plan revision
+# must keep mapped (the plan gate rejects a revision missing any, D-233),
+# comma-joined for a re-plan prompt; "(none)" without an active delta range.
+required_milestone_ids() {
+  if [ "${ACTIVE_DELTA_FILES+set}" != "set" ] || [ "${#ACTIVE_DELTA_FILES[@]}" -eq 0 ]; then
+    echo "(none)"
+    return 0
+  fi
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --milestone-scope "${ACTIVE_DELTA_FILES[@]}" \
+    | paste -sd, - | sed 's/,/, /g' | grep . || echo "(none)"
+}
+
 plan_mapped_ids() {
   python3 -c "
 import json
@@ -390,16 +402,82 @@ set_tstat()   { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
 
+# BEGIN brief-revision helpers (selftest extracts these functions)
+# revise_task_brief <task> <revisions-so-far>: store the EM's revised brief
+# from $DIAG_FILE as <task>'s override, stamped with the frozen version.
+revise_task_brief() {
+  local task="$1" revs="$2"
+  set_counter "$task" revisions $((revs + 1))
+  python3 -c "
+import json, sys
+d = json.load(open('$DIAG_FILE'))
+sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$task"
+  write_state "briefs/$task.spec_version" "$FROZEN_V"
+}
+# reopen_task <task>: a done task whose brief was revised runs again (D-234).
+reopen_task() {
+  local task="$1"
+  set_tstat "$task" pending
+  rm -f "$TASK_STATE/$task."{strikes,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+}
+# END brief-revision helpers
+
+# BEGIN stale-dependent-failure clear (selftest extracts this function)
+# A task that passes has new output. Its transitive dependents that are not
+# done failed, if they failed, against the OLD output: their .lastfail would
+# be appended to their next brief as the current problem (everything v27:
+# T12 was handed a failure from before T11's fix and answered SPEC PROBLEM),
+# and their .lastsig/.lasthash would let the D-210 no-progress rule call an
+# attempt "the same failure again". Clear those three; strikes stay.
+clear_dependent_failures() {
+  local id="$1" dep
+  for dep in $(python3 - "$id" <<'PYDEPS'
+import json, sys
+tasks = json.load(open("tasks/plan.json"))["tasks"]
+children = {}
+for t in tasks:
+    for d in t.get("depends_on", []):
+        children.setdefault(d, []).append(t["id"])
+seen, stack = set(), [sys.argv[1]]
+while stack:
+    for c in children.get(stack.pop(), []):
+        if c not in seen:
+            seen.add(c)
+            stack.append(c)
+print(" ".join(sorted(seen)))
+PYDEPS
+); do
+    [ "$(tstat "$dep")" = "done" ] && continue
+    if [ -f "$TASK_STATE/$dep.lastfail" ]; then
+      echo "  $dep: cleared a failure recorded before $id changed"
+    fi
+    rm -f "$TASK_STATE/$dep.lastfail" "$TASK_STATE/$dep.lastdiff" "$TASK_STATE/$dep.lastsig" "$TASK_STATE/$dep.lasthash"
+  done
+}
+# END stale-dependent-failure clear
+
 # BEGIN D-227 rejected-plan set-aside (selftest extracts this function)
 # A plan-budget halt must leave the tree as the next pre-flight requires it:
 # clean. The rejected plan (never valid, so never committed as a [plan]) is
 # copied into the run's log dir as evidence, and tasks/plan.json goes back to
 # its committed version — or away, when no plan was ever committed. Leaving it
 # dirty made the next run refuse with "working tree not clean" (masterlist,
-# 2026-12-05). The halt itself is unchanged.
+# 2026-12-05). The halt itself is unchanged. A subtree re-plan's
+# tasks/plan-subtree.json is the EM's rejected subtree: it is never committed,
+# so it is kept beside the plan and removed (a frontend run, 2026-12-06: the
+# SPEC-DEFECT halt left it behind and broke the next pre-flight).
 set_aside_rejected_plan() {
+  local stamp
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  if [ -f tasks/plan-subtree.json ]; then
+    mkdir -p "$LOG_DIR"
+    cp tasks/plan-subtree.json "$LOG_DIR/plan-subtree-rejected-$stamp.json" \
+      || die "could not keep the rejected subtree at $LOG_DIR/plan-subtree-rejected-$stamp.json"
+    rm -f tasks/plan-subtree.json
+    echo "rejected subtree kept at $LOG_DIR/plan-subtree-rejected-$stamp.json; tasks/plan-subtree.json removed"
+  fi
   [ -n "$(git status --porcelain -- tasks/plan.json 2>/dev/null)" ] || return 0
-  local kept="$LOG_DIR/plan-rejected-$(date -u +%Y%m%dT%H%M%SZ).json"
+  local kept="$LOG_DIR/plan-rejected-$stamp.json"
   mkdir -p "$LOG_DIR"
   if [ -f tasks/plan.json ]; then
     cp tasks/plan.json "$kept" || die "could not keep the rejected plan at $kept"
@@ -522,7 +600,16 @@ case "$FLAKE_ESCALATION_THRESHOLD" in
   ''|*[!0-9]*|0) die "SWBP_FLAKE_ESCALATION_THRESHOLD must be a positive integer, got '$FLAKE_ESCALATION_THRESHOLD'" ;;
 esac
 run_elapsed() { echo $(( $(date +%s) - RUN_T0 )); }
-mark() { printf '%s\t%ss\t%s\n' "$(date '+%H:%M:%S')" "$(run_elapsed)" "$1" >> "$LOG_DIR/timings.tsv"; }
+mark() {
+  printf '%s\t%ss\t%s\n' "$(date '+%H:%M:%S')" "$(run_elapsed)" "$1" >> "$LOG_DIR/timings.tsv"
+  dashboard_refresh
+}
+# D-237: the CEO dashboard (.measurement/dashboard.html) is rebuilt at every
+# mark and at exit. A view only: it can never fail or slow-stop the run.
+dashboard_refresh() {
+  [ "${SWBP_DASHBOARD:-1}" = "1" ] || return 0
+  python3 "${PLANE_DIR:-.}/scripts/dashboard.py" . >/dev/null 2>&1 || true
+}
 
 # --- exit trap: record how the run ended, always ------------------------------
 # M33 v76 (2026-08-02): the run died mid-T1 with no HALT, no escalation, no
@@ -573,6 +660,7 @@ record_exit() {
   if [ "${SUCCESS_RECORDED:-0}" != "1" ]; then
     record_measurement "$rc" "$phase" "$task"
   fi
+  dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc
   return $rc
 }
 trap 'record_exit' EXIT
@@ -1181,9 +1269,18 @@ task_attempt_brief() {
 
 Write EXACTLY one file: $file — the gate rejects any other change, including new files. Before answering, check your change against the file content already in this message and confirm it satisfies every acceptance condition in this brief. You have no tools — do not emit tool calls."
   last_fail=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
+  # D-232: the previous attempt's own diff, so a retry sees what it already
+  # tried instead of re-deriving it (bounded; the current file is pasted too).
+  local last_diff=""
+  if [ -n "$last_fail" ] && [ -s "$TASK_STATE/$id.lastdiff" ]; then
+    last_diff=$(head -c "${SWBP_RETRY_DIFF_CHARS:-4000}" "$TASK_STATE/$id.lastdiff")
+  fi
   [ -n "$last_fail" ] && attempt_brief="$attempt_brief
 
-The previous attempt failed with: $last_fail. Fix the cause, do not just retry the same content. NOTE: the file may already contain a previous attempt's partial work — its CURRENT content is the file block already in this message (you have no tools; do not try to read or open anything), so find the SMALLEST remaining delta that satisfies the brief, and emit only that; if the file already satisfies the brief, reply === NO CHANGES ===. Do not re-describe or re-apply work that is already present."
+The previous attempt failed with: $last_fail.${last_diff:+
+
+That attempt changed the file like this (unified diff) — do not repeat a change that did not fix the failure:
+$last_diff} Fix the cause, do not just retry the same content. NOTE: the file may already contain a previous attempt's partial work — its CURRENT content is the file block already in this message (you have no tools; do not try to read or open anything), so find the SMALLEST remaining delta that satisfies the brief, and emit only that; if the file already satisfies the brief, reply === NO CHANGES ===. Do not re-describe or re-apply work that is already present."
   printf '%s' "$attempt_brief"
 }
 
@@ -1390,12 +1487,151 @@ prefetch_reap() {
 # is reused only for a byte-identical prompt.
 coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
+  interface_context "$1"
+  prototype_context "$1"
   printf '%s\n' "$2"
 }
+
+# BEGIN coder conventions (selftest extracts this function)
+# D-236 (item 3): the code conventions for the task file's LANGUAGE. coder.md
+# used to state Python rules (type hints, pydantic, logging) for every task,
+# though 10 of Everything's 12 milestone files were JS, HTML or CSS.
+coder_conventions() {
+  case "$1" in
+    *.py) printf '%s' "Conventions for this Python file: type hints on every signature, never Any; stdlib logging for diagnostics (never print() as application logging; deliberate stdout/stderr at a CLI boundary is fine); pydantic for data shapes; domain errors get their own exception types, mapped to a transport error (e.g. HTTPException) only at the boundary; never a bare except; configuration from the environment, never a hardcoded secret." ;;
+    *.js|*.mjs) printf '%s' "Conventions for this JavaScript file: ES modules — import only names the source file really exports and export what other files use; const/let, never var; no new dependencies or CDN scripts; no global variables beyond what the brief names; query each element by the exact id or data-* value the page and brief use, and handle a missing element instead of throwing at load (a load-time error breaks the whole page); never an empty catch or a swallowed promise rejection — show or rethrow the failure; no console.log left as application output." ;;
+    *.html|*.htm) printf '%s' "Conventions for this HTML file: keep every id, data-* attribute and element the scripts and tests rely on unless the brief changes it; semantic elements and accessible names (labels, aria-label for icon buttons); load scripts as ES modules; no inline event handlers (onclick=...) and no inline scripts unless the brief says so." ;;
+    *.css) printf '%s' "Conventions for this CSS file: change only the selectors the brief names; keep existing class and id selectors working; no !important unless the brief asks; use the custom properties (CSS variables) the file already defines rather than new hardcoded colors." ;;
+    *) printf '' ;;
+  esac
+}
+# END coder conventions
+
+# BEGIN interface context (selftest extracts this function)
+# D-236: the files this task depends on (plan depends_on), as the coder must
+# call them. A small file (<= SWBP_INTERFACE_FULL_LINES, default 150) is
+# pasted whole; a larger one as its surface (code_surface.py interface:
+# exports and call shapes, signatures, element ids and data-* values). All
+# within SWBP_INTERFACE_CHARS (default 12000). Everything M2's stops were at
+# seams: app.js called moveDayToPast, which store.js did not export.
+interface_context() {
+  local file="$1"
+  [ -f tasks/plan.json ] || return 0
+  python3 - "$file" "${PLANE_DIR:-.}/scripts/code_surface.py" \
+    "${SWBP_INTERFACE_FULL_LINES:-150}" "${SWBP_INTERFACE_CHARS:-12000}" <<'PYIFACE'
+import json, subprocess, sys
+from pathlib import Path
+file, tool, full_lines, budget = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+try:
+    tasks = json.load(open("tasks/plan.json")).get("tasks", [])
+except (OSError, ValueError):
+    sys.exit(0)
+by_id = {t.get("id"): t for t in tasks}
+me = next((t for t in tasks if t.get("file") == file), None)
+if me is None:
+    sys.exit(0)
+for dep in me.get("depends_on", []):
+    dep_file = (by_id.get(dep) or {}).get("file")
+    if not dep_file or not Path(dep_file).is_file():
+        continue
+    text = Path(dep_file).read_text(errors="replace")
+    if len(text.splitlines()) <= full_lines:
+        body, what = text, "the whole file"
+    else:
+        r = subprocess.run([sys.executable, tool, "interface", dep_file],
+                           capture_output=True, text=True)
+        body, what = r.stdout.strip(), "its interface"
+    if not body.strip():
+        continue
+    if len(body) > budget:
+        print(f"\n(interface of {dep_file} omitted: SWBP_INTERFACE_CHARS budget used up)")
+        continue
+    budget -= len(body)
+    print(f"\n### interface ({dep_file}) — {what}; your file depends on it: call, import "
+          f"and reference it exactly as defined here, and do not edit it\n```\n{body}\n```")
+PYIFACE
+}
+# END interface context
+
+# BEGIN prototype context (selftest extracts this function)
+# D-235: the CEO-approved design prototype is a frozen spec artifact
+# (scripts/.approved/prototype/). contracts.prototype_refs maps a source file
+# to the prototype files it must match; those are pasted into that file's
+# coder prompt, within SWBP_PROTOTYPE_CHARS (default 16000) in all. Everything
+# M2 passed 141 tests yet looked different from the prototype, which the
+# coder had never seen.
+prototype_context() {
+  local file="$1" approved="${APPROVED:-scripts/.approved}"
+  [ -f "$approved/contracts.json" ] || return 0
+  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" <<'PYPROTO'
+import json, sys
+from pathlib import Path
+file, approved, budget = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
+try:
+    refs = json.loads((approved / "contracts.json").read_text()).get("prototype_refs") or {}
+except (OSError, json.JSONDecodeError):
+    sys.exit(0)
+for ref in refs.get(file, []):
+    path = approved / ref
+    if not (ref.startswith("prototype/") and ".." not in ref and path.is_file()):
+        continue
+    text = path.read_text(errors="replace")
+    if budget <= 0:
+        print(f"\n(prototype {ref} omitted: SWBP_PROTOTYPE_CHARS budget used up)")
+        continue
+    cut = text[:budget]
+    budget -= len(cut)
+    note = "" if len(cut) == len(text) else f"\n... (truncated at the prompt budget; {len(text) - len(cut)} more chars)"
+    print(f"\n### prototype ({ref}) — the CEO-approved reference for {file}: "
+          f"match its look, structure and behavior; it is NOT the file you write\n```\n{cut}{note}\n```")
+PYPROTO
+}
+# END prototype context
 
 # coder_instr <file> <brief> — the coder instruction text for one call. Shared
 # by run_coder and prefetch_launch so a prefetched prompt is byte-identical to
 # the one the sequential loop would build for the same task state.
+# BEGIN retry-evidence check (selftest extracts this function)
+# D-232: a retry is worth a coder call only when it carries information the
+# failed attempt did not have. evidence_is_informative <task_catch> <evidence>
+# succeeds when the evidence names a cause the coder can act on: any gate
+# other than the test verdict (lint, mypy, smoke, edit-apply and reply-format
+# errors quote the problem), or a test failure whose detail carries an error
+# message, a source frame or a browser page error. It fails for a verdict
+# with no detail, "no verdict", and failures that are only timeouts or bare
+# outcomes: re-sending those is retrying without changing anything, so the
+# shell goes straight to the EM consult instead.
+evidence_is_informative() {
+  local catch="$1" evidence="$2"
+  case "$catch" in
+    test-verdict) ;;
+    "") return 1 ;;      # a failed model call: re-sending it is a blind re-run
+    *) return 0 ;;
+  esac
+  python3 - "$evidence" <<'PYINFO'
+import re, sys
+ev = sys.argv[1]
+if "no verdict" in ev or " — " not in ev:
+    sys.exit(1)
+detail = ev.split(" — ", 1)[1]
+for item in detail.split(" || "):
+    if item.strip().startswith("run stopped after"):
+        continue                     # the D-229 cap note, not a cause
+    text = item.split(": ", 1)[1] if ": " in item else item
+    if "page errors:" in text or "[at " in text:
+        sys.exit(0)
+    if re.fullmatch(r"\s*outcome=\w+ \(not an ordinary complete pass\)\s*", text):
+        continue
+    if re.search(r"timeout|timed out", text, re.I) and not re.search(
+            r"assert", text, re.I):
+        continue
+    if text.strip():
+        sys.exit(0)
+sys.exit(1)
+PYINFO
+}
+# END retry-evidence check
+
 # fail_attempt <id> <evidence> <catch-gate> [<signature> <file>] — bookkeeping
 # for one failed task attempt: keep the evidence for the retry brief, record
 # which gate caught the local model (D-207), count the strike, and apply the
@@ -1430,6 +1666,12 @@ fail_attempt() {
     echo "no progress on $id (same failure, file unchanged) — consulting the EM instead of repeating"
     meas "repair-stuck $id"
     strikes=$MAX_TASK_STRIKES
+  elif [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && ! evidence_is_informative "$gate" "$evidence"; then
+    # D-232: no error message, only timeouts, or no verdict — a retry would
+    # re-send the same brief with nothing new to act on.
+    echo "no actionable evidence for $id — consulting the EM instead of retrying"
+    meas "retry-skipped $id"
+    strikes=$MAX_TASK_STRIKES
   elif [ "$strikes" -ge "$MAX_TASK_STRIKES" ] && [ "$brief_attempts" -lt "$cap" ] \
        && python3 - "$prev_sig" "$sig" <<'PYPROGRESS'
 import sys
@@ -1438,6 +1680,13 @@ if not (prev.startswith("tests:") and cur.startswith("tests:")):
     sys.exit(1)
 before = {t for t in prev[6:].split("|") if t}
 after = {t for t in cur[6:].split("|") if t}
+# D-229: a MAXFAIL:<n> token marks a failing set cut off at n failures.
+capped_before = any(t.startswith("MAXFAIL:") for t in before)
+capped_after = any(t.startswith("MAXFAIL:") for t in after)
+if capped_after:
+    sys.exit(1)        # still at the cap: progress cannot be seen
+if capped_before:
+    sys.exit(0 if after else 1)   # under the cap now: fewer than before
 sys.exit(0 if after and after < before else 1)
 PYPROGRESS
   then
@@ -1457,8 +1706,13 @@ PYPROGRESS
 # tested on its own (D-208 mutation pass: inline in the loop it was untested).
 smoke_gate() {
   [ -n "$1" ] || return 0
-  "$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" >/dev/null 2>&1 && return 0
-  pass=0; evidence="smoke_check failed: $1"; task_catch="smoke-check"
+  local out=""
+  if out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1); then
+    return 0
+  fi
+  local detail
+  detail=$(printf '%s' "$out" | tr '\n' ' ' | head -c 900)
+  pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"
 }
 
 coder_instr() {
@@ -1466,8 +1720,18 @@ coder_instr() {
   # D-59: existing files are EDITED via anchored blocks, never retyped —
   # full-file regeneration made local coders silently delete working logic
   # (testchat M5..M7). New files still arrive as one sentinel-wrapped file.
+  local keep conventions
+  conventions=$(coder_conventions "$file")
   if [ -f "$file" ]; then
-    printf '%s' "$brief
+    # D-236: what the file already defines and wires. Everything v24: a step
+    # rewrote app.js from its brief and dropped step 2b's frog wiring.
+    keep=$(python3 "${PLANE_DIR:-.}/scripts/code_surface.py" keep "$file" 2>/dev/null \
+      | head -c "${SWBP_KEEP_CHARS:-3000}" | paste -sd ';' - | sed 's/;/; /g' || true)
+    printf '%s' "$brief${conventions:+
+
+$conventions}${keep:+
+
+This file already defines and wires: $keep. Keep every one of them working unless the brief says to remove or change it.}
 
 Reply with ONLY edit blocks in this exact format, nothing else:
 <<<<<<< SEARCH
@@ -1486,7 +1750,9 @@ Rules:
 - Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything — every design decision is already made in the brief. Prose before the blocks burns your output budget and truncates the edit mid-block.
 - Every block must be COMPLETE working code — never a stub, placeholder, or '...' body. If the brief needs a new function, write its full body in the block."
   else
-    printf '%s' "$brief
+    printf '%s' "$brief${conventions:+
+
+$conventions}
 
 Reply with ONLY this, nothing before or after it:
 === FILE: $file ===
@@ -1846,10 +2112,20 @@ PYMYPYHASH
     mv "$mypy_green_tmp" "$mypy_green_marker"
   fi
   local pytest_rc=0
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. --json-report \
-    --json-report-file=.cache/test-report.json "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
+  # D-229: per-task acceptance sets RUN_TESTS_MAXFAIL (others leave it
+  # unset), so a red task run stops after that many failures instead of
+  # waiting out every browser timeout (everything v26: app.js crashed at
+  # load and 49 Playwright tests ran to their 30s timeouts, 14+ minutes).
+  # test-verdict.py reads the same cap to accept the shortened red report.
+  local maxfail_args=() maxfail="${RUN_TESTS_MAXFAIL:-0}"
+  case "$maxfail" in ''|*[!0-9]*) die "RUN_TESTS_MAXFAIL must be a non-negative integer, got '$maxfail'" ;; esac
+  [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
+  # D-232: -p swbp_page_errors records browser page/console errors per test
+  # (observer only; mounted read-only by sandbox-run.sh).
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors --rootdir=. --json-report \
+    --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
   local out
-  if out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
+  if out=$(SWBP_MAXFAIL="$maxfail" python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
     TESTS_RC=0; FAILING=""; FAIL_DETAIL=""
   else
     TESTS_RC=$?
@@ -1911,6 +2187,7 @@ print(f\"{len(s['reemit'])} re-plan + {len(s['new_files'])} new file(s), {len(s[
 
 ensure_plan() {
   local verrs revs subtree_feedback=""
+  local scope_instruction=""
   plan_subtree_prepare
   # D-130: the full-emission EM call ships the milestone-sliced node-id
   # set, not the raw file-granular changed_tests union. The slice is
@@ -1927,6 +2204,7 @@ ensure_plan() {
   NODEIDS_SCOPE=""
   if [ "${ACTIVE_DELTA_FILES+set}" = "set" ] && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     NODEIDS_SCOPE="$STATE_DIR/nodeids-scope.txt"
+    scope_instruction="The test-nodeids block is the required frozen milestone scope. Map every listed node-id."
     python3 "$PLANE_DIR/scripts/validate-plan.py" --milestone-scope "${ACTIVE_DELTA_FILES[@]}" \
       > "$NODEIDS_SCOPE"
   fi
@@ -2006,6 +2284,11 @@ ensure_plan() {
     revs=$(plan_revisions_used)
     [ "$revs" -lt "$MAX_PLAN_REVISIONS" ] || {
       echo "$verrs"
+      # D-227: both halts below exit (finalize_batch on a spec defect, die on
+      # the actor path), so the tree is cleaned here, before either can run.
+      # Nothing below reads the rejected plan: the SPEC-DEFECT bundle carries
+      # $verrs and the audit, not tasks/plan.json.
+      set_aside_rejected_plan
       # --- D-79: audit the puzzle before blaming the solver ------------------
       # Exhausting the plan budget is as much evidence about the SPEC as about
       # the EM: testchat M28 saw two different EM models fail identically at
@@ -2033,7 +2316,6 @@ $audit" "-"
         finalize_batch
       fi
       FAULT_ROLE="em"
-      set_aside_rejected_plan
   die "plan invalid after $revs EM revisions — halting for the human (Rule 4).
   The D-79 spec audit found no unsatisfiable contract, so the spec is not
   provably at fault — the ladder's actor path (EM model quality, prompt, or a
@@ -2102,8 +2384,7 @@ $audit" "-"
     # of a blank slate). If the TPM materials are incomplete the command
     # refuses (exit 1, reasons on stderr) and the EM emission continues
     # below — the EM is exception-only in the mechanical lane.
-    if [ "${SUBTREE_MODE:-0}" != "1" ] \
-       && [ -z "${synthesis_tried:-}" ] \
+    if [ -z "${synthesis_tried:-}" ] \
        && [ "${ACTIVE_DELTA_FILES+set}" = "set" ] && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
       synthesis_tried=1
       # D-150: synthesize into a temp file, never straight into tasks/plan.json.
@@ -2112,7 +2393,11 @@ $audit" "-"
       # `> tasks/plan.json 2>&1` clobbered the plan with the error text AND made
       # synth_err capture nothing (both fds went to the file).
       synth_tmp="$STATE_DIR/synthesize-plan.$$"
-      if python3 "$PLANE_DIR/scripts/validate-plan.py" --synthesize-plan "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
+      local synth_args=(--synthesize-plan)
+      if [ "${SUBTREE_MODE:-0}" = "1" ]; then
+        synth_args+=(--repair "$STATE_DIR/plan-prior.json" "$STATE_DIR/subtree-scope.json")
+      fi
+      if python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
         mv "$synth_tmp" tasks/plan.json
         PLAN_FROM_B3=1  # no EM produced this plan: its commit carries no model evidence
         echo "=== B3: plan synthesized mechanically from the TPM's ERD-DELTA briefs/DAG/pins (no EM call); full gate judges it next ==="
@@ -2120,7 +2405,7 @@ $audit" "-"
       else
         synth_err=$(cat "$synth_tmp" 2>/dev/null || true)
         rm -f "$synth_tmp"
-        echo "mechanical synthesis refused — TPM materials incomplete; EM full emission (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
+        echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
       fi
     fi
     check_budget "plan revision $((revs + 1))"
@@ -2148,7 +2433,7 @@ print('; '.join(parts))")
     else
       echo "=== EM: emit/revise plan (revision $((revs + 1))/$MAX_PLAN_REVISIONS) ==="
       em_call tasks/plan.json "$PLANE_DIR/scripts/schemas/plan.schema.json" \
-        "Decompose the frozen ERD into atomic ONE-FILE tasks and reply with ONLY the plan as JSON matching the schema you were given — no prose, no markdown fence. $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) ERD-DELTA active packet is the authoritative current-change slice; it includes every skipped freeze since the last successful milestone. Requirements: exactly one task per file in this exact active inventory and no others: ${ACTIVE_INVENTORY_DISPLAY:-contracts.json files array}. Every test node-id in test-nodeids that exercises an active-inventory file maps to exactly one task (the task after which it should pass, given its depends_on) — node-ids testing only carried-forward files are handled by the shell: do NOT map them and do NOT emit a 'regression' key (the validator rejects it); when unsure, omit the node-id — the validator names any you must map. Placement is gate-owned, never yours: a node-id pinned by contracts.json's test_mapping is auto-placed by the gate at the task owning its pinned file; a node-id from a Playwright-importing test file with no mapping entry is auto-placed at the DAG's final task (D-64) — map every node-id where natural and add NO depends_on edges for this. Every task's contracts list uses ids that exist in contracts.json; when no registered id covers a file, use an empty contracts array and never invent one. Every brief self-contained per BLUEPRINT.md Rule 8 (exact path, signatures, inputs/outputs, acceptance) — the coder sees only the brief. For an EXISTING file (D-59 edit mode: the coder gets the file content and emits anchored SEARCH/REPLACE blocks; carried behavior is structurally untouched) the brief describes ONLY the change from current behavior — do NOT restate what the file already does (the plan gate rejects an existing-file brief that backticks a symbol the file already defines but the active ERD-delta packet never names as changed — restated carried behavior, D-133); for a NEW file the brief describes the whole file (target under 150 lines). Do NOT include a smoke_check field — smoke checks are TPM-authored and live in contracts.json. Set erd_version to $FROZEN_V. Set the top-level version key to an integer >= 1 (1 for a fresh plan; bump it on every re-emit). NO status fields.${verrs:+ The previous plan failed validation with these errors — fix all of them: $verrs}" \
+        "Decompose the frozen ERD into atomic ONE-FILE tasks and reply with ONLY the plan as JSON matching the schema you were given — no prose, no markdown fence. $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) ERD-DELTA active packet is the authoritative current-change slice; it includes every skipped freeze since the last successful milestone. ${scope_instruction:-} Requirements: exactly one task per file in this exact active inventory and no others: ${ACTIVE_INVENTORY_DISPLAY:-contracts.json files array}. Every test node-id in test-nodeids that exercises an active-inventory file maps to exactly one task (the task after which it should pass, given its depends_on) — node-ids testing only carried-forward files are handled by the shell: do NOT map them and do NOT emit a 'regression' key (the validator rejects it); the full-suite fallback may contain carried tests; the frozen milestone scope requires every listed test. Placement is gate-owned, never yours: a node-id pinned by contracts.json's test_mapping is auto-placed by the gate at the task owning its pinned file; a node-id from a Playwright-importing test file with no mapping entry is auto-placed at the DAG's final task (D-64) — map every node-id where natural and add NO depends_on edges for this. Every task's contracts list uses ids that exist in contracts.json; when no registered id covers a file, use an empty contracts array and never invent one. Every brief self-contained per BLUEPRINT.md Rule 8 (exact path, signatures, inputs/outputs, acceptance) — the coder sees only the brief. For an EXISTING file (D-59 edit mode: the coder gets the file content and emits anchored SEARCH/REPLACE blocks; carried behavior is structurally untouched) the brief describes ONLY the change from current behavior — do NOT restate what the file already does (the plan gate rejects an existing-file brief that backticks a symbol the file already defines but the active ERD-delta packet never names as changed — restated carried behavior, D-133); for a NEW file the brief describes the whole file (target under 150 lines). Do NOT include a smoke_check field — smoke checks are TPM-authored and live in contracts.json. Set erd_version to $FROZEN_V. Set the top-level version key to an integer >= 1 (1 for a fresh plan; bump it on every re-emit). NO status fields.${verrs:+ The previous plan failed validation with these errors — fix all of them: $verrs}" \
         "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:${CONTRACTS_DELTA:-$APPROVED/contracts.json}" "test-nodeids:${NODEIDS_SCOPE:-$APPROVED/test-nodeids}" "plan-being-revised:tasks/plan.json"
     fi
   done
@@ -2187,6 +2472,26 @@ json.dump(entry, open(sys.argv[2], 'w'), indent=2)
   local ctx=()
   if [ -n "$task_entry" ]; then
     ctx=("task-entry:$task_entry" "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}")
+    # D-234: the entries of the tasks this one depends on, so the EM can
+    # name an earlier task's brief as the cause (brief_task).
+    local upstream="$STATE_DIR/consult-upstream-$id.json"
+    if python3 -c "
+import json, sys
+tasks = json.load(open('tasks/plan.json')).get('tasks', [])
+deps = {t['id']: t.get('depends_on', []) for t in tasks}
+seen, stack = [], list(deps.get(sys.argv[1], []))
+while stack:
+    t = stack.pop()
+    if t not in seen:
+        seen.append(t)
+        stack.extend(deps.get(t, []))
+entries = [t for t in tasks if t['id'] in seen]
+if not entries:
+    sys.exit(1)
+json.dump(entries, open(sys.argv[2], 'w'), indent=2)
+" "$id" "$upstream" 2>/dev/null; then
+      ctx+=("upstream-tasks:$upstream")
+    fi
   else
     ctx=("plan:tasks/plan.json" "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:$APPROVED/contracts.json")
   fi
@@ -2213,7 +2518,7 @@ json.dump(entry, open(sys.argv[2], 'w'), indent=2)
     fi
     ctx+=("failing-test:$f")
   done
-  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. Do NOT include a task_id field — the orchestrator records it itself."
+  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
   local attempt verrs=""
   for attempt in 1 2; do
     [ -z "$verrs" ] \
@@ -2304,9 +2609,11 @@ import json, sys
 tid = sys.argv[1]
 # contract entries referenced by the task
 try:
-    plan = json.load(open("tasks/plan.json"))
     contracts = json.load(open("scripts/.approved/contracts.json"))
     if tid not in ("DRIFT", "SPEC-DEFECT"):
+        # Task items only: a SPEC-DEFECT halt has already set the rejected
+        # plan aside (D-227), so tasks/plan.json may be gone by now.
+        plan = json.load(open("tasks/plan.json"))
         t = next(t for t in plan["tasks"] if t["id"] == tid)
         refs = set(t["contracts"])
         print("Referenced contract entries:")
@@ -2487,7 +2794,7 @@ reset_active_delta_tasks() {
     for id in $ACTIVE_AFFECTED; do
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
     done
   fi
   # escalated/blocked tasks get a fresh chance under the revised spec/plan
@@ -2511,9 +2818,12 @@ compute_active_delta_scope
 if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then
   echo "completion ledger: restore bypassed by SWBP_REBUILD_FROM_SCRATCH=1"
 else
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    || die "could not snapshot the validated plan for the completion ledger"
   python3 "$COMPLETION_LEDGER_TOOL" restore \
     --spec-version "$FROZEN_V" \
     --ledger "$COMPLETION_LEDGER" \
+    --plan "$STATE_DIR/plan-validated.json" \
     --task-state "$TASK_STATE" \
     || die "durable completion ledger could not be restored safely"
 fi
@@ -2562,7 +2872,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -2654,6 +2964,8 @@ while :; do
       SWBP_PROV_PROMPT_FILE="$LOG_DIR/$id-a$attempt.prompt" \
       SWBP_PROV_REPLY_FILE="$LOG_DIR/$id-a$attempt.raw" \
         swbp_commit coder "[task $id] attempt $attempt" "$file"
+      # D-232: what this attempt changed, for the next attempt's brief.
+      git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
     fi
     # D-74: lint the one file the coder wrote, BEFORE the mapped tests — lint
     # findings are exact-location retry feedback (the D-71 validator-fed
@@ -2697,9 +3009,11 @@ while :; do
       # MYPY_TASK_FILE (the type gate then skips mypy instead of dying on a
       # non-.py target). Polyglot projects — a Python API + a JS frontend —
       # otherwise halt the moment the DAG's final task is a frontend file.
+      # D-229: stop a red acceptance run after SWBP_ACCEPTANCE_MAXFAIL
+      # failures (default 3; 0 runs every mapped test).
       case "$file" in
-        *.py) MYPY_TASK_FILE="$file" run_tests "${mapped[@]}" ;;
-        *)    run_tests "${mapped[@]}" ;;
+        *.py) MYPY_TASK_FILE="$file" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
+        *)    RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
       [ "$TESTS_RC" -eq 0 ] || { pass=0; }
       if [ "$TESTS_RC" -eq 1 ]; then
@@ -2719,8 +3033,9 @@ while :; do
     mark "task $id PASS"
     set_tstat "$id" done
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lintbase" \
+    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff" "$TASK_STATE/$id.lintbase" \
       "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+    clear_dependent_failures "$id"
     continue
   fi
 
@@ -2768,15 +3083,27 @@ while :; do
   consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')"
   case "$DIAG_VERDICT" in
     brief_wrong)
-      set_counter "$id" revisions $((revs + 1))
-      python3 -c "
-import json, sys
-d = json.load(open('$DIAG_FILE'))
-sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$id"
-      write_state "briefs/$id.spec_version" "$FROZEN_V"
-      set_counter "$id" strikes 0
-      rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
-      echo "brief revised for $id (revision $((revs + 1))/$MAX_BRIEF_REVISIONS)"
+      # D-234: the brief to revise may be an EARLIER task's (brief_task).
+      target=$(python3 -c "import json;print(json.load(open('$DIAG_FILE')).get('brief_task') or '$id')")
+      if [ "$target" != "$id" ]; then
+        trevs=$(counter "$target" revisions)
+        if [ "$trevs" -ge "$MAX_BRIEF_REVISIONS" ]; then
+          echo "brief revisions exhausted for $target (named by the $id consult) -> escalate to TPM"
+          package_escalation "caps-exhausted" "$id" "$evidence" "$DIAG_FILE"
+          set_tstat "$id" escalated
+          continue
+        fi
+        revise_task_brief "$target" "$trevs"
+        reopen_task "$target"
+        set_counter "$id" strikes 0
+        rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+        echo "brief revised for $target, the cause of $id's failure (revision $((trevs + 1))/$MAX_BRIEF_REVISIONS) — $target reopened (D-234)"
+      else
+        revise_task_brief "$id" "$revs"
+        set_counter "$id" strikes 0
+        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+        echo "brief revised for $id (revision $((revs + 1))/$MAX_BRIEF_REVISIONS)"
+      fi
       ;;
     decomposition_wrong)
       revs=$(plan_revisions_used)
@@ -2788,7 +3115,7 @@ sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$id"
         write_state plan_revisions $((revs + 1))
         echo "=== EM: revise decomposition (revision $((revs + 1))/$MAX_PLAN_REVISIONS) ==="
         em_call tasks/plan.json "$PLANE_DIR/scripts/schemas/plan.schema.json" \
-          "The decomposition is wrong around task $id: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan fixing it and reply with ONLY the JSON (same requirements as before: one file per task, every inventory-exercising test node-id mapped exactly once, no 'regression' key, erd_version $FROZEN_V, bump plan version, NO status fields). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). If a listed node-id is not exercised by any file you are planning, OMIT it — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) Keep entries for unrelated tasks byte-identical — completed work is preserved only where entries are unchanged." \
+          "The decomposition is wrong around task $id: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan fixing it and reply with ONLY the JSON (same requirements as before: one file per task, every inventory-exercising test node-id mapped exactly once, no 'regression' key, erd_version $FROZEN_V, bump plan version, NO status fields). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). These are REQUIRED and must stay mapped (the plan gate rejects a plan missing any, D-233): $(required_milestone_ids). Any other listed node-id not exercised by a file you are planning may be omitted — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids) Keep entries for unrelated tasks byte-identical — completed work is preserved only where entries are unchanged." \
           "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:${CONTRACTS_DELTA:-$APPROVED/contracts.json}" "plan-being-revised:tasks/plan.json"
         ensure_plan
         compute_active_delta_scope
@@ -3043,9 +3370,15 @@ if [ "$TESTS_RC" -eq 0 ]; then
         || die "full suite passed, but recurring-flake history could not be recorded"
     done <<< "$FLAKE_RECORDS"
   fi
+  # The ledger fingerprints the VALIDATED plan, the view every .fp was
+  # written from by the task loop (`--task --field fingerprint`); the raw
+  # tasks/plan.json can lack gate-owned placement (everything v24, T6).
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    || die "full suite passed, but the validated plan could not be snapshotted for the completion ledger"
   python3 "$COMPLETION_LEDGER_TOOL" record \
     --spec-version "$FROZEN_V" \
     --ledger "$COMPLETION_LEDGER" \
+    --plan "$STATE_DIR/plan-validated.json" \
     --task-state "$TASK_STATE" \
     || die "full suite passed, but durable completion history could not be recorded"
   if [ "$FULL_SUITE_CHECK" = "1" ]; then
@@ -3105,12 +3438,23 @@ consult_em "DRIFT" "$drift_evidence"
 if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt "$MAX_PLAN_REVISIONS" ]; then
   write_state plan_revisions $(( $(plan_revisions_used) + 1 ))
   em_call tasks/plan.json "$PLANE_DIR/scripts/schemas/plan.schema.json" \
-    "Spec drift: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan to fix the decomposition and reply with ONLY the JSON (same requirements as before; keep unrelated entries byte-identical). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). If a listed node-id is not exercised by any file you are planning, OMIT it — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids)" \
+    "Spec drift: $(python3 -c "import json;print(json.load(open('$DIAG_FILE'))['reason'])"). Rewrite the plan to fix the decomposition and reply with ONLY the JSON (same requirements as before; keep unrelated entries byte-identical). Map ONLY node-ids from this list, each to exactly one of your tasks: $(plan_mapped_ids). These are REQUIRED and must stay mapped (the plan gate rejects a plan missing any, D-233): $(required_milestone_ids). Any other listed node-id not exercised by a file you are planning may be omitted — the shell routes carried coverage itself (D-119). $EM_TASK_KEYS $EM_CONTRACT_ID_RULE Valid contract ids (copy verbatim): $(contract_ids)" \
     "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:${CONTRACTS_DELTA:-$APPROVED/contracts.json}" "plan-being-revised:tasks/plan.json"
   ensure_plan
   compute_active_delta_scope
   reset_active_delta_tasks
   echo "plan revised for drift — re-run scripts/orchestrate.sh to resume"
+  exit 1
+fi
+# D-234: a drift caused by one task's brief is fixed in the plane: revise that
+# brief, reopen the task, and resume — no TPM round-trip, no refreeze.
+drift_target=""
+[ "$DIAG_VERDICT" = "brief_wrong" ] \
+  && drift_target=$(python3 -c "import json;print(json.load(open('$DIAG_FILE')).get('brief_task') or '')")
+if [ -n "$drift_target" ] && [ "$(counter "$drift_target" revisions)" -lt "$MAX_BRIEF_REVISIONS" ]; then
+  revise_task_brief "$drift_target" "$(counter "$drift_target" revisions)"
+  reopen_task "$drift_target"
+  echo "drift traced to $drift_target's brief — brief revised and $drift_target reopened (D-234); re-run scripts/orchestrate.sh to resume"
   exit 1
 fi
 package_escalation "spec-drift" "DRIFT" "$drift_evidence" "$DIAG_FILE"

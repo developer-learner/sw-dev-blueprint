@@ -33,9 +33,10 @@ you ←── stuck? conductor reports; TPM reads BATCH.md ───┘
 
 Tell the conductor: "instantiate a project called X from the
 sw-dev-blueprint template and adapt the stack per Rule 3." It runs
-`scripts/new-project.sh` (which pre-flights whatever model you've loaded in
-LM Studio — no specific model required, D-41) and creates the project next to
-the blueprint, pinned to it — the project holds no pipeline code (D-186).
+`scripts/new-project.sh` (which checks that LM Studio has a model loaded — no
+specific model required, D-41 — and runs the Rule 1 seat check for every seat
+you have already mapped) and creates the project next to the blueprint, pinned
+to it — the project holds no pipeline code (D-186).
 
 ## Each milestone
 
@@ -95,6 +96,20 @@ the blueprint, pinned to it — the project holds no pipeline code (D-186).
      next intake, don't just absorb the fixes.
 6. **Next milestone:** fresh TPM session (step 1). Continuity lives in the
    frozen artifacts, not the conversation.
+
+## Watching a build: the dashboard
+
+You don't need to ask what's happening. Every app has a live page at
+`<app>/.measurement/dashboard.html`. The pipeline rebuilds it at every step,
+freeze, stop and success, and the page refreshes itself every 15 seconds.
+Keep it open in a browser tab. To build it on demand and open it:
+`scripts/swbp dashboard --app <app> -- --open`.
+
+It answers six questions in plain words: where the work is, whether it is on
+track (on track, slower than usual, or stuck), what is happening now, why it
+is slow, whether you need to do anything, and what has happened. "Stuck"
+means nothing has changed for 10 minutes, or the build stopped and is
+waiting for a person. The page says who.
 
 ## Wrapping up (end of day, or before switching workloads)
 

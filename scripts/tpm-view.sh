@@ -18,8 +18,9 @@
 #   TPM-ROLE.md      the seat's job description
 #   outbox -> ../outbox   symlink: writes land in .tpm/outbox for refreeze
 #
-# Every absent artifact warns to stderr and is skipped — never a silent
-# context loss (the template repo ships no frozen spec of its own).
+# Every absent app artifact warns to stderr and is skipped — never a silent
+# context loss (the template repo ships no frozen spec of its own). The
+# exception is TPM-ROLE.md, a plane file: without it the build fails.
 #
 # Usage: tpm-view.sh           (from the project root; then launch with
 #     cd .tpm/view && claude --settings ../../scripts/tpm-view-settings.json)
@@ -56,6 +57,8 @@ for doc in PRD.md ERD.md ERD-DELTA.md contracts.json; do
     echo "tpm-view: WARNING — no $APPROVED/$doc to materialize (skipped)" >&2
   fi
 done
+# D-235: the frozen design prototype is spec material the TPM authored.
+[ -d "$APPROVED/prototype" ] && cp -R "$APPROVED/prototype" "$VIEW/prototype"
 if [ -d "$APPROVED/captures" ]; then
   cp -R "$APPROVED/captures" "$VIEW/captures"
 else
@@ -81,11 +84,15 @@ for b in "$ESC"/*/bundle.md; do
   grep -vE '^[[:space:]]*(src|\./src)/' "$b" > "$VIEW/escalations/$local_n"
 done
 
-# 4. The seat's job description.
-if [ -f docs/TPM-ROLE.md ]; then
-  cp docs/TPM-ROLE.md "$VIEW/TPM-ROLE.md"
+# 4. The seat's job description. TPM-ROLE.md is a PLANE file (D-186): a
+#    builder-targeted app carries no docs/, so reading it from the app root
+#    built a view without it and still exited 0 (review 2026-12-06). It is
+#    the one artifact the agent is told to read first, so its absence fails.
+if [ -f "$PLANE_DIR/docs/TPM-ROLE.md" ]; then
+  cp "$PLANE_DIR/docs/TPM-ROLE.md" "$VIEW/TPM-ROLE.md"
 else
-  echo "tpm-view: WARNING — no docs/TPM-ROLE.md to materialize (skipped)" >&2
+  echo "tpm-view: no TPM-ROLE.md at $PLANE_DIR/docs/ — the plane is incomplete; refusing to build a view without the seat's job description" >&2
+  exit 1
 fi
 
 # 5. The write lane: outbox symlink -> .tpm/outbox (refreeze's pickup).

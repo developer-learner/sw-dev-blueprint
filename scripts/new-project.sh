@@ -42,10 +42,25 @@ else
   SED_INPLACE=(sed -i '')     # BSD sed (macOS)
 fi
 
-# Step 0: Pre-flight check (Hard Rule 1 & 4) — shared by both modes.
-# Model-agnostic: probe whatever model the CEO has loaded — never hardcode one.
+# Step 0: Pre-flight check (Rules 1 & 4). Model-agnostic: never hardcode one.
+# A model is loaded (Rule 4: halt on an unreachable LLM), and every seat
+# already mapped passes the Rule 1 admission test, seat-check.sh, which runs
+# it through the real llm-call.sh (D-209). The old 5-token probe of the first
+# listed model refused any reply that put text in reasoning_content, which
+# Rule 1 allows when the artifact still arrives in content (review
+# 2026-12-06). A seat not mapped yet is reported, never claimed as admitted.
+seat_mapped() {
+  local var
+  var="SWBP_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_MODEL"
+  [ -n "${!var:-}" ] && return 0
+  [ -f "$HOME/.config/sw-dev-blueprint/models.env" ] \
+    && grep -qE "^[[:space:]]*(export[[:space:]]+)?$var=[^[:space:]]" \
+       "$HOME/.config/sw-dev-blueprint/models.env"
+}
+
 llm_preflight() {
-  step "Pre-flight: checking local LLM at $LLM_URL ..."
+  local blueprint="$1" role
+  step "Pre-flight: checking local LLM at $LLM_HOST:$LLM_PORT ..."
   LOADED_MODELS="$(curl -s --max-time 10 "http://$LLM_HOST:$LLM_PORT/v1/models" \
     | python3 -c 'import sys,json
 try:
@@ -53,43 +68,17 @@ try:
         print(m["id"])
 except Exception:
     pass' || true)"
-  [ -n "$LOADED_MODELS" ] || die "no model loaded in LM Studio. Load one (any non-thinking model) and retry."
-  LOADED_MODEL="$(printf '%s\n' "$LOADED_MODELS" | head -1)"
-  if [ "$(printf '%s\n' "$LOADED_MODELS" | wc -l | tr -d ' ')" -gt 1 ]; then
-    echo "  WARNING: multiple models loaded — probing the first:"
-    printf '%s\n' "$LOADED_MODELS" | sed 's/^/    /'
-    echo "  (make sure your OpenCode global config maps agents to the intended ones)"
-  fi
-  echo "  probing model: $LOADED_MODEL"
-
-  PREFLIGHT_RAW="$(curl -s --max-time 30 "$LLM_URL" \
-    -H "Content-Type: application/json" \
-    -d "{\"model\":\"$LOADED_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":5,\"temperature\":0}" \
-    || true)"
-
-  [ -n "$PREFLIGHT_RAW" ] || die "no response from LM Studio. Is the server up with a model loaded?"
-
-  CONTENT="$(printf '%s' "$PREFLIGHT_RAW" | python3 -c '
-import sys, json
-try:
-    d = json.load(sys.stdin)
-    msg = d["choices"][0]["message"]
-    content = (msg.get("content") or "").strip()
-    reasoning = (msg.get("reasoning_content") or "").strip()
-    if not content and reasoning:
-        print("THINKING_MODEL", end="")
-    else:
-        print(content, end="")
-except Exception as e:
-    print("PARSE_ERROR:" + str(e), end="")
-')"
-
-  case "$CONTENT" in
-    "")             die "pre-flight returned empty content. Model misconfigured?" ;;
-    THINKING_MODEL) die "pre-flight: THINKING MODEL loaded (content empty, reasoning present). Load the non-thinking coder model (Hard Rule 1)." ;;
-    PARSE_ERROR:*)  die "pre-flight JSON parse failed: ${CONTENT#PARSE_ERROR:}" ;;
-    *)              echo "  ok: local LLM responded: $CONTENT" ;;
-  esac
+  [ -n "$LOADED_MODELS" ] || die "no model loaded in LM Studio. Load one and retry."
+  echo "  loaded:"
+  printf '%s\n' "$LOADED_MODELS" | sed 's/^/    /'
+  for role in coder em; do
+    if seat_mapped "$role"; then
+      "$blueprint/scripts/seat-check.sh" "$role" \
+        || die "the $role seat failed the Rule 1 admission test (seat-check.sh, D-209) — fix its profile or map another model, then retry"
+    else
+      echo "  $role seat not mapped yet — after mapping it, run $blueprint/scripts/seat-check.sh $role (Rule 1)"
+    fi
+  done
 }
 
 # --- D-186: builder-targeted birth -------------------------------------------
@@ -114,7 +103,7 @@ born_targeted() {
   echo "   builder: $blueprint @ ${birth_sha:0:12}"
   echo "   target:  $target"
   echo ""
-  if [ "$skip_bootstrap" = 0 ]; then llm_preflight; echo ""; fi
+  if [ "$skip_bootstrap" = 0 ]; then llm_preflight "$blueprint"; echo ""; fi
 
   mkdir -p "$target/.github/workflows" "$target/docs" "$target/tasks"
   # D-222: no Containerfile/.dockerignore/container-build workflow — the

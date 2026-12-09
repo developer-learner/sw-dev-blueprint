@@ -52,9 +52,10 @@ def test_suffixed_pin_bare_current_enters_slice_via_d124_repair():
     mapping = {SUFFIXED: OWNER}
     scope = vp.milestone_scope_ids(
         mapping, [OWNER], [BARE], "function", {BARE})
-    assert SUFFIXED in scope, (
+    assert scope == [BARE], (
         "shape-flipped pin (suffixed pin, bare current) must enter the "
-        f"slice via the D-124 repair; got {sorted(scope)}")
+        "slice via the D-124 repair as the COLLECTED (runnable) spelling; "
+        f"got {sorted(scope)}")
 
 
 def test_bare_pin_suffixed_current_enters_slice_via_d124_repair():
@@ -63,9 +64,26 @@ def test_bare_pin_suffixed_current_enters_slice_via_d124_repair():
     mapping = {BARE: OWNER}
     scope = vp.milestone_scope_ids(
         mapping, [OWNER], [SUFFIXED], "function", {SUFFIXED})
-    assert BARE in scope, (
+    assert scope == [SUFFIXED], (
         "shape-flipped pin (bare pin, suffixed current) must enter the "
-        f"slice via the D-124 repair; got {sorted(scope)}")
+        "slice via the D-124 repair as the COLLECTED (runnable) spelling; "
+        f"got {sorted(scope)}")
+
+
+def test_bare_pins_of_a_staged_file_emit_collected_ids_only():
+    """everything v25 (2026-12-06): 8 bare test_ui_frog pins against
+    `[chromium]` node-ids. The repair emitted the bare keys, which no
+    runner can select, and the plan gate rejected them. Every id the
+    repair emits must be a collected node-id."""
+    vp = _load_validate_plan()
+    fams = [f"tests/test_ui_frog.py::test_{i}" for i in range(3)]
+    current = {f + "[chromium]" for f in fams} | {"tests/test_x.py::test_y"}
+    mapping = {f: "src/static/sw.js" for f in fams}
+    scope = vp.milestone_scope_ids(
+        mapping, ["src/static/app.js", "src/static/sw.js"], [], "function",
+        current)
+    assert scope == sorted(f + "[chromium]" for f in fams)
+    assert set(scope) <= current
 
 
 def test_changed_test_family_matched_against_current():

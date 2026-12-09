@@ -8,16 +8,25 @@
 > the orchestrator **batches** escalations and halts once, at a stopping
 > point, after every runnable subtree has been driven as far as it can go.
 
+For a repair freeze, the shell first tries the existing no-work and single-file
+constructors. Before requesting an EM plan it also tries the frozen TPM briefs,
+dependencies and test pins. A mechanical repair must preserve carried task
+entries, task IDs and required tests. Incomplete or incompatible inputs fall
+back to the bounded EM planning path. Every candidate goes through the plan
+validator before it can run.
+
 ## The ladder (all counters shell-owned, in `.pipeline-state/`)
 
 | Rung | Trigger | Actor | Bounded by |
 |------|---------|-------|-----------|
-| retry | task fails once | coder (same brief + failure appended) | `MAX_TASK_STRIKES` (2) |
+| retry | task fails once, with evidence the coder can act on (D-232: a gate's quoted problem, an error message, a source frame or a browser page error) | coder (same brief + the failure + the previous attempt's diff; a failure recorded before an upstream task passed again, or before a reset, is dropped as stale) | `MAX_TASK_STRIKES` (2) |
+| no new evidence (D-232) | the failure is only timeouts, bare outcomes, no verdict, or a failed model call | skips the retry: straight to the EM consult | — |
 | repair progress (D-210) | a retry fails on a strict subset of the previous attempt's failing tests | one more attempt even at the strike cap — progress is new evidence | `SWBP_REPAIR_ATTEMPTS` per brief (default 4) |
+| fast fail (D-229) | a task's mapped tests reach `SWBP_ACCEPTANCE_MAXFAIL` failures | pytest stops; the verdict is red, its failing set ends in `MAXFAIL:<n>`, and repair progress counts only a drop below the cap | `SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 runs every mapped test) |
 | no progress (D-210) | the same failure again with the file unchanged | skips the remaining retries: straight to the EM consult (matters when `MAX_TASK_STRIKES` > 2) | — |
 | spec report (D-207) | coder replies `=== SPEC PROBLEM: <reason> ===` — the brief cannot be done as written | skips the retry: straight to the EM consult with the coder's reason as evidence (the EM judges brief vs frozen spec) | the consult's own caps |
 | consult | task fails twice | EM writes schema-bound diagnosis (verdict+reason only — the shell stamps `task_id`); an invalid reply earns one retry carrying the validator's errors (D-71) | 1 retry, then halt |
-| `brief_wrong` | EM verdict | revised brief, strikes reset | `MAX_BRIEF_REVISIONS` (default 1) |
+| `brief_wrong` | EM verdict | revised brief, strikes reset; with `brief_task` (D-234) the revised brief is an EARLIER task's (or any task's, after a drift consult) and that task is reopened, no refreeze | `MAX_BRIEF_REVISIONS` (default 1) per task |
 | `decomposition_wrong` | EM verdict | EM re-emits plan, re-validated | `MAX_PLAN_REVISIONS` (2) |
 | `transient_or_environmental` | EM verdict backed by positive external/resource/non-reproduction evidence | **operator-review halt**; evidence preserved; no automatic retry, re-probe, plan change, or TPM escalation (D-169) | explicit operator re-run after inspection/repair |
 | spec defect (D-79) | plan budget exhausted AND the D-78 satisfiability audit of the frozen spec fails | **batched TPM bundle** — no further EM strikes, no model swaps | human round-trip |

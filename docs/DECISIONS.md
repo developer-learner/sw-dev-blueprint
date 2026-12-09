@@ -21,6 +21,348 @@
 
 ## Decisions
 
+## D-237 — 2026-12-06 — A live CEO dashboard per app
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: "a new dashboard that
+actively covers the stage and status … CEO brief kind, not super
+technical"; item 1 of the blueprint work list).
+
+**Decision:** `scripts/dashboard.py` writes
+`<app>/.measurement/dashboard.html`, a self-refreshing page (every 15 s) in
+plain language. It answers, in order: where are we (stage, milestone, step
+progress), is it on track (on track, slower than usual, stuck), what is
+happening now, why it is slow, does the CEO need to do anything, and what has
+happened. Its sources are what the pipeline already writes: the `[refreeze]`,
+`[plan]`, `[task]` and `[success]` commits, the run lock, `timings.tsv`,
+`run-exit.log`, task status and `.lastfail`, the escalation batch, VERSION
+and the plan. `orchestrate.sh` rebuilds it at every `mark` and on exit, and
+`refreeze.sh` after a freeze. `swbp dashboard --app <app>` builds it on
+demand (`--open` opens it). `SWBP_DASHBOARD=0` turns it off. "Stuck" means no
+progress for 10 minutes, or a stop waiting for a person. "Slower than
+usual" means more than twice the median plan-to-success time of the app's
+earlier builds.
+
+**Reason:** The CEO kept having to ask "what's the status, why is it
+delayed, why is it taking so long". The answers existed only in logs and git
+history meant for engineers.
+
+**Alternatives considered:** (a) A hosted artifact page. Kept as an option
+for viewing away from the machine; the local file needs no network and no
+publishing. (b) A terminal status command. Rejected as the main surface: the
+CEO should not need a shell. `status.sh` stays the engineer's view.
+
+**Do not suggest:** Letting the dashboard gate or fail a run; showing node-ids
+or D-numbers on its front page (the details sections hold the evidence).
+
+## D-236 — 2026-12-06 — The coder sees its dependencies, what to keep, and its language's conventions
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: items 2 and 3 of the
+blueprint work list).
+
+**Decision:** Three additions to every coder prompt. The new
+`scripts/code_surface.py` reads source files without running anything.
+1. **Dependency interfaces.** `interface_context` pastes each file the task
+   depends on (its plan `depends_on`). A file up to
+   `SWBP_INTERFACE_FULL_LINES` (150) goes in whole; a larger one as its
+   surface: JS exports and call shapes, Python signatures, HTML ids and
+   data-* values. The total is capped at `SWBP_INTERFACE_CHARS` (12000).
+   The coder is told to call them exactly as defined and not to edit them.
+2. **Keep-list in edit mode.** `coder_instr` lists what the file already
+   defines and wires (functions, classes, event listeners, action cases),
+   capped at `SWBP_KEEP_CHARS` (3000): "keep every one of them working
+   unless the brief says to remove or change it".
+3. **Language conventions.** `coder_conventions` picks a short block by the
+   task file's extension (Python, JavaScript, HTML, CSS). `coder.md` keeps
+   only the rules common to all languages.
+
+D-116 (the coder gets no contracts) and D-133 (briefs never restate carried
+behavior) are unchanged. These are file facts the shell reads, not brief
+text.
+
+**Reason:** Everything M2's build stops were mostly at seams. `app.js`
+called `moveDayToPast`, which `store.js` did not export; `rows.js` and
+`app.js` disagreed on `data-action` values; `frog.js` sent a drop as one
+object that `app.js` read as two values. Each fact was in a file the coder
+never saw. A later step also dropped step 2b's frog wiring from `app.js`
+(v24). And `coder.md` asked for type hints, pydantic and logging on
+JavaScript, HTML and CSS files, 10 of the milestone's 12.
+
+**Alternatives considered:** (a) Paste every dependency in full. Rejected:
+`app.js` and `store.js` are about 420 lines each, and the surface carries what
+a caller needs. (b) A gate rejecting an edit that deletes a kept symbol the
+brief does not name. Deferred: it is a new gate (rule change). The prompt
+list goes first, and the gate follows if drops continue.
+
+**Do not suggest:** Pasting the frozen tests (INV-1); letting the coder edit
+a dependency it was shown.
+
+## D-235 — 2026-12-06 — The design prototype is a frozen spec artifact the coder sees
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: item 4, "the
+prototype as a frozen artifact"; direction in
+`docs/proposals/ui-app-blueprint-2026-12-06.md`).
+
+**Decision:** `prototype/` joins the spec artifact policy
+(`spec_artifacts.py`). `refreeze.sh` shows it in the freeze diff, installs
+it under `scripts/.approved/prototype/`, hash-pins every file in
+`frozen-manifest` and commits it, the same path as `captures/`.
+`contracts.prototype_refs` maps a source file to the prototype files it
+must match. Every path must be a staged or frozen prototype file (checked at
+freeze), and every key must be in `contracts.files` (the D-179 membership
+check). It merges by key (D-228) and has a `remove.prototype_refs`
+tombstone. `orchestrate.sh` pastes the referenced files into that file's
+coder prompt as the CEO-approved reference, within `SWBP_PROTOTYPE_CHARS`
+(default 16000). `tpm-view.sh` includes the prototype. The frozen tests
+remain the acceptance authority.
+
+**Reason:** Everything M2 passed 141 frozen tests yet differed visibly from
+the prototype the CEO approved. The coder only ever saw its brief. A UI's look
+and structure are exactly what briefs and tests capture worst and a
+prototype captures best.
+
+**Alternatives considered:** (a) Ship the whole prototype to every task.
+Rejected: it costs context on tasks it has nothing to do with. The TPM maps
+what each file must match. (b) Visual-diff acceptance against the prototype.
+Deferred: worth doing, but it is a new gate. The CEO's acceptance check
+(stage 6) compares against the prototype for now.
+
+**Do not suggest:** Treating the prototype as a test oracle; letting the
+coder or EM edit it (it is a frozen spec artifact).
+
+## D-234 — 2026-12-06 — The EM can fix an earlier task's brief without a refreeze
+
+**Status:** APPROVED by the CEO 2026-12-06 (in session: item 3, "EM brief
+fixes without a TPM refreeze").
+
+**Decision:** A `brief_wrong` diagnosis may name `brief_task`: the task whose
+brief is wrong. In a task consult it must be the consulted task or one it
+depends on, transitively. In a drift consult (all tasks passed, the verdict
+run failed) it may name any task. `validate-plan.py --diagnosis` enforces
+this. The shell stores `revised_brief` as that task's override, counts the
+revision against that task's `MAX_BRIEF_REVISIONS`, and reopens the task.
+The task loop then runs it again before the failing task; after a drift
+consult the run exits for resume. A task consult now also receives the
+entries of the tasks it depends on (`upstream-tasks`). A spec defect
+(`contract_or_test_wrong`) still goes to the TPM.
+
+**Reason:** everything v24, v25 and v27 were TPM repair freezes for a fault in
+T11's brief (`app.js`) that surfaced on T12 or in the verdict run. The consult
+could only rewrite the consulted task's brief, and a drift `brief_wrong` went
+straight to the TPM. Each round cost about 20 minutes and a frontier call,
+for a fix the local EM could state.
+
+**Alternatives considered:** (a) Re-run the whole subtree from the revised
+task. Rejected for now: the verdict run already re-checks the dependents,
+and re-running them all costs coder calls on unchanged briefs. (b) Let the
+EM name any task in a task consult. Rejected: only an earlier task in the
+chain can cause a task's failure, and a free choice invites misattribution.
+
+**Do not suggest:** Routing a brief fault to the TPM because it surfaced on
+a later task; letting brief_task bypass the per-task revision cap.
+
+## D-233 — 2026-12-06 — Every plan revision keeps the milestone's required tests; repair freezes synthesize mechanically
+
+**Status:** APPROVED by the CEO 2026-12-06 (confirmed after review of commits `03023e0`, `d12127a` and `87073d8`).
+
+**Decision:**
+1. **Gate (`d12127a`).** `validate()` rejects any plan, first emission or
+   revision, that leaves a runnable test of the frozen milestone scope
+   (`runnable_milestone_ids`, the D-124 slice) unmapped: "required milestone
+   tests missing from the plan". A revision may move a required test to
+   another task, never drop it. Both re-plan prompts (decomposition-wrong
+   and drift) now name those tests (`required_milestone_ids`), and
+   `em-plan.md` says the same. Previously a revision could swap a required
+   parameter case for another and pass.
+2. **Procedure (`87073d8`).** A repair freeze (subtree mode) first tries
+   mechanical synthesis from the frozen TPM briefs, dependencies and pins
+   (`--synthesize-plan --repair PRIOR SCOPE`), before any EM call. It
+   refuses, and falls back to the bounded EM path, if it would renumber a
+   task, change a carried task, drop a carried test, or touch a task outside
+   the inventory. Its output still goes through the plan gate.
+3. **Fix (`03023e0`, no rule change).** Gate-owned placement groups moves by
+   pinned owner. The old loop sent every misplaced test on a task to the
+   last owner it looked up, and each validation moved them again. This was
+   everything v24's T6 (hold, rows and screens tests all on T6), and the
+   reason its placement never settled in `tasks/plan.json`. Replayed on v24:
+   each module's tests land on their own task, and a second validation
+   leaves the file unchanged.
+
+**Reason:** everything v24–v28 spent most of its time in repair rounds. A
+plan revision could silently drop required coverage, and every repair freeze
+paid for an EM plan call even when the TPM had supplied complete briefs.
+
+**Do not suggest:** Letting a revision drop a required milestone test "to get
+the plan through"; repair synthesis that renumbers or rewrites carried tasks.
+
+## D-232 — 2026-12-06 — A coder retry carries new information, or it does not happen
+
+**Status:** APPROVED by the CEO 2026-12-06.
+
+**Decision:** The first coder retry (`MAX_TASK_STRIKES`, D-70) happens only
+when the failure evidence gives the coder something new to act on. That
+means any gate that quotes its problem (lint, mypy, smoke, edit-apply,
+reply format), or a test failure with an error message, an implementation
+frame or a browser page error. A failure that is only timeouts, bare
+outcomes or "no verdict", and a failed model call, go straight to the EM
+consult (`evidence_is_informative` in `fail_attempt`). The evidence a retry
+carries is also richer:
+- **More detail.** `test-verdict.py` quotes up to 5 failures, 600 characters
+  each, within `SWBP_RETRY_EVIDENCE_CHARS` (default 3000, was a fixed 900).
+- **Browser errors.** A read-only builder plugin, `swbp_page_errors`, mounted
+  at `/swbp-plugins` by `sandbox-run.sh` and loaded with `-p`, records
+  browser page and console errors per test. The verdict quotes them.
+- **The previous attempt.** The retry brief includes the previous attempt's
+  own diff (`.lastdiff`, `SWBP_RETRY_DIFF_CHARS`, default 4000). It is
+  cleared wherever `.lastfail` is.
+
+**Reason:** The CEO's rule and CLAUDE.md's cardinal rule say a failed call is
+never re-run without a change. The ladder's retry appended the failure, but
+that was often a 900-character timeout. For a browser task, the retry
+received no more than the attempt that failed. everything v26: `app.js` threw
+a `ReferenceError` at load, and the cause reached neither the coder nor the
+EM. Every test reported a 30-second locator timeout.
+
+**Alternatives considered:** (a) `MAX_TASK_STRIKES=1` for every failure.
+Rejected: a lint or edit-apply error quotes its exact cause, and a retry
+fixes it cheaply without an EM call. (b) A `pageerror` assertion in the
+tests. Rejected: tests are TPM-authored and frozen (INV-1). The plugin only
+observes and never changes an outcome.
+
+**Do not suggest:** Retrying on a timeout-only or no-verdict failure "in case
+it was flaky" (D-77 triages flakes at the verdict, not by re-asking the
+coder); letting the plugin fail, skip or alter a test; mounting the plugin
+directory writable.
+
+## D-231 — 2026-12-06 — Onboarding and Step 0 admit models by the seat check
+
+**Status:** APPROVED by the CEO 2026-12-06.
+
+**Decision:** `BLUEPRINT.md` Step 0 and `new-project.sh`'s preflight use the
+D-209 admission test. A model must be loaded, and each mapped seat must pass
+`seat-check.sh coder` / `seat-check.sh em`. Step 0 no longer requires an
+empty `reasoning_content`. `new-project.sh` no longer probes the first listed
+model with a 5-token call. A seat that is not mapped yet is reported with
+the command to run, and app creation continues. The skipped check is never
+reported as an admission.
+
+**Reason:** D-209 made Rule 1 an admission test: a reasoning model is fine
+when its backend delivers a complete artifact in `content` within budget.
+Step 0 and the onboarding probe still enforced the older rule. They refused
+any reply with text in `reasoning_content`, and the 5-token budget could
+refuse a model that passes the real seat check (review of `2d846bc`).
+
+**Alternatives considered:** (a) Require both seats mapped before an app can
+be created. Rejected: onboarding tells the CEO to map seats after creation,
+and `orchestrate.sh` already halts on an unmapped role (D-52/D-53). (b) Keep
+the probe with a larger budget. Rejected: it would still test the first
+listed model, not the mapped seat, through a path that is not `llm-call.sh`.
+
+**Do not suggest:** Reinstating a "reasoning_content must be empty" check;
+probing a model outside `llm-call.sh` as an admission decision.
+
+## D-230 — 2026-12-06 — A brief can declare that it replaces earlier briefs
+
+**Status:** APPROVED by the CEO 2026-12-06.
+
+**Decision:** One function, `validate-plan.py:active_brief_segments`, decides
+which coder briefs are in force across the active freeze range. Plan
+synthesis and the EM's active ERD context both use it. A later freeze's brief
+for a file is appended to the earlier ones, as before. It replaces them
+instead when its freeze is planning-only (the existing B3 rule) or when its
+heading is labeled `(replaces)`, e.g. `### T11 — src/static/app.js
+(replaces)`. A segment identical to one already in force is not repeated.
+`TPM-ROLE.md` teaches the label.
+
+**Reason:** everything v23..v28 stacked five `app.js` briefs onto the EM
+context. v25, v27 and v28 each restated the whole change ("Restore…", "Fix…",
+"Verify…"), and em-context reached 75–95 KB against its 65 KB budget. All six
+freezes were behavioral, so no rule could tell a replacement from an
+addition. v24's brief was a real addition to v23's. Separately, synthesis
+already let a planning-only restatement supersede, but the EM context kept
+both copies, so the EM was shown briefs the plan no longer held. Replayed on
+v23..v28 with the label on the repair briefs: the active ERD context drops from
+31,514 to 24,542 bytes. Unlabeled, it is unchanged.
+
+**Alternatives considered:** (a) Keep only the newest brief per file.
+Rejected: it drops real incremental instructions (v24 added frog wiring on
+top of v23's step 3). (b) Guess replacement from text similarity or
+phrasing. Rejected: not mechanical, and a wrong guess silently drops work.
+(c) Change only the EM view. Rejected: the plan and the EM's view of it would
+then disagree.
+
+**Do not suggest:** Dropping briefs by age or similarity; letting the EM
+context and plan synthesis use different supersession rules.
+
+## D-229 — 2026-12-06 — Per-task acceptance stops a red run after a few failures
+
+**Status:** APPROVED by the CEO 2026-12-06.
+
+**Decision:** Per-task acceptance runs its mapped tests with
+`pytest --maxfail=$SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 turns it off).
+`test-verdict.py` accepts the shortened report as a RED verdict only when
+pytest exited 1 and at least that many records failed or errored. The
+failing set then ends in a `MAXFAIL:<n>` token. The D-210 progress rule
+treats a capped set as a prefix: a drop from a capped run to an uncapped one
+is progress, and two capped runs are not. The milestone verdict, its flake
+triage and the full-suite check run uncapped.
+
+**Reason:** everything v26: `app.js` crashed at load, and acceptance of the
+final task ran all 49 mapped Playwright tests to their 30-second timeouts,
+14+ minutes before the run was killed. Every one of those failures had the
+same cause. Three failures are enough to send the task back to the coder.
+
+**Alternatives considered:** (a) A `pageerror` fixture that fails a browser
+test on the first page error. Rejected: fixtures live in the frozen,
+TPM-authored suite (INV-1), and a plane-injected plugin would reach into
+tests the TPM owns. (b) Capping the milestone verdict too. Rejected: D-77
+flake triage and DRIFT routing need the whole failing set. (c) Relaxing
+the coverage check for any red report. Rejected: only a run the shell
+capped may omit tests; the same short report without the cap is still
+incomplete evidence (D-189).
+
+**Do not suggest:** Letting a capped report produce a green verdict;
+capping the milestone verdict or the full-suite check; comparing capped
+failing sets as if they were complete.
+
+## D-228 — 2026-12-06 — contracts.test_mapping merges by key
+
+**Status:** APPROVED by the CEO 2026-12-06.
+
+**Decision:** `contracts-merge.py` merges a staged `test_mapping` onto the
+standing one by key, instead of replacing it. A staged pin adds or re-pins one
+node-id, and every standing pin the delta does not name is carried. Keys match
+on family (D-116), so a re-spelled key (`name` vs `name[chromium]`) replaces
+the standing spelling. A new `remove.test_mapping` tombstone (D-137 shape)
+drops a standing pin. It must name an existing pin and may not also be staged.
+Omitting `test_mapping` still carries it whole, and staging `{}` still clears
+it (D-136/D-179).
+
+**Reason:** everything v25 staged its 8 new `test_ui_frog` pins, the shape
+`TPM-ROLE.md` teaches for every other contract family ("include only the
+entries this milestone CHANGES or ADDS"). The wholesale replace silently
+dropped the 8 carried module pins of `hold.js`, `rows.js`, `screens.js` and
+`toast.js`. The `contracts-merge.py` docstring already said the carried
+accumulators "merge like the id-arrays do"; for `test_mapping`, the code did
+not.
+
+**Alternatives considered:** (a) Keep the wholesale replace and tell the TPM
+to restate every pin. Rejected: it is the full-file-return shape D-136
+rejects, and a forgotten pin is lost silently. (b) Drop carried pins whose file
+leaves the inventory during the merge. Rejected by D-179's rule: stale entries
+fail by name at the freeze door (`check-spec-delta.py`), and the TPM retires
+them explicitly.
+
+**Do not suggest:** Replacing `test_mapping` wholesale when it is staged;
+silently pruning carried pins in the merge; matching tombstones on exact
+spelling only (the spelling flips with collection, D-116).
+
+**Amendment (2026-12-06, smoke_checks):** `smoke_checks` had the same defect:
+staging one changed check replaced the map and dropped every other file's
+carried check. It now merges the same way, on the exact file-path key, with a
+`remove.smoke_checks` tombstone. `no_edit_files` and `externals` keep the
+D-136 behavior: they are restated whole when staged, because each is this
+milestone's own declaration rather than an accumulating map.
+
 ## D-227 — 2026-12-05 — A plan-budget halt sets the rejected plan aside
 
 **Status:** APPROVED by the CEO 2026-12-05. Hygiene only; the halt itself is
@@ -45,6 +387,14 @@ protects lane attribution (testchat M2), and weakening it is a gate change.
 
 **Do not suggest:** committing a rejected plan; exempting `tasks/` from the
 pre-flight clean-tree check.
+
+**Amendment (2026-12-06, wiring fix):** The set-aside first ran only on the
+actor-path `die`. The SPEC-DEFECT branch halts inside `finalize_batch` before
+reaching it, so that halt still left a dirty tree. The set-aside now runs once,
+before the D-79 audit, so both exits leave a clean tree. It also keeps and
+removes `tasks/plan-subtree.json`, the never-committed subtree re-plan. The
+SPEC-DEFECT bundle reads `tasks/plan.json` only for task items, because by then
+the plan may be gone. The halts themselves are unchanged.
 
 ## D-226 — 2026-12-05 — The first milestone's delta baseline is v0
 
@@ -585,6 +935,17 @@ as the canonical build context; un-guarding the sandbox files in
 **Alternatives considered:** Hard-die on an uncertain lookup — rejected: a stale or odd file should slow the milestone (full suite), not stop it; the real defect still surfaces as a red verdict. Treating only the affected file as uncertain and keeping the rest of the selection — rejected: partial selections from a partially understood tree are the same fail-open class; the unit is the whole selection. Rejecting multi-link (hard-linked) source files in the graph — unnecessary: the graph is read-only.
 
 **Do not suggest:** Restoring `|| true` around `--dependent-ids` "to keep the pipeline moving"; skipping the parse of directories like `spike/` or `examples/` "for speed" (an unparseable `.py` in the tree at verdict time is a signal); narrowing the fallback to "mapped plus the parseable dependents"; making the fallback opt-in per repo.
+
+**Amendment (2026-12-06, non-Python inventory):** An import graph cannot
+reach a frontend asset. A milestone that edited only `src/static/app.js`
+selected no dependents, and the everything v24 delta verdict passed with 8
+browser tests red; only `--full-suite` caught it. When the inventory holds a
+non-Python file, every Playwright-importing frozen test file is a dependent
+(D-64's reasoning: a browser test can exercise any inventory file), and so is
+every test file whose source names the asset's basename. This only adds
+tests to the verdict. An unreadable test file is uncertain and triggers the
+full-suite fallback. Replayed on everything v24: 0 of 15 frog browser tests
+were selected before, all 15 after.
 
 ## D-190 — 2026-09-30 — Source destination containment (security plan item 3)
 
@@ -2068,6 +2429,16 @@ note above).
 
 **Do not suggest:** Re-widening the removed term to the raw `old - new` set "to be safe" (that is the defect); forcing the frozen node-id set to a single collection method; auto-editing the frozen spec to prune stale entries (the spec is human/TPM-authored — machinery surfaces, never edits it, per D-75's warn-only stance).
 
+
+**Amendment (2026-12-06, the completeness repair emits runnable ids):**
+`milestone_scope_ids`' completeness repair added each pinned
+`test_mapping` key verbatim. When the key's spelling was not a collected node-id
+(a bare key against `[chromium]` ids, or the reverse), the milestone scope held
+ids no runner can select. everything v25 froze 8 bare `test_ui_frog` pins
+against suffixed ids, and the plan gate rejected the freeze. The repair now emits
+the collected node-ids of the pin's family, the same expansion the
+changed-tests term already applied (vortex v39–v42). Both key spellings remain
+legal in `test_mapping`.
 ## D-115 — 2026-08-02 — Retire non-decisional freeze advisories; admit/retire safeguards on measured blast radius
 
 **Decision:** The `refreeze.sh` freeze-time advisories D-83 (fresh-milestone note), D-56's ZERO-external NOTE, and D-89's per-file ERD prose-mass advisory are retired. `refreeze.sh` no longer prints them; `validate-plan.py` keeps only D-89's plan-gate half (the `MAX_BRIEF_CHARS` overflow hint names the ERD section size when a brief is actually rejected); `ERD-MASS` is no longer a preflight. Retiring an advisory is a doc-level amendment to the originating D-entry (D-83, D-56, D-89, D-107's "concatenates before running D-89" clause) — history stays, intent is updated. All hard gates are untouched: D-78 satisfiability, D-88 smoke quotes, D-87 static-asset, D-107 ERD-delta validation, INV-4 surface, staged-test parse+lint+determinism, D-75 red-before-green, the plan gate, and every coder/EM lane.
@@ -2167,6 +2538,17 @@ note above).
 
 **Do not suggest:** Restoring a task when either its plan fingerprint or output hash differs; restoring over a non-empty crash checkpoint; moving retry/log/escalation state into the tracked ledger; bypassing delta-driven invalidation because a prior output hash still matches; making a malformed ledger silently authoritative.
 
+
+**Amendment (2026-12-06, one fingerprint view):** The task loop writes each
+`.fp` from `validate-plan.py --task <id> --field fingerprint`. That command
+fingerprints the VALIDATED plan, with gate-owned placement applied in memory.
+`completion-ledger.py` fingerprinted the raw `tasks/plan.json` instead. When
+placement was not written back to disk, they disagreed. everything v24 moved
+7 pinned module tests onto T6 in memory only, so `record` died "task T6
+fingerprint is missing or stale" after a green verdict. `orchestrate.sh` now
+snapshots `validate-plan.py --validated` and passes it to both `restore` and
+`record` with `--plan`, so all three read one view. A v24 replay finds no
+task whose ledger fingerprint differs from its `.fp`.
 ## D-107 — 2026-07-28 — Behavioral freezes carry a fresh, checked current-change ERD
 
 **Decision:** Every post-v1 re-freeze that changes tests, retires tests, introduces AC ids, or substantively changes contracts must stage `ERD-DELTA.md`. It has mechanically recognizable sections for changed ACs, superseded ACs, changed files, and test-to-file mapping. `scripts/check-spec-delta.py` rejects missing sections, newly introduced AC ids absent from the delta, and `contracts.changed_files` entries absent from the delta. The EM treats this file as the authoritative current-milestone slice when it explicitly supersedes standing ERD prose. A later non-behavioral freeze that refreshes `ERD.md` without a new delta is the consolidation point: it retires the prior `ERD-DELTA.md` after the completed behavior has entered standing architecture. The EM prompt also states the already-enforced D-64 Playwright final-task rule and the empty-contract-list rule verbatim.

@@ -46,12 +46,6 @@
 **Rough size:** Small
 **Depends on:** —
 
-### Onboarding preflight still uses the pre-D-209 "thinking model" test
-**Priority:** P3
-**Why:** `new-project.sh`'s `llm_preflight` refuses a server whose probe reply is reasoning-only — the old Rule 1 wording; D-209's admission test is `seat-check.sh`. Swap the preflight for `seat-check.sh` (it now prints the seat-check pointer as a next step).
-**Rough size:** Small
-**Depends on:** —
-
 ### Staged `contracts.json` `files` is a silent wholesale restatement
 **Priority:** P2
 **Why:** a staged freeze contract replaces `files` wholesale, so staging only the file a delta touches shrinks the milestone inventory and orphans the `no_edit_files` and `smoke_checks` entries that still name the dropped files — and `contracts-merge.py` accepts it quietly. Vortex v47 hit it: the defect surfaced only ~10 minutes later at `validate-plan.py` ("no_edit_files entries not in the ERD inventory", "smoke_checks key ... is not in contracts.files"), far from the staging mistake. Reject at the merge (a staged `files` that drops members named by `no_edit_files`/`smoke_checks`), or make the replacement explicit with a required `files_replace: true`.
@@ -148,6 +142,7 @@
 
 | Task | Completed | Notes |
 |------|-----------|-------|
+| Onboarding preflight uses the D-209 seat check | 2026-12-06 | D-231: `new-project.sh` no longer probes the first loaded model with a 5-token call and refuses reasoning replies; it checks a model is loaded and runs `seat-check.sh` for every mapped seat (unmapped seats are reported, never claimed admitted). BLUEPRINT.md Step 0 now uses the same admission test. Selftests: reasoning reply not refused, mapped seats checked, refused seat creates nothing. |
 | Stage F — retire the copy/link sync layer | 2026-10-09 | D-218: `link-template.sh`, `update-template.sh`, `check-drift.sh`, `manifest-drift-guard.sh`, `bootstrap.sh`, the `check-drift` workflow and every hosted/linked-child code path removed (~3,400 lines); apps run only through `swbp`; e2e simulation PASS on the stage-F commit; all three apps pass its manifest gate. |
 | mlx-serve as a model server | 2026-09-29 | In use: the seated EM/coder (Flash Next) runs on mlx-serve under Vortex since Vortex v38. |
 | Coder edit budget 20480 + file-first coder prompt | 2026-10-09 | D-217 (CEO directive: 20K+) and D-216 (attempt-1 tool-call habit: 0/6 → 6/6 edit blocks in reproduction). |

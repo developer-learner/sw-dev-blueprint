@@ -102,8 +102,25 @@ This is what moved up the ladder and why the role exists at frontier tier:
   you did not touch. To retire an obsolete contract, add a staged-only
   `"remove"` object whose family names the exact standing id or entry point,
   for example `{"remove":{"routes":["route:GET /old"],"entry_points":[]}}`
-  (D-137). Allowed families are `routes`, `schemas`, `errors`, `ui`, and
-  `entry_points`. Never delete by omission: unknown, duplicate, wrong-family,
+  (D-137). Allowed families are `routes`, `schemas`, `errors`, `ui`,
+  `entry_points`, `test_mapping`, `smoke_checks`, and `prototype_refs`.
+  `test_mapping`, `smoke_checks` and `prototype_refs` merge by key (D-228):
+  stage only the entries this milestone adds or changes; every standing entry
+  you do not name is carried. A carried entry whose file leaves `files` fails
+  the freeze by name; drop it with `"remove":{"test_mapping":["<node-id>"]}`,
+  `"remove":{"smoke_checks":["<file>"]}` or
+  `"remove":{"prototype_refs":["<file>"]}`.
+- **The design prototype is frozen with the spec (D-235).** For a UI app,
+  stage the CEO-approved prototype under `prototype/` (any files: pages,
+  styles, scripts, kept as approved). Map each source file to the prototype
+  files it must match in `contracts.prototype_refs`, for example
+  `{"src/static/index.html": ["prototype/index.html"]}`. The coder receives
+  those files as the reference for that task, so it builds what the CEO
+  approved rather than reinventing the look from your brief. Write briefs
+  that say what to match ("the Day screen as in prototype/index.html") and
+  keep the tests the acceptance authority: the prototype shows the target,
+  the tests decide pass or fail.
+  Never delete by omission: unknown, duplicate, wrong-family,
   and simultaneously changed+removed names fail closed, and the tombstone is
   stripped before installation. The v1 initial freeze is the sole exception:
   it has no standing to merge onto, so it carries the complete contracts.
@@ -179,7 +196,12 @@ change. Split the responsibilities:
     BLUEPRINT.md Rule 8 (atomic, no negative-constraint framing, self-verify
     step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate; a brief for
     an existing file describes ONLY this delta's change to it, never the whole
-    file (D-133).
+    file (D-133). When a milestone spans several freezes, a later brief for
+    the same file is ADDED to the earlier ones. When your brief restates the
+    file's whole change instead (a repair freeze rewriting a brief that did
+    not work), label it `(replaces)`, e.g. `### T11 — src/static/app.js
+    (replaces)`: the earlier briefs for that file then leave both the plan
+    and the EM's context (D-230).
   - **DAG statement** — the task dependency order, in either or both forms the
     parser accepts (`scripts/validate-plan.py:_parse_delta_dag`): explicit
     `` `A` depends on `B` `` lines (each side a `contracts.files` path in
@@ -203,7 +225,8 @@ Both are staged in `scripts/.approved/incoming/`, pinned together in
 the EM as combined context. If a milestone spans multiple freezes, the
 execution lane retains every immutable delta but deduplicates repeated briefs,
 ownership pins, and DAG edges in the model-facing view; unique incremental
-instructions remain in freeze order (D-166). The delta is authoritative for
+instructions remain in freeze order (D-166), except briefs a later
+`(replaces)` brief or planning-only freeze retired (D-230). The delta is authoritative for
 the current milestone when it explicitly supersedes standing prose. A non-behavioral
 freeze that refreshes `ERD.md` retires the prior delta automatically: that is
 the explicit consolidation point where the completed milestone is folded into

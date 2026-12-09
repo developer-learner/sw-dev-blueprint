@@ -247,6 +247,51 @@ def test_no_python_inventory_means_no_dependents(tmp_path, monkeypatch):
     assert _vp().dependent_node_ids(["static/app.js"], ["tests/test_ui.py::test_a"]) == []
 
 
+def test_frontend_asset_pulls_in_browser_tests(tmp_path, monkeypatch):
+    """everything v24 (2026-12-06): editing src/static/app.js selected no
+    dependents, so the delta verdict passed with 8 browser tests red. A
+    non-Python inventory file makes every Playwright test a dependent."""
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        "tests/test_ui_frog.py": "from playwright.sync_api import Page\n\n"
+                                 "def test_frog(page: Page):\n    pass\n",
+        "tests/test_store.py": "import json\n\ndef test_store():\n    assert json\n",
+    })
+    ids = _vp().dependent_node_ids(
+        ["src/static/app.js"],
+        ["tests/test_ui_frog.py::test_frog[chromium]",
+         "tests/test_store.py::test_store"])
+    assert ids == ["tests/test_ui_frog.py::test_frog[chromium]"]
+
+
+def test_frontend_asset_pulls_in_tests_that_name_it(tmp_path, monkeypatch):
+    """An HTTP test that fetches the asset by path depends on it too; a
+    test that names a different asset does not."""
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        "tests/test_static.py": "def test_served():\n"
+                                "    assert '/static/app.js'\n",
+        "tests/test_css.py": "def test_css():\n    assert '/static/site.css'\n",
+    })
+    ids = _vp().dependent_node_ids(
+        ["src/static/app.js"],
+        ["tests/test_static.py::test_served", "tests/test_css.py::test_css"])
+    assert ids == ["tests/test_static.py::test_served"]
+
+
+def test_frontend_asset_dependents_exclude_mapped_ids(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        "tests/test_ui.py": "import playwright\n\ndef test_a():\n    pass\n"
+                            "\ndef test_b():\n    pass\n",
+    })
+    ids = _vp().dependent_node_ids(
+        ["src/static/index.html"],
+        ["tests/test_ui.py::test_a", "tests/test_ui.py::test_b"],
+        mapped=["tests/test_ui.py::test_a"])
+    assert ids == ["tests/test_ui.py::test_b"]
+
+
 def _kv(out, key):
     m = re.search(rf"^{key}=(.*)$", out, re.M)
     return m.group(1) if m else None

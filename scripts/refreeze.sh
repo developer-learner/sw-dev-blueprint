@@ -170,6 +170,8 @@ while IFS= read -r f; do
   fi
 done < <(cd "$IN" && find tests -type f 2>/dev/null | sed 's|^\./||' | sort || true)
 CHANGED_CAPTURES=$(cd "$IN" && find captures -type f 2>/dev/null | sed 's|^\./||' || true)
+# D-235: the CEO-approved design prototype rides the freeze like captures.
+CHANGED_PROTOTYPE=$(cd "$IN" && find prototype -type f 2>/dev/null | sed 's|^\./||' | sort || true)
 
 # --- Test-file removals: staging may carry a REMOVED file listing repo
 # paths (one per line, tests/*.py only) to retire as part of this delta.
@@ -194,7 +196,7 @@ if [ -f "$IN/REMOVED" ]; then
     [ ! -f "$IN/$f" ] || die "REMOVED lists a file also present in staging (conflict — pick one): $f"
   done <<< "$REMOVED_FILES"
 fi
-[ -n "$CHANGED_DOCS$CHANGED_TEST_FILES$CHANGED_CAPTURES$REMOVED_FILES" ] || die "staging dir is empty — nothing to freeze"
+[ -n "$CHANGED_DOCS$CHANGED_TEST_FILES$CHANGED_CAPTURES$CHANGED_PROTOTYPE$REMOVED_FILES" ] || die "staging dir is empty — nothing to freeze"
 
 # --- Staged tests must at least parse (testchat M4: TPM shipped tests with
 # broken indentation and bare `---` lines; discovering it post-freeze cost a
@@ -419,6 +421,31 @@ elif [ -n "$CHANGED_CAPTURES" ]; then
   die "staging has captures/ but no contracts.json declares them (D-56: captures enter only via contracts.externals)"
 fi
 
+# --- D-235: every contracts.prototype_refs path names a frozen prototype file ---
+if [ -f "$EXT_CONTRACTS" ]; then
+  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD235' || exit 1
+import json, os, sys
+from pathlib import Path
+c = json.load(open(sys.argv[1]))
+staging, approved = os.environ["SWBP_IN"], os.environ["SWBP_APPROVED"]
+refs = c.get("prototype_refs") or {}
+errs = []
+if not isinstance(refs, dict):
+    errs.append("contracts.prototype_refs must be an object of file -> [prototype paths]")
+else:
+    for src, paths in sorted(refs.items()):
+        if not isinstance(paths, list) or not paths:
+            errs.append(f"prototype_refs[{src}] must be a non-empty list"); continue
+        for ref in paths:
+            if not (isinstance(ref, str) and ref.startswith("prototype/") and ".." not in ref):
+                errs.append(f"prototype_refs[{src}]: {ref!r} is not a prototype/ path"); continue
+            if not (Path(staging, ref).is_file() or Path(approved, ref).is_file()):
+                errs.append(f"prototype_refs[{src}]: {ref} is not staged or frozen")
+if errs:
+    sys.exit("REFREEZE FAIL (D-235): " + "; ".join(errs))
+PYD235
+fi
+
 # --- INV-4: test-visible surface ⊆ locked surface, checked on the MERGED
 # preview (current frozen state + incoming overlay) BEFORE the human sees the
 # approval prompt. A TPM test that reaches past the contracts is rejected
@@ -494,6 +521,11 @@ if [ "$V" -eq 0 ] && [ ! -f "$SYNTH_ERD" ]; then SYNTH_ERD="$IN/ERD.md"; fi
 python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-synthesis-pins \
   "$PREVIEW" "$INV4_CONTRACTS" "$SYNTH_ERD" $CHANGED_TEST_FILES \
   || echo "WARNING: could not finish the synthesis ownership preview" >&2
+# Advisory (never blocks): an editable JS wiring file with no pinned test is
+# gated only by its smoke check, which cannot see a load-time crash.
+python3 "$PLANE_DIR/scripts/refreeze_delta.py" untested-js \
+  "$INV4_CONTRACTS" "$SYNTH_ERD" \
+  || echo "WARNING: could not finish the untested-JS advisory" >&2
 
 DIFF_FILE=".pipeline-state/refreeze-pending.diff"
 mkdir -p .pipeline-state
@@ -520,7 +552,7 @@ show_diff() {  # $1 current-path  $2 incoming-path
     echo "--- $f ---"
     show_diff "$f" "$IN/$f"
   done
-  for f in $CHANGED_CAPTURES; do
+  for f in $CHANGED_CAPTURES $CHANGED_PROTOTYPE; do
     echo ""
     echo "--- $APPROVED/$f ---"
     show_diff "$APPROVED/$f" "$IN/$f"
@@ -782,7 +814,7 @@ while IFS= read -r f; do
   [ -n "$f" ] || continue
   rm -f "$f"    # `git add tests/` below stages the deletion
 done <<< "$REMOVED_FILES"
-for f in $CHANGED_CAPTURES; do
+for f in $CHANGED_CAPTURES $CHANGED_PROTOTYPE; do
   mkdir -p "$APPROVED/$(dirname "$f")"
   cp "$IN/$f" "$APPROVED/$f"
 done
@@ -973,6 +1005,9 @@ fi
   if [ -d "$APPROVED/captures" ]; then
     find "$APPROVED/captures" -type f | sort | while read -r f; do sha256sum "$f"; done
   fi
+  if [ -d "$APPROVED/prototype" ]; then
+    find "$APPROVED/prototype" -type f | sort | while read -r f; do sha256sum "$f"; done
+  fi
 } > "$APPROVED/frozen-manifest"
 echo "$NEW" > "$APPROVED/VERSION"
 
@@ -982,7 +1017,7 @@ git add tests/ "$APPROVED/frozen-manifest" "$APPROVED/VERSION" \
 for f in $CHANGED_DOCS; do git add "$APPROVED/$f"; done
 [ -n "$VERSIONED_ERD_DELTA" ] && git add "$VERSIONED_ERD_DELTA"
 if [ "$RETIRE_ERD_DELTA" -eq 1 ]; then git add "$APPROVED/ERD-DELTA.md"; fi
-for f in $CHANGED_CAPTURES; do git add "$APPROVED/$f"; done
+for f in $CHANGED_CAPTURES $CHANGED_PROTOTYPE; do git add "$APPROVED/$f"; done
 swbp_commit tpm "[refreeze v$NEW]" || {
   # D-151, extended: the on_refreeze_exit trap owns the rollback for EVERY
   # post-apply failure now; this block just reports and exits non-zero.
@@ -992,6 +1027,8 @@ swbp_commit tpm "[refreeze v$NEW]" || {
 }
 REFREEZE_APPLIED=0   # committed — the exit trap must never roll back a frozen freeze
 rm -rf "$IN"
+# D-237: show the new spec version on the CEO dashboard (a view; never fails the freeze).
+[ "${SWBP_DASHBOARD:-1}" = "1" ] && { python3 "$PLANE_DIR/scripts/dashboard.py" . >/dev/null 2>&1 || true; }
 
 echo ""
 echo "=============================================="
