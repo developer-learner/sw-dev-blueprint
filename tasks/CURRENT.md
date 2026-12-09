@@ -51,7 +51,7 @@ commits, not `refreeze.sh` (children's specs still freeze there)
       brief without a refreeze (D-234), the prototype as a frozen artifact
       the coder sees (D-235), dependency interfaces and keep-lists in the
       coder prompt (D-236), a live CEO dashboard per app (D-237), plus
-      TPM pack/unpack/view fixes. CEO approval recorded for D-228..D-233.
+      TPM pack/unpack/view fixes. The CEO signed off D-228..D-233.
 - 2026-12-05: **D-226 + D-227.** The first milestone's delta baseline is v0;
       a plan-budget halt sets the rejected plan aside. CEO approved.
 - 2026-12-04: **D-223..D-225 — vortex v49/v50 freeze-vs-plan review.**
