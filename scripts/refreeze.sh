@@ -505,8 +505,15 @@ fi
 # function-granular term is gated (S6/D-128 lesson: a whole-file pin demand
 # would halt every freeze on a 50-test file whose fixture changed). Runs in
 # --diff mode too, so the CEO never reviews a delta the pipeline will reject.
+# Pins come from the MERGED contracts (D-136 carries standing pins), or from
+# the standing file when nothing is staged: reading only the staged delta
+# reported a carried pin's modified test as unpinned (vortex v49 review).
 PIN_GATE_ARGS=(--old-root . --new-root "$IN")
-[ -f "$IN/contracts.json" ] && PIN_GATE_ARGS+=(--test-mapping "$IN/contracts.json")
+if [ -f "$MERGED_CONTRACTS" ]; then
+  PIN_GATE_ARGS+=(--test-mapping "$MERGED_CONTRACTS")
+elif [ -f "$APPROVED/contracts.json" ]; then
+  PIN_GATE_ARGS+=(--test-mapping "$APPROVED/contracts.json")
+fi
 [ -f "$IN/ERD-DELTA.md" ] && PIN_GATE_ARGS+=(--erd-delta "$IN/ERD-DELTA.md")
 if ! python3 "$PLANE_DIR/scripts/refreeze_delta.py" pin-gate "${PIN_GATE_ARGS[@]}" \
     $CHANGED_TEST_FILES; then

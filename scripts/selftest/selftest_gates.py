@@ -7135,6 +7135,33 @@ def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo)
     ], combined
 
 
+@pytest.mark.parametrize("stage_contracts", [True, False])
+def test_refreeze_pin_gate_reads_standing_pins(freezable_repo, stage_contracts):
+    """D-134 backlog (vortex v49 review): refreeze passed only the STAGED
+    contracts to the pin gate, so a modified test whose pin lives in the
+    standing contracts (carried under D-136) was reported unpinned. The gate
+    now reads the merged contracts, or the standing file when none are
+    staged, as D-224's preview does."""
+    repo = freezable_repo
+    approved = repo / "scripts" / ".approved"
+    standing = json.loads((approved / "contracts.json").read_text())
+    standing["test_mapping"] = {
+        "tests/test_carried.py::test_carried": "src/app.py"}
+    (approved / "contracts.json").write_text(json.dumps(standing))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "standing pin"], cwd=repo, check=True)
+    (approved / "incoming" / "tests" / "test_carried.py").write_text(
+        "def test_carried():\n    assert 1 == 1\n")
+    if stage_contracts:
+        (approved / "incoming" / "contracts.json").write_text(json.dumps({
+            "files": ["src/app.py"], "changed_files": ["src/app.py"],
+            "entry_points": [], "erd_version": 2}))
+    r = _run_refreeze_diff(repo)
+    combined = r.stdout + r.stderr
+    assert "PIN GATE FAIL" not in combined, combined
+    assert "owning-file pin gate rejected" not in combined, combined
+
+
 def test_refreeze_collection_is_sandboxed_and_confined(freezable_repo):
     """Parametrized ids expand in the sandbox, while a test-shaped archive
     outside tests/ can never enter the frozen oracle."""
