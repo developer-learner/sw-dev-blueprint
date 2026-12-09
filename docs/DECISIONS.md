@@ -21,6 +21,92 @@
 
 ## Decisions
 
+## D-238 — 2026-12-09 — Architecture first: an app's modules are designed, frozen, and checked at their own step
+
+**Status:** PROPOSED for the CEO 2026-12-09. Nothing is built until it is
+approved. Light version of `docs/proposals/architecture-first-2026-12-06.md`
+(items 1, 5 and 6), run as option A of
+`docs/proposals/architecture-first-pilot-2026-12-06.md`.
+
+**Decision:** For a new app (or a milestone that adds a module), the TPM
+designs the architecture before the spec, the CEO approves its shape, and the
+pipeline checks each module's interface at the task that builds it.
+
+1. **Designed in the standing ERD.** `ERD.md` gains two sections:
+   `## Modules`, a table with one row per module (file, its job in plain
+   words, the data it owns, what it offers other modules, what it depends
+   on), and `## In plain words`, a short summary for the CEO. Modules follow
+   the product's real concerns (a data store, a backup, each screen, the
+   wiring), never the coder's limits. About 5–8 for a small app. It covers
+   ownership and interfaces only, not screen layout, so it stays stable
+   while the design iterates.
+2. **CEO checkpoint: approve the shape.** The TPM shows the plain-words
+   summary before the first freeze. This is a conversation step in the TPM
+   seat, not a gate: the freeze still auto-applies on green preflights
+   (D-121).
+3. **Frozen interfaces.** `contracts.modules` maps each module file to the
+   names it offers (`{"src/static/store.js": {"exports": ["listTasks",
+   "moveDayToPast"]}}`). Every key must be in `contracts.files` (the D-179
+   membership check); it merges by key with a `remove.modules` tombstone
+   (D-228). Changing it is an explicit refreeze, as for the prototype
+   (D-235).
+4. **Checked at the producing task.** After a coder task, before its mapped
+   tests, `orchestrate.sh` extracts the file's exported names with
+   `code_surface.py` (D-236) and fails the attempt if a contracted name is
+   missing, naming it ("store.js does not export moveDayToPast, which the
+   architecture promises"). That evidence reaches the retry (D-232) and the
+   catch ledger as `module-contract`. Extra exports are a warning, not a
+   failure. Languages first: JavaScript and Python.
+5. **One test module per behavioural module.** The TPM pins at least one
+   standalone test to each module with behaviour, so a broken module fails
+   at its own step. End-to-end browser tests stay the final gate.
+6. **Opt-in for the pilot.** All of this applies only when
+   `contracts.modules` is present. Whether it becomes the default for new
+   apps is decided after the pilot.
+
+**Sizing (D-60 stays law).** One task per file and the coder sizing profile
+are unchanged. When a designed module is too big for one D-60 task, the TPM
+does not split the module: it builds the module across successive milestones,
+each adding to the file through an edit-mode brief (already allowed, D-133),
+and records the conflict in `## Modules`. Each recorded conflict is evidence
+for the coder benchmark (`docs/proposals/capable-local-models-2026-12-06.md`,
+B5), not a reason to cut the module.
+
+**Pilot.** One new small UI app (about 3 screens and a data store), with the
+CEO naming the app and the TPM seat (D-139). Compared with Everything M2:
+freezes to `[success]` (about 40), coder attempts per task (68 task commits;
+T11 took 7), TPM round-trips, post-success fixes, and the CEO's verdict
+against the prototype.
+
+**Alternatives considered:** (a) Several ordered tasks on one file ("cut
+tasks, not modules", option B of the pilot plan). Deferred: it changes the
+plan gate, the lane gate, fingerprints and the completion ledger; do it only
+if the pilot shows modules routinely too big for one task. (b) A separate
+`ARCHITECTURE.md` artifact. Rejected: the standing ERD already owns
+architecture and the file inventory. (c) Exact interface matching (extra
+exports fail). Rejected for now: it would fail on harmless helpers; a
+warning shows them. (d) A separate architecture milestone. Rejected: it is
+one step with one checkpoint inside the first milestone.
+
+**Reason:** Everything M2 was split into 15 files to fit the coder where its
+natural shape is about 6, and most build stops happened at the seams: a wrong
+export, a function the store did not provide, mismatched `data-action` values,
+a drop event read in the wrong shape. Each was an interface fact. Fixing
+interfaces at design time and checking them at the step that produces them
+stops those failures where they start, instead of as dozens of browser-test
+failures at the last task.
+
+**Do not suggest:** Deriving the module split from the coder's limits;
+splitting a module only to fit D-60 sizing; failing a task on extra exports;
+letting the coder or EM edit `contracts.modules`; making the CEO checkpoint
+a gate.
+
+**Build, once approved (about 2–3 days):** TPM-ROLE.md (the architecture
+step, the two ERD sections, the sizing rule); `contracts.schema.json`,
+`contracts-merge.py` and the D-179 check (`modules`); `code_surface.py`
+(export names); `orchestrate.sh` (the module gate and its catch); selftests
+for each, shown failing first; a CEO-PLAYBOOK note for the checkpoint.
+
 ## D-237 — 2026-12-06 — A live CEO dashboard per app
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: "a new dashboard that
