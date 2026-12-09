@@ -4286,6 +4286,45 @@ def test_pin_gate_cli_exits_0_when_pinned(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+def test_pin_gate_cli_without_files_derives_them_from_staging(tmp_path):
+    """vortex v47: a hand-run `pin-gate` that omitted the file list exited 0
+    having examined nothing, while the freeze later rejected the same delta.
+    With no files named, the gate derives the changed test files from the
+    staging dir exactly as refreeze.sh does (new or differing under tests/)."""
+    old = tmp_path / "tests"
+    old.mkdir()
+    (old / "test_a.py").write_text(_src_a_v1())
+    (old / "test_same.py").write_text(_src_a_v1())
+    new = tmp_path / "in"
+    (new / "tests").mkdir(parents=True)
+    (new / "tests" / "test_a.py").write_text(
+        _src_a_v1() + "\ndef test_added():\n    assert True\n")
+    (new / "tests" / "test_same.py").write_text(_src_a_v1())
+    proc = subprocess.run(
+        [sys.executable, str(REFREEZE_DELTA), "pin-gate",
+         "--old-root", str(tmp_path), "--new-root", str(new)],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "test_added" in proc.stderr, proc.stderr
+    assert "1 changed test file(s)" in proc.stderr, proc.stderr
+
+
+def test_pin_gate_cli_reports_how_much_it_checked(tmp_path):
+    """A pass that examined nothing must be visible as such: the gate always
+    prints how many changed test functions and files it checked."""
+    new = tmp_path / "in"
+    new.mkdir()
+    proc = subprocess.run(
+        [sys.executable, str(REFREEZE_DELTA), "pin-gate",
+         "--old-root", str(tmp_path), "--new-root", str(new)],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "0 changed test function(s)" in proc.stderr, proc.stderr
+    assert "0 changed test file(s)" in proc.stderr, proc.stderr
+
+
 # --- validate-plan.py --spec-preflight (D-78) --------------------------------
 # testchat M28 v51: a spec froze GET /api/v1/models/catalog with no
 # implementing file in contracts.files; the plan gate's exact bijection made
@@ -7094,6 +7133,33 @@ def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo)
         "WARNING: synthesis ownership: tests/test_carried.py::test_sib_a: no ownership pin",
         "WARNING: synthesis ownership: tests/test_carried.py::test_sib_b: no ownership pin",
     ], combined
+
+
+@pytest.mark.parametrize("stage_contracts", [True, False])
+def test_refreeze_pin_gate_reads_standing_pins(freezable_repo, stage_contracts):
+    """D-134 backlog (vortex v49 review): refreeze passed only the STAGED
+    contracts to the pin gate, so a modified test whose pin lives in the
+    standing contracts (carried under D-136) was reported unpinned. The gate
+    now reads the merged contracts, or the standing file when none are
+    staged, as D-224's preview does."""
+    repo = freezable_repo
+    approved = repo / "scripts" / ".approved"
+    standing = json.loads((approved / "contracts.json").read_text())
+    standing["test_mapping"] = {
+        "tests/test_carried.py::test_carried": "src/app.py"}
+    (approved / "contracts.json").write_text(json.dumps(standing))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "standing pin"], cwd=repo, check=True)
+    (approved / "incoming" / "tests" / "test_carried.py").write_text(
+        "def test_carried():\n    assert 1 == 1\n")
+    if stage_contracts:
+        (approved / "incoming" / "contracts.json").write_text(json.dumps({
+            "files": ["src/app.py"], "changed_files": ["src/app.py"],
+            "entry_points": [], "erd_version": 2}))
+    r = _run_refreeze_diff(repo)
+    combined = r.stdout + r.stderr
+    assert "PIN GATE FAIL" not in combined, combined
+    assert "owning-file pin gate rejected" not in combined, combined
 
 
 def test_refreeze_collection_is_sandboxed_and_confined(freezable_repo):

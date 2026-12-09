@@ -2190,6 +2190,20 @@ note above).
 
 **Do not suggest:** extending the gate to infra-fallback whole-file scopes or carried tests (grandfathered by design — see the S6/D-128 correction-log entry for why a hard halt on old content is a pipeline freeze); weakening the gate to warn-only (the audit item is a halt: an unpinned test is a placement gap the EM cannot be trusted to infer); bypassing the gate on `--diff` (the CEO must see the rejection at review time, not after apply).
 
+**Amendment (2026-12-09, pin sources — `e3fafd4`, `708e76b`):** the gate read
+pins only from the STAGED `contracts.json`, so a modified test whose pin lives
+in the standing contracts (carried under D-136/D-228) was reported unpinned,
+and a freeze with no staged contracts read no mapping at all (vortex v49
+review). `refreeze.sh` now passes the merged contracts, or the standing file
+when nothing is staged, as D-224's preview does. A standing pin is a frozen,
+already-validated owner, so accepting it does not reopen the AC-161 hole: the
+test still must be pinned, only the place the pin may live widened. Separately,
+`pin-gate` given no files now derives the changed test files from the staging
+dir as `refreeze.sh` does, and always prints how much it checked, so a
+hand-run pre-check can no longer pass having examined nothing (vortex v47).
+**Status:** APPROVED by the CEO 2026-12-09 (relaxes what the gate rejects;
+Rule 3 sign-off given after review of PR #5).
+
 ## D-133 — 2026-08-11 — Mechanical plan synthesis (B3): the TPM's complete ERD-DELTA transcribes into the plan with no EM call
 
 **Decision:** `validate-plan.py --synthesize-plan DELTA.json [DELTA.json ...]` produces the full plan mechanically when — and only when — the TPM's ERD-DELTA carries a complete decomposition: a verbatim coder brief for EVERY file in `contracts.files` (`## Coder briefs (verbatim)` with `### T<n> — <file> (<label>)` blocks), a DAG statement (a `` `A` depends on `B` `` line and/or a `Task order:` chain), and an ownership pin for every milestone node-id (frozen `test_mapping` ∪ the delta's `## Test-to-file mapping` section). One deterministic task per file: brief verbatim, `contracts` = changed ids pinned to that file (D-120 pins / entry-point self-pins), `tests` = the milestone slice's pinned node-ids, `depends_on` = the DAG prose resolved to task ids. The output still faces the FULL `validate()` gate — the command is a producer, never an authority. On any missing piece it refuses (exit 1, named reasons) and `ensure_plan` falls back to the EM full emission with the reasons as context — **the EM is exception-only in the mechanical lane**. The synthesis attempt consumes no plan-revision budget and fires once per run; a synthesized plan rejected by the gate then feeds the EM's revision loop as `plan-being-revised`, giving the EM a concrete draft to fix instead of a blank slate.

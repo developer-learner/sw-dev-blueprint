@@ -25,7 +25,7 @@
 
 ## Up Next
 
-> Reconciled 2026-10-09: nothing in the blueprint is in flight. The items
+> Reconciled 2026-12-09: in-flight work is PRs #4 and #5 (see CURRENT.md). The items
 > below ride the next real milestone (no clock) or are small.
 
 ### Confirm D-213..D-217 in a real milestone run
@@ -43,31 +43,6 @@
 ### check-spec-delta: route/schema file pins still assume `src/`
 **Priority:** P3
 **Why:** D-120's pin check (`check-spec-delta.py`) requires `src/...py`; an adopted app with another layout (rich: `rich/`) that freezes routes or schemas would be refused. D-213 moved the type gate to the `.gate-paths` lane; this is the one remaining `src/` assumption in a gate.
-**Rough size:** Small
-**Depends on:** —
-
-### Staged `contracts.json` `files` is a silent wholesale restatement
-**Priority:** P2
-**Why:** a staged freeze contract replaces `files` wholesale, so staging only the file a delta touches shrinks the milestone inventory and orphans the `no_edit_files` and `smoke_checks` entries that still name the dropped files — and `contracts-merge.py` accepts it quietly. Vortex v47 hit it: the defect surfaced only ~10 minutes later at `validate-plan.py` ("no_edit_files entries not in the ERD inventory", "smoke_checks key ... is not in contracts.files"), far from the staging mistake. Reject at the merge (a staged `files` that drops members named by `no_edit_files`/`smoke_checks`), or make the replacement explicit with a required `files_replace: true`.
-**Rough size:** Small
-**Depends on:** —
-
-### `refreeze_delta.py pin-gate` reports green when given no files to check
-**Priority:** P2
-**Why:** the gate iterates the positional file list, so `pin-gate --old-root . --new-root <staging> --erd-delta ...` with no files exits 0 having examined nothing. `refreeze.sh` always passes the list, but a hand-run pre-check that omits it looks passing while the freeze later rejects the same delta — cost a v47 freeze cycle in vortex. Require the file list (or derive it from the staging dir) and print "0 test functions gated" on an empty one so a vacuous pass is visible.
-**Rough size:** Small
-**Depends on:** —
-
-### Two parsers for `## Test-to-file mapping`, two accepted shapes
-**Priority:** P2
-**Why:** `refreeze_delta._erd_pins` needs the two-line row (`* \`node-id\`` then an indented `-> \`file\``), while `validate-plan._parse_mapping_pins` also accepts the single-line form. A delta written single-line passes the plan-side pre-check and then fails the freeze pin gate with "changed test function(s) carry no owning-file pin" — vortex v48 restage. Share one parser, or have both accept both shapes.
-**Rough size:** Small
-**Depends on:** —
-
-
-### D-134 pin gate reads only the staged contracts' `test_mapping`
-**Priority:** P3
-**Why:** `refreeze.sh` passes `--test-mapping "$IN/contracts.json"` (the staged delta, line ~482), so a modified test whose pin lives only in the standing `contracts.json` (carried under D-136) is reported unpinned. It errs strict, never loose. Pass `$MERGED_CONTRACTS` (or `$APPROVED/contracts.json` when none are staged), as D-224's preview does. Found by the second review of vortex v49 (2026-12-04).
 **Rough size:** Small
 **Depends on:** —
 
@@ -142,6 +117,10 @@
 
 | Task | Completed | Notes |
 |------|-----------|-------|
+| `pin-gate` no longer passes having checked nothing | 2026-12-09 | Given no files, `refreeze_delta.py pin-gate` derives the changed test files from the staging dir exactly as `refreeze.sh` does, and always prints how many test functions and files it checked. Selftests shown failing first. |
+| D-134 pin gate reads the merged contracts | 2026-12-09 | `refreeze.sh` passes the merged contracts (or the standing file when nothing is staged) to the pin gate, so a modified test pinned only in the standing contracts is no longer reported unpinned. End-to-end selftest, both cases, shown failing first. |
+| Two `## Test-to-file mapping` parsers | 2026-12-09 (closed) | Already fixed: `refreeze_delta._erd_pins` accepts both the one-line and two-line row shapes (masterlist, 2026-12-05). Backlog entry was stale. |
+| Staged `contracts.files` dropping named files | 2026-12-09 (closed) | Already enforced at the freeze by D-179 (2026-09-03): the spec preflight rejects `no_edit_files`/`smoke_checks` (and D-235 `prototype_refs`) outside `files`, in `--diff` too. A duplicate check in `contracts-merge.py` was tried and dropped. |
 | Onboarding preflight uses the D-209 seat check | 2026-12-06 | D-231: `new-project.sh` no longer probes the first loaded model with a 5-token call and refuses reasoning replies; it checks a model is loaded and runs `seat-check.sh` for every mapped seat (unmapped seats are reported, never claimed admitted). BLUEPRINT.md Step 0 now uses the same admission test. Selftests: reasoning reply not refused, mapped seats checked, refused seat creates nothing. |
 | Stage F — retire the copy/link sync layer | 2026-10-09 | D-218: `link-template.sh`, `update-template.sh`, `check-drift.sh`, `manifest-drift-guard.sh`, `bootstrap.sh`, the `check-drift` workflow and every hosted/linked-child code path removed (~3,400 lines); apps run only through `swbp`; e2e simulation PASS on the stage-F commit; all three apps pass its manifest gate. |
 | mlx-serve as a model server | 2026-09-29 | In use: the seated EM/coder (Flash Next) runs on mlx-serve under Vortex since Vortex v38. |
