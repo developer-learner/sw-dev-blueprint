@@ -1706,8 +1706,13 @@ PYPROGRESS
 # tested on its own (D-208 mutation pass: inline in the loop it was untested).
 smoke_gate() {
   [ -n "$1" ] || return 0
-  "$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" >/dev/null 2>&1 && return 0
-  pass=0; evidence="smoke_check failed: $1"; task_catch="smoke-check"
+  local out=""
+  if out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1); then
+    return 0
+  fi
+  local detail
+  detail=$(printf '%s' "$out" | tr '\n' ' ' | head -c 900)
+  pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"
 }
 
 coder_instr() {
