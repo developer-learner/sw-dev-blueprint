@@ -19,12 +19,53 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**Feature:** security hardening plan (2026-09-30 review → D-189..D-202), branch
-`secplan-4-15`. Earlier tracks: T7 trusted-commit-broker (M1 D-174; M2
-provenance verifier shipped report-first, gate flip deferred) and T11
-rich-adoption (Phase 0 D-175).
+**Feature:** frontend-milestone hardening from the Everything M2 build
+(D-226..D-237), on PR #4 (`fix/tpm-pack-role-from-plane`, CI green, awaiting
+CEO review), with freeze-gate backlog fixes stacked on PR #5
+(`fix/freeze-gate-backlog`). Waiting on the CEO: merge #4 then #5, and a
+decision on the four uncommitted proposals in `docs/proposals/`
+(architecture first, its pilot plan, capable local models, the UI-app
+blueprint). Earlier tracks: security hardening plan (D-189..D-202), T7
+provenance (M2b parked), T11 rich-adoption (v1 landed).
 **Frozen spec version:** n/a — the template's own files mutate via its normal
 commits, not `refreeze.sh` (children's specs still freeze there)
+
+- 2026-12-09: **Smoke-check evidence; two freeze-gate fixes (PR #5).**
+      `765cf77` (on #4): a failed smoke check now hands the coder retry and
+      the EM what the check printed, not just the command. `e5867e4` (#5):
+      the D-134 pin gate reads the merged contracts (or the standing file)
+      so a modified test pinned only in standing contracts is no longer
+      reported unpinned; `refreeze_delta.py pin-gate` given no files derives
+      them from staging and always prints how much it checked. Backlog
+      reconciled: the two-parser entry was already fixed (2026-12-05) and
+      the staged-`files` entry is already enforced by D-179. 903 selftests.
+- 2026-12-06: **D-228..D-237 — Everything M2 (v24–v28) review, PR #4.**
+      Everything (masterlist), a three-screen web app, was the first
+      builder-targeted UI app; its M2 build exposed seam failures between
+      files, a coder that never saw the approved prototype, and ~40 freezes
+      mostly for spec/pin repairs. Shipped: test_mapping and smoke_checks
+      merge by key (D-228), per-task acceptance stops a red run early
+      (D-229), briefs can replace earlier briefs (D-230), seat-check
+      onboarding (D-231), a coder retry needs new evidence (D-232), named
+      required tests in re-plan prompts (D-233), the EM can fix an earlier
+      brief without a refreeze (D-234), the prototype as a frozen artifact
+      the coder sees (D-235), dependency interfaces and keep-lists in the
+      coder prompt (D-236), a live CEO dashboard per app (D-237), plus
+      TPM pack/unpack/view fixes. CEO approval recorded for D-228..D-233.
+- 2026-12-05: **D-226 + D-227.** The first milestone's delta baseline is v0;
+      a plan-budget halt sets the rejected plan aside. CEO approved.
+- 2026-12-04: **D-223..D-225 — vortex v49/v50 freeze-vs-plan review.**
+      Verdict coverage matches a bare frozen node-id by family (D-223,
+      narrowed); plan synthesis resolves ownership by family (D-225); an
+      advisory freeze-time synthesis ownership preview (D-224). Four
+      follow-ups went to the backlog.
+- 2026-12-02: **D-222 — the builder owns the sandbox recipe.** No app-side
+      sandbox files, no CI image build, no scheduled runs (supersedes D-123).
+- 2026-10-11: **D-221.** Verdict failure detail keeps the failed assertion
+      (start + end, middle elided); TPM pre-freeze tally of tests vs the ERD.
+- 2026-10-09: **D-219 + D-220 — flake acceptance.** Accepting a flake needs a
+      green same-order re-run of the verdict scope, and such a run lands
+      labelled WITH ACCEPTED FLAKE, never a plain `[success]`.
 
 - 2026-10-09: **D-217 + D-218 — coder budget 20480; stage F (sync layer retired).**
       Edit-mode coder budget defaults to 20480 (CEO standing directive). The

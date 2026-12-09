@@ -25,7 +25,7 @@
 
 ## Up Next
 
-> Reconciled 2026-10-09: nothing in the blueprint is in flight. The items
+> Reconciled 2026-12-09: in-flight work is PRs #4 and #5 (see CURRENT.md). The items
 > below ride the next real milestone (no clock) or are small.
 
 ### Confirm D-213..D-217 in a real milestone run
