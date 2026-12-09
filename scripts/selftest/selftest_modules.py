@@ -99,3 +99,86 @@ def test_schema_declares_modules():
     mod = schema["properties"]["modules"]
     assert "D-238" in mod["description"]
     assert mod["additionalProperties"]["required"] == ["exports"]
+
+
+# --- code_surface.py exports: the names a module really offers ---------------
+
+CS = _load("code_surface_d238", "code_surface.py")
+
+JS_SRC = """\
+// export function commentedOut() {}
+import { helper } from './helper.js';
+export const STORAGE_KEY = "masterlist.tasks.v1", DAY_LIMIT = 4;
+export function listTasks() { return []; }
+export async function saveTask(t) {}
+export function* walk() {}
+export class Store {}
+export let counter = 0;
+export const moveDayToPast = (id) => id;
+function local() {}
+const internal = 1;
+export {
+  local as renamedLocal,
+  internal,
+};
+export { helper as reHelper } from './helper.js';
+export default function () {}
+"""
+
+
+def test_js_export_names(tmp_path):
+    f = tmp_path / "store.js"
+    f.write_text(JS_SRC)
+    assert CS.export_names(f) == [
+        "DAY_LIMIT", "STORAGE_KEY", "Store", "counter", "default", "internal",
+        "listTasks", "moveDayToPast", "reHelper", "renamedLocal", "saveTask",
+        "walk"]
+
+
+def test_js_star_reexport_is_reported_as_unknowable(tmp_path):
+    f = tmp_path / "index.js"
+    f.write_text("export * from './store.js';\nexport function a() {}\n")
+    assert CS.export_names(f) == ["*", "a"]
+
+
+def test_py_export_names(tmp_path):
+    f = tmp_path / "store.py"
+    f.write_text(
+        "from pathlib import Path\n"
+        "import json as _json\n"
+        "LIMIT = 4\n"
+        "name: str = 'x'\n"
+        "def list_tasks(): pass\n"
+        "async def save(): pass\n"
+        "def _private(): pass\n"
+        "class Store: pass\n"
+        "try:\n    import fast\nexcept ImportError:\n    fast = None\n"
+        "if True:\n    def maybe(): pass\n")
+    assert CS.export_names(f) == [
+        "LIMIT", "Path", "Store", "fast", "list_tasks", "maybe", "name", "save"]
+
+
+def test_py_all_wins(tmp_path):
+    f = tmp_path / "m.py"
+    f.write_text("__all__ = ['a']\ndef a(): pass\ndef b(): pass\n")
+    assert CS.export_names(f) == ["a"]
+
+
+def test_unreadable_module_is_none_not_empty(tmp_path):
+    f = tmp_path / "broken.py"
+    f.write_text("def oops(:\n")
+    assert CS.export_names(f) is None
+    assert CS.export_names(tmp_path / "missing.js") is None
+
+
+def test_exports_cli(tmp_path):
+    f = tmp_path / "a.js"
+    f.write_text("export function a() {}\nexport const b = 1;\n")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "code_surface.py"),
+                        "exports", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.split() == ["a", "b"], r
+    (tmp_path / "bad.py").write_text("def (\n")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "code_surface.py"),
+                        "exports", str(tmp_path / "bad.py")],
+                       capture_output=True, text=True)
+    assert r.returncode == 3, r
