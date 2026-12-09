@@ -30,6 +30,13 @@ provenance (M2b parked), T11 rich-adoption (v1 landed).
 **Frozen spec version:** n/a — the template's own files mutate via its normal
 commits, not `refreeze.sh` (children's specs still freeze there)
 
+- 2026-12-09: **D-238 — architecture first (PR #6), CEO-approved.** For an
+      app that opts in via `contracts.modules`: the TPM designs modules in the
+      standing ERD and the CEO approves the shape before the first freeze;
+      each module's exports are frozen and `module_gate` fails a coder task
+      whose file misses one, before its tests. D-60 sizing unchanged. Next:
+      a pilot on one new small UI app (CEO names the app and TPM seat, D-139),
+      compared with Everything M2.
 - 2026-12-09: **Smoke-check evidence; two freeze-gate fixes (PR #5).**
       `765cf77` (on #4): a failed smoke check now hands the coder retry and
       the EM what the check printed, not just the command. `e5867e4` (#5):

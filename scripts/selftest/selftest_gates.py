@@ -7921,7 +7921,7 @@ def test_contract_removal_docs_match_staged_directive():
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
     assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, "
-            "`test_mapping`, `smoke_checks`, and `prototype_refs`") in compact_role
+            "`test_mapping`, `smoke_checks`, `prototype_refs`, and `modules`") in compact_role
     assert '"remove":{"smoke_checks"' in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
