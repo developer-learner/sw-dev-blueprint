@@ -215,6 +215,28 @@
     "minItems": 1
    },
    "description": "D-235: source file (from the files array) -> the frozen prototype files (scripts/.approved/prototype/...) it must match. The shell pastes them into that file's coder prompt as the CEO-approved reference. Merges by key across freezes (D-228)."
+  },
+  "modules": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "exports"
+    ],
+    "properties": {
+     "exports": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$"
+      }
+     }
+    }
+   },
+   "description": "D-238: module file (from the files array; JavaScript or Python) -> the names it exports, its frozen interface from the architecture in the standing ERD (## Modules). After each coder task the shell fails the attempt when the file does not export a contracted name; extra exports are a warning. Merges by key across freezes (D-228) with a remove.modules tombstone."
   }
  }
 }

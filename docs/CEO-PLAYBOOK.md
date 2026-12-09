@@ -52,6 +52,10 @@ to it — the project holds no pipeline code (D-186).
    interfaces so later milestones add to them without changing them."*
    Push back until the acceptance criteria say what you actually mean.
    The TPM reads the current frozen spec itself; you paste nothing.
+   **For a new app built architecture first (D-238):** before the first
+   freeze the TPM shows you the app's shape in plain words (its modules,
+   what each one does and owns). Approve it, or say what is wrong, before
+   the spec is written. You are approving the shape, not the code.
 3. **Verify.** When the TPM says the outbox is ready, the conductor runs
    `scripts/refreeze.sh --diff .tpm/outbox` to preview the delta and its
    hash, then applies it once preflight-green (D-121, auto-apply — no

@@ -310,6 +310,12 @@ specified or they drift. The system absorbs this structurally:
   rejects any plan where a task names more than one file, two tasks share a
   file, or a task lacks an acceptance signal (mapped frozen tests or a
   `smoke_check`). Multi-file work must be split into dependent tasks.
+- **When the app has a designed architecture (D-238), each module's
+  interface is checked at its own task.** The TPM designs the modules in the
+  standing ERD (`## Modules`) and freezes their exported names in
+  `contracts.modules`; after the coder writes a module, the shell fails the
+  attempt if a promised name is missing, before any test runs. A broken seam
+  surfaces at the module that broke it, not as failures in every caller.
 - **Every brief the EM writes must be self-contained**: exact file path,
   exact signatures, exact inputs/outputs, the contract ids it implements.
   Zero inference gaps — if executing the brief correctly requires the coder

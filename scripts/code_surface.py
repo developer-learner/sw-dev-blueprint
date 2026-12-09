@@ -19,6 +19,14 @@ earlier wiring from `app.js`. The coder had only its brief and its own file.
 
 Read-only and best-effort: an unparseable file yields nothing (the prompt
 simply lacks the hint), never an error that blocks a task.
+
+A third view is evidence for a gate, not a hint (D-238):
+
+  exports <file>     the exact names a JavaScript or Python module exports,
+                     one per line ("default" for a default export, "*" for
+                     a star re-export). Exit 3 when the file cannot be read
+                     or parsed, so the module gate can say so instead of
+                     reporting every contracted name missing.
 """
 
 from __future__ import annotations
@@ -137,9 +145,122 @@ def surface(kind: str, path: Path) -> list[str]:
     return []
 
 
+# --- D-238: exact exported names, for the module gate --------------------
+# The views above are hints for a prompt; this one is evidence for a gate,
+# so it reports what it cannot read (None) instead of an empty list, and
+# names a star re-export "*" rather than guessing what it carries.
+
+_JS_LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
+_JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_JS_EXPORT_DECL = re.compile(
+    r"^\s*export\s+(?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)",
+    re.MULTILINE)
+_JS_EXPORT_VARS = re.compile(r"^\s*export\s+(?:const|let|var)\s+([^;\n]*)",
+                             re.MULTILINE)
+_JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]*)\}", re.DOTALL)
+_JS_EXPORT_DEFAULT = re.compile(r"^\s*export\s+default\b", re.MULTILINE)
+_JS_EXPORT_STAR = re.compile(r"^\s*export\s*\*\s*from\b", re.MULTILINE)
+
+
+def _js_declarator_names(decls: str) -> list[str]:
+    """`a = 1, b = f(x, y)` -> [a, b]: split on commas outside brackets."""
+    names, depth, start = [], 0, 0
+    for i, ch in enumerate(decls + ","):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            m = re.match(r"\s*([A-Za-z_$][\w$]*)", decls[start:i])
+            if m:
+                names.append(m.group(1))
+            start = i + 1
+    return names
+
+
+def js_export_names(text: str) -> list[str]:
+    text = _JS_LINE_COMMENT.sub("", _JS_BLOCK_COMMENT.sub("", text))
+    names = set(_JS_EXPORT_DECL.findall(text))
+    for decls in _JS_EXPORT_VARS.findall(text):
+        names.update(_js_declarator_names(decls))
+    for body in _JS_EXPORT_LIST.findall(text):
+        for item in body.split(","):
+            parts = item.split()
+            if parts:
+                names.add(parts[-1])          # `a as b` exports b
+    if _JS_EXPORT_DEFAULT.search(text):
+        names.add("default")
+    if _JS_EXPORT_STAR.search(text):
+        names.add("*")
+    return sorted(names)
+
+
+def _py_bound_names(stmts: list[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for node in stmts:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            if isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.If):
+            names |= _py_bound_names(node.body) | _py_bound_names(node.orelse)
+        elif isinstance(node, ast.Try):
+            names |= _py_bound_names(node.body) | _py_bound_names(node.orelse)
+            names |= _py_bound_names(node.finalbody)
+            for handler in node.handlers:
+                names |= _py_bound_names(handler.body)
+    return names
+
+
+def py_export_names(text: str) -> list[str] | None:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "__all__"):
+            try:
+                return sorted(str(n) for n in ast.literal_eval(node.value))
+            except ValueError:
+                break
+    return sorted(n for n in _py_bound_names(tree.body) if not n.startswith("_"))
+
+
+def export_names(path: Path) -> list[str] | None:
+    """The names a module exports, or None when it cannot be read."""
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if path.suffix == ".py":
+        return py_export_names(text)
+    if path.suffix in JS_SUFFIXES:
+        return js_export_names(text)
+    return None
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "exports":
+        names = export_names(Path(argv[1]))
+        if names is None:
+            print(f"code_surface: cannot read the exports of {argv[1]}",
+                  file=sys.stderr)
+            return 3
+        print("\n".join(names))
+        return 0
     if len(argv) != 2 or argv[0] not in ("interface", "keep"):
-        print("usage: code_surface.py <interface|keep> <file>", file=sys.stderr)
+        print("usage: code_surface.py <interface|keep|exports> <file>",
+              file=sys.stderr)
         return 2
     print("\n".join(surface(argv[0], Path(argv[1]))))
     return 0

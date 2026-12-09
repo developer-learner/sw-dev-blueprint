@@ -1715,6 +1715,45 @@ smoke_gate() {
   pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"
 }
 
+# BEGIN module gate (selftest extracts this function)
+# module_gate <file> — D-238: the architecture froze each module's exported
+# names in contracts.modules; after the coder writes a module, check it
+# really exports every one before its tests run. A missing name fails the
+# attempt with the name stated (catch: module-contract), so the retry knows
+# the exact seam to fix; extra exports only warn. Everything M2: app.js
+# called moveDayToPast, which store.js never exported, and the slip surfaced
+# as dozens of browser failures at the last task.
+module_gate() {
+  local file="$1" contracted actual rc
+  contracted=$(python3 -c '
+import json, sys
+spec = (json.load(open("scripts/.approved/contracts.json")).get("modules") or {}).get(sys.argv[1])
+if spec:
+    print("\n".join(spec.get("exports") or []))
+' "$file") || contracted=""
+  [ -n "$contracted" ] || return 0
+  actual=$(python3 "$PLANE_DIR/scripts/code_surface.py" exports "$file" 2>/dev/null) && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot read the exports of $file — it does not parse; it must export: $(printf '%s' "$contracted" | tr '\n' ' ')"
+    return 0
+  fi
+  local missing extra
+  missing=$(comm -23 <(printf '%s\n' "$contracted" | sort -u) <(printf '%s\n' "$actual" | sort -u) | tr '\n' ' ' | sed 's/ $//')
+  extra=$(comm -13 <(printf '%s\n' "$contracted" | sort -u) <(printf '%s\n' "$actual" | grep -vx '\*' | sort -u) | tr '\n' ' ' | sed 's/ $//')
+  if [ -n "$extra" ]; then
+    echo "WARNING (D-238): $file exports names the architecture does not list: $extra" >&2
+  fi
+  [ -n "$missing" ] || return 0
+  if printf '%s\n' "$actual" | grep -qx '\*'; then
+    echo "WARNING (D-238): $file re-exports with 'export *'; cannot confirm it provides: $missing" >&2
+    return 0
+  fi
+  pass=0; task_catch="module-contract"
+  evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
+}
+# END module gate
+
 coder_instr() {
   local file="$1" brief="$2"
   # D-59: existing files are EDITED via anchored blocks, never retyped —
@@ -3001,8 +3040,11 @@ while :; do
           ;;
       esac
     fi
+    # D-238: the module's frozen interface, before its tests (cheap, and a
+    # missing export names the seam instead of failing every caller's test).
+    [ "$pass" = "1" ] && [ "$no_edit" != "1" ] && module_gate "$file"
     if [ "$pass" != "1" ]; then
-      :  # lint evidence set above; skip tests — the retry re-runs them
+      :  # lint/module evidence set above; skip tests — the retry re-runs them
     elif [ "${#mapped[@]}" -gt 0 ]; then
       # Task-scoped mypy applies only to a Python task file; a JS/HTML/CSS
       # coder file has no mypy target, so run its mapped tests WITHOUT
