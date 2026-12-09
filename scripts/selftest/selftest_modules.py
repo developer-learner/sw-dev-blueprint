@@ -182,3 +182,82 @@ def test_exports_cli(tmp_path):
                         "exports", str(tmp_path / "bad.py")],
                        capture_output=True, text=True)
     assert r.returncode == 3, r
+
+
+# --- orchestrate.sh module_gate: the per-task interface check ----------------
+
+ORCHESTRATE = SCRIPTS / "orchestrate.sh"
+
+
+def _module_gate(tmp_path, modules, file, text):
+    body = ORCHESTRATE.read_text()
+    start = body.index("# BEGIN module gate")
+    fn = body[start:body.index("# END module gate")]
+    approved = tmp_path / "scripts" / ".approved"
+    approved.mkdir(parents=True)
+    (approved / "contracts.json").write_text(json.dumps({"modules": modules}))
+    target = tmp_path / file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+    script = (f"set -euo pipefail\nPLANE_DIR={SCRIPTS.parent}\n{fn}\n"
+              f"pass=1; evidence=''; task_catch=''\nmodule_gate {file}\n"
+              "printf 'pass=%s\\ncatch=%s\\nevidence=%s\\n' "
+              "\"$pass\" \"$task_catch\" \"$evidence\"\n")
+    return subprocess.run(["bash", "-c", script], cwd=tmp_path,
+                          capture_output=True, text=True)
+
+
+def test_module_gate_passes_when_every_contracted_name_is_exported(tmp_path):
+    r = _module_gate(tmp_path, {"src/store.js": {"exports": ["listTasks"]}},
+                     "src/store.js", "export function listTasks() {}\n")
+    assert r.returncode == 0, r.stderr
+    assert "pass=1" in r.stdout and "catch=\n" in r.stdout, r.stdout
+
+
+def test_module_gate_fails_the_attempt_naming_the_missing_export(tmp_path):
+    """Everything M2: app.js called moveDayToPast, which store.js did not
+    export. The gate names it at the store's own task."""
+    r = _module_gate(
+        tmp_path, {"src/store.js": {"exports": ["listTasks", "moveDayToPast"]}},
+        "src/store.js", "export function listTasks() {}\nfunction moveDayToPast() {}\n")
+    assert r.returncode == 0, r.stderr
+    assert "pass=0" in r.stdout and "catch=module-contract" in r.stdout, r.stdout
+    assert "does not export moveDayToPast" in r.stdout, r.stdout
+    assert "listTasks" not in r.stdout.split("evidence=")[1].split("does not")[1], r.stdout
+
+
+def test_module_gate_warns_on_extra_exports(tmp_path):
+    r = _module_gate(tmp_path, {"src/store.js": {"exports": ["a"]}},
+                     "src/store.js", "export const a = 1, helper = 2;\n")
+    assert "pass=1" in r.stdout, r.stdout
+    assert "WARNING" in r.stderr and "helper" in r.stderr, r.stderr
+
+
+def test_module_gate_ignores_files_without_a_module_contract(tmp_path):
+    r = _module_gate(tmp_path, {"src/other.js": {"exports": ["x"]}},
+                     "src/store.js", "export function y() {}\n")
+    assert "pass=1" in r.stdout and r.stderr == "", (r.stdout, r.stderr)
+
+
+def test_module_gate_reports_an_unreadable_module(tmp_path):
+    r = _module_gate(tmp_path, {"src/store.py": {"exports": ["a"]}},
+                     "src/store.py", "def a(:\n")
+    assert "pass=0" in r.stdout and "catch=module-contract" in r.stdout, r.stdout
+    assert "cannot read the exports" in r.stdout, r.stdout
+
+
+def test_module_gate_cannot_verify_through_a_star_reexport(tmp_path):
+    """`export *` may carry the name; the gate cannot tell, so it warns."""
+    r = _module_gate(tmp_path, {"src/index.js": {"exports": ["a", "b"]}},
+                     "src/index.js", "export * from './x.js';\nexport function a() {}\n")
+    assert "pass=1" in r.stdout, r.stdout
+    assert "WARNING" in r.stderr and "b" in r.stderr, r.stderr
+
+
+def test_module_gate_runs_before_the_mapped_tests():
+    body = ORCHESTRATE.read_text()
+    loop = body[body.index("task_catch=\"\"   # D-207"):]
+    gate = loop.index('module_gate "$file"')
+    tests = loop.index('elif [ "${#mapped[@]}" -gt 0 ]; then')
+    lint = loop.index('task_catch="lint-changed"')
+    assert lint < gate < tests
