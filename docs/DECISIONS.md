@@ -23,8 +23,7 @@
 
 ## D-238 — 2026-12-09 — Architecture first: an app's modules are designed, frozen, and checked at their own step
 
-**Status:** PROPOSED for the CEO 2026-12-09. Nothing is built until it is
-approved. Light version of `docs/proposals/architecture-first-2026-12-06.md`
+**Status:** APPROVED by the CEO 2026-12-09 (after review of PR #6). Light version of `docs/proposals/architecture-first-2026-12-06.md`
 (items 1, 5 and 6), run as option A of
 `docs/proposals/architecture-first-pilot-2026-12-06.md`.
 
