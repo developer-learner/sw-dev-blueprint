@@ -799,7 +799,7 @@ as the canonical build context; un-guarding the sandbox files in
 
 **Evidence:** Six new tests (lane-scoped delta, whole-lane fallback, task-file must be lane `.py`, `.gate-paths` parse incl. refusals, nested-rootdir frame pointer); seven planted defects all killed; full suite green.
 
-**Do not suggest:** re-adding a fixed `src/` anywhere in the gate path (check-spec-delta's D-120 route/schema file pin still expects `src/` and is untouched: no adopted app freezes routes yet).
+**Do not suggest:** re-adding a fixed `src/` anywhere in the gate path (D-120 also uses the configured build lane as of 2026-12-10).
 
 ## D-212 — 2026-10-08 — Existing-suite regression evidence at milestone success (report-only)
 
@@ -2415,6 +2415,11 @@ Rule 3 sign-off given after review of PR #5).
 **Do not suggest:** Re-adding a y/N prompt or hash-bound `--approve` to refreeze.sh (die-on-use is the removal's regression guard); treating `--diff` as an approval gate (it is a preview only); moving the human gate into orchestrate.sh (the CEO ruling applies to the diff, wherever it is shown).
 
 ## D-120 — 2026-08-06 — The EM's contracts context is the milestone slice: pinned entries for in-scope files, trimmed at plan time
+
+**Amendment (2026-12-10):** The owning Python file for a new or changed route, schema, or error must be inside the project's configured build directory. The default remains `src/`. The freeze rejects out-of-lane and noncanonical paths.
+
+**Status:** APPROVED by the CEO 2026-12-10 (configured-layout fix).
+
 
 > **Superseded in part by D-135 (2026-08-12):** the one-line `out_of_scope` index described below — and defended in this entry's *Do not suggest* — was removed; out-of-inventory pins are now hard-cut. The pin gate and the always-ship-unpinned carry remain fully in force.
 

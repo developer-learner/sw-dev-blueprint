@@ -1147,6 +1147,20 @@ def test_spec_delta_new_pinned_entry_passes_pin_gate(delta_repo):
     assert r.returncode == 0, r.stderr
 
 
+@pytest.mark.parametrize("pin,valid", [
+    ("app/a.py", True), ("src/a.py", False), ("app/../a.py", False),
+    ("app/a.js", False), ("application/a.py", False),
+])
+def test_spec_delta_pin_uses_configured_source_folder(delta_repo, pin, valid):
+    repo, approved, staging = delta_repo
+    (repo / ".gate-paths").write_text("build=./app/\n")
+    _stage_pinned_delta(staging, [{"id": "route:GET /a", "file": pin}])
+    result = run_spec_delta(staging, approved, repo)
+    assert result.returncode == (0 if valid else 1), result.stderr
+    if not valid:
+        assert "app/...py path" in result.stderr
+
+
 def test_spec_delta_new_unpinned_entry_fails_pin_gate(delta_repo):
     """A new or changed entry without a file pin defeats the slice: the EM
     would silently lose the entry's body when files outside the milestone

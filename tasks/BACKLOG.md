@@ -40,12 +40,6 @@
 **Rough size:** rides the next milestone
 **Depends on:** a run that naturally hits it
 
-### check-spec-delta: route/schema file pins still assume `src/`
-**Priority:** P3
-**Why:** D-120's pin check (`check-spec-delta.py`) requires `src/...py`; an adopted app with another layout (rich: `rich/`) that freezes routes or schemas would be refused. D-213 moved the type gate to the `.gate-paths` lane; this is the one remaining `src/` assumption in a gate.
-**Rough size:** Small
-**Depends on:** —
-
 ### Widened tests as verdict-only in synthesis (deferred option b, vortex v49 review)
 **Priority:** P3
 **Why:** synthesis would need pins only for tests whose own function changed, and run infra-widened siblings in the verdict like D-188's dependents, so freeze and plan agree by construction. Needs the DELTA to record widened tests separately from changed ones; inferring it from missing pins would recreate testchat v99 (an unpinned NEW test silently dropped). Check against `milestone_scope_ids`' "the mapping NEVER trims" and D-140's runnable scope. D-224's preview covers the practical gap meanwhile.
