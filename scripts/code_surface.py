@@ -150,16 +150,20 @@ def surface(kind: str, path: Path) -> list[str]:
 # so it reports what it cannot read (None) instead of an empty list, and
 # names a star re-export "*" rather than guessing what it carries.
 
-_JS_LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
-_JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+# Consume literals and comments together so comment delimiters inside a
+# string cannot hide code and example exports in prose cannot satisfy a pin.
+_JS_NON_CODE = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""",
+    re.DOTALL,
+)
 _JS_EXPORT_DECL = re.compile(
-    r"^\s*export\s+(?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)",
+    r"(?:^|(?<=[;}]))\s*export\s+(?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)",
     re.MULTILINE)
-_JS_EXPORT_VARS = re.compile(r"^\s*export\s+(?:const|let|var)\s+([^;\n]*)",
+_JS_EXPORT_VARS = re.compile(r"(?:^|(?<=[;}]))\s*export\s+(?:const|let|var)\s+([^;\n]*)",
                              re.MULTILINE)
 _JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]*)\}", re.DOTALL)
-_JS_EXPORT_DEFAULT = re.compile(r"^\s*export\s+default\b", re.MULTILINE)
-_JS_EXPORT_STAR = re.compile(r"^\s*export\s*\*\s*from\b", re.MULTILINE)
+_JS_EXPORT_DEFAULT = re.compile(r"(?:^|(?<=[;}]))\s*export\s+default\b", re.MULTILINE)
+_JS_EXPORT_STAR = re.compile(r"(?:^|(?<=[;}]))\s*export\s*\*\s*from\b", re.MULTILINE)
 
 
 def _js_declarator_names(decls: str) -> list[str]:
@@ -179,7 +183,7 @@ def _js_declarator_names(decls: str) -> list[str]:
 
 
 def js_export_names(text: str) -> list[str]:
-    text = _JS_LINE_COMMENT.sub("", _JS_BLOCK_COMMENT.sub("", text))
+    text = _JS_NON_CODE.sub(lambda m: "\n" * m[0].count("\n") or " ", text)
     names = set(_JS_EXPORT_DECL.findall(text))
     for decls in _JS_EXPORT_VARS.findall(text):
         names.update(_js_declarator_names(decls))

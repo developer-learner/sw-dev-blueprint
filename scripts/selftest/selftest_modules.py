@@ -226,6 +226,18 @@ def test_module_gate_fails_the_attempt_naming_the_missing_export(tmp_path):
     assert "listTasks" not in r.stdout.split("evidence=")[1].split("does not")[1], r.stdout
 
 
+def test_module_gate_ignores_export_example_in_string(tmp_path):
+    result = _module_gate(tmp_path, {"store.js": {"exports": ["save"]}},
+                          "store.js", 'const note = "export { save }";')
+    assert result.returncode == 0 and "does not export save" in result.stdout
+
+
+def test_module_gate_reads_two_exports_on_one_line(tmp_path):
+    result = _module_gate(tmp_path, {"store.js": {"exports": ["load", "save"]}},
+                          "store.js", "export const load = 1; export const save = 2;")
+    assert result.returncode == 0 and "pass=1" in result.stdout
+
+
 def test_module_gate_warns_on_extra_exports(tmp_path):
     r = _module_gate(tmp_path, {"src/store.js": {"exports": ["a"]}},
                      "src/store.js", "export const a = 1, helper = 2;\n")
