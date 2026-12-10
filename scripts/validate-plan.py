@@ -2063,16 +2063,18 @@ def _exercises_asset(test_file, asset_names, imports_by_file):
     return any(name in text for name in asset_names)
 
 
-def cmd_verdict_only_ids():
-    current = set(NODEIDS.read_text().splitlines())
-    # Use current collection spellings when a case family was relabeled by
-    # a later freeze. Running surviving siblings is conservative.
+def verdict_only_ids(nodeids):
+    # If a later freeze relabels the family, run all surviving spellings.
     families = {_id_family(node) for path in active_delta_paths()
                 for node in load_json(path, "active milestone delta").get("verdict_only_tests", [])}
-    for node in sorted(current):
-        if _id_family(node) in families:
-            print(node)
-    return 0
+    return {node for node in nodeids if _id_family(node) in families}
+
+
+def cmd_verdict_only_ids():
+    plan = load_json(PLAN, "plan")
+    mapped = {node for task in plan["tasks"] for node in task["tests"]}
+    for node in sorted(verdict_only_ids(NODEIDS.read_text().splitlines()) - mapped):
+        print(node)
 
 
 def cmd_dependent_ids():
@@ -2101,7 +2103,7 @@ def cmd_dependent_ids():
     nodeids = [line.strip() for line in NODEIDS.read_text().splitlines()
                if line.strip()]
     try:
-        ids = dependent_node_ids(task_files, nodeids, mapped)
+        ids = dependent_node_ids(task_files, nodeids, mapped | verdict_only_ids(nodeids))
     except DependentLookupError as exc:
         print(f"dependent-ids: uncertain — {exc}", file=sys.stderr)
         return 1

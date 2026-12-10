@@ -3230,20 +3230,14 @@ print('\n'.join(ids))")
   if [ -n "${PLANE_DIR:-}" ] && [ -f "${PLANE_DIR:-}/scripts/validate-plan.py" ]; then
     if widened=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --verdict-only-ids); then
       while IFS= read -r _wid; do
-        [ -n "$_wid" ] || continue
-        if ! printf '%s\n' ${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} | grep -Fx -- "$_wid" >/dev/null; then
-          VERDICT_IDS+=("$_wid")
-        fi
+        [ -n "$_wid" ] && VERDICT_IDS+=("$_wid")
       done <<< "$widened"
     else
       DEP_LOOKUP="uncertain"
     fi
     if dep_out=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --dependent-ids 2>&1); then
       while IFS= read -r _did; do
-        [ -n "$_did" ] || continue
-        if ! printf '%s\n' ${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} | grep -Fx -- "$_did" >/dev/null; then
-          DEP_IDS+=("$_did")
-        fi
+        [ -n "$_did" ] && DEP_IDS+=("$_did")
       done <<< "$dep_out"
     else
       DEP_LOOKUP="uncertain"
