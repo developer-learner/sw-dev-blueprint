@@ -19,14 +19,20 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**Feature:** frontend-milestone hardening from the Everything M2 build
-(D-226..D-237), on PR #4 (`fix/tpm-pack-role-from-plane`, CI green, awaiting
-CEO review), with freeze-gate backlog fixes stacked on PR #5
-(`fix/freeze-gate-backlog`). Waiting on the CEO: merge #4 then #5, and a
-decision on the four uncommitted proposals in `docs/proposals/`
-(architecture first, its pilot plan, capable local models, the UI-app
-blueprint). Earlier tracks: security hardening plan (D-189..D-202), T7
-provenance (M2b parked), T11 rich-adoption (v1 landed).
+**Release status (2026-12-10).** PRs #4 and #5 merged. The local branch
+`fix/configured-source-pins` contains the PR #6 export-reader fix, configured
+source-folder support, shared-setup verdict coverage (D-239), and verification
+of individual test retirements (D-240). Both December 6 proposals are archived.
+No app milestone is scheduled.
+
+**Verification.** At code commit `0bd9b57`, the complete local suite reported
+894 passed and 40 failed. All 40 also failed on the unchanged PR #6 baseline
+(`6cb9fed`) in this environment. Local socket creation, GPG signing-agent
+access and process inspection were restricted. Python lint, shell checks and
+manifest verification passed. GitHub DNS was unavailable. Publishing and
+a green CI run on the fixed commits are still pending. The three observations
+in `tasks/BACKLOG.md` await a real milestone.
+
 **Frozen spec version:** n/a — the template's own files mutate via its normal
 commits, not `refreeze.sh` (children's specs still freeze there)
 
