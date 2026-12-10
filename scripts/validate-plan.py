@@ -2162,6 +2162,7 @@ def cmd_affected(delta_paths):
             delta.get("changed_tests", []),
             delta.get("changed_tests_granularity", "file"), current_ids)
         invalidation_ids = set(slice_ids) | set(delta.get("retired_tests", []))
+        invalidation_ids.update(delta.get("unconfirmed_cases", []))
         if "retired_tests" not in delta:
             invalidation_ids |= set(delta.get("changed_tests", [])) - current_ids
         hit.update(_hit_task_ids(
@@ -2312,7 +2313,7 @@ def _is_planning_only_delta(delta):
     """A freeze that changes no file, test or contract: its briefs are a
     restatement for the plan, never new work (the B3 synthesis rule)."""
     return not any(delta.get(key) for key in (
-        "changed_files", "changed_tests", "retired_tests", "verdict_only_tests",
+        "changed_files", "changed_tests", "retired_tests", "unconfirmed_cases", "verdict_only_tests",
         "changed_contract_ids",
     ))
 
@@ -2867,6 +2868,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
             mapping, d.get("changed_files", []), d.get("changed_tests", []),
             d.get("changed_tests_granularity", "file"), current_ids)
         invalidation_ids = set(slice_ids) | set(d.get("retired_tests", []))
+        invalidation_ids.update(d.get("unconfirmed_cases", []))
         if "retired_tests" not in d:
             invalidation_ids |= set(d.get("changed_tests", [])) - current_ids
         hit |= _hit_task_ids(tasks, d, sorted(invalidation_ids))

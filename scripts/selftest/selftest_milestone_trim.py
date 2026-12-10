@@ -113,6 +113,31 @@ def test_delta_producer_snapshots_empty_inventory_and_retired_tests(
         "tests/test_old.py::test_retired"]
 
 
+def test_unconfirmed_cases_keep_invalidation_until_collection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    approved = Path("scripts/.approved")
+    approved.mkdir(parents=True)
+    state = Path(".pipeline-state")
+    state.mkdir()
+    file = "tests/test_store.py"
+    family = file + "::test_save"
+    a, b = family + "[a]", family + "[b]"
+    (state / "refreeze-old-nodeids").write_text(a + "\n" + b + "\n")
+    (state / "refreeze-changed-files").write_text(file)
+    (state / "refreeze-removed-files").write_text("")
+    (state / "refreeze-changed-contracts").write_text("")
+    for collected, ids, retired, unknown in [
+        ("", family, [], [a, b]), (file, a, [b], []), (file, a + "\n" + b, [], []),
+    ]:
+        (state / "refreeze-collected-files").write_text(collected)
+        nodes = approved / "test-nodeids"
+        nodes.write_text(ids)
+        refreeze_delta.main(["refreeze_delta.py", "2", str(nodes), "0"])
+        delta = json.loads((approved / "DELTA-v2.json").read_text())
+        assert delta["retired_tests"] == retired
+        assert delta["unconfirmed_cases"] == unknown
+
+
 def test_active_inventory_and_instruction_packet_union_only_active_freezes(
     tmp_path, monkeypatch,
 ):

@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-240 — 2026-12-10 — Verify individual test cases before recording retirement
+
+A successful pytest collection supplies exact case IDs. When suite collection
+fails or returns too few IDs, retry edited files with previously collected
+parameter cases individually in the sandbox. If collection still fails and
+only a bare family is visible, record its missing individual cases as
+unconfirmed. Keep the same conservative task invalidation and freeze handling
+for these cases until there is evidence. A completed collection that loses
+a case, or removal of the file, still records retirement.
+
 ## D-239 — 2026-12-10 — Run shared-setup siblings in the milestone verdict
 
 **Status:** APPROVED by the CEO 2026-12-10 (reopened deferred backlog fixes).

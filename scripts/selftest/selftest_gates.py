@@ -7142,6 +7142,33 @@ def test_refreeze_diff_accepts_import_widened_unpinned_siblings(freezable_repo):
     assert warned == [], combined
 
 
+@pytest.mark.parametrize("per_file_collects", [True, False])
+def test_refreeze_recovers_cases_when_suite_collection_fails(freezable_repo, per_file_collects):
+    repo = freezable_repo
+    approved = repo / "scripts/.approved"
+    file = "tests/test_carried.py"
+    family = file + "::test_carried"
+    original = "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_carried(x):\n    assert x\n"
+    (repo / file).write_text(original)
+    (approved / "test-nodeids").write_text(f"{family}[1]\n{family}[2]\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "existing cases"], cwd=repo, check=True)
+    (approved / "incoming" / file).write_text("# revised comment\n" + original)
+    sandbox = repo / "scripts/sandbox-run.sh"
+    stub = sandbox.read_text()
+    stub = stub.replace('exec "$@"', 'if [[ "$*" == *"--collect-only"* ]]; then\n'
+                        '  if [[ "$2" == "tests/" ]]; then echo "tests/fake.py::partial"; exit 2; fi\n'
+                        + ('' if per_file_collects else '  exit 2\n')
+                        + 'fi\nexec "$@"')
+    sandbox.write_text(stub)
+    result = _run_refreeze_install(repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    assert delta["retired_tests"] == []
+    assert delta["unconfirmed_cases"] == ([] if per_file_collects else [family + "[1]", family + "[2]"])
+    assert "tests/fake.py" not in (approved / "test-nodeids").read_text()
+
+
 @pytest.mark.parametrize("stage_contracts", [True, False])
 def test_refreeze_pin_gate_reads_standing_pins(freezable_repo, stage_contracts):
     """D-134 backlog (vortex v49 review): refreeze passed only the STAGED

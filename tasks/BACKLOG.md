@@ -40,12 +40,6 @@
 **Rough size:** rides the next milestone
 **Depends on:** a run that naturally hits it
 
-### Relabeled ids in a changed test file are recorded as retired (deferred option d)
-**Priority:** P3
-**Why:** D-124's relabel guard scopes retirements only for byte-identical files; vortex v49 recorded three `test_unsynthesizable_models_raise_with_a_reason[...]` cases as retired when AST fallback froze the bare family. False retirement only over-invalidates (conservative), but it also makes a delta non-planning-only (`validate-plan.py` ~2449), which turns a brief-only repair into an appending freeze. Do NOT suppress whenever the family survives: `[a],[b]` -> `[a]` is a real deletion an AST-fallback snapshot cannot rule out (both reviewers).
-**Rough size:** Medium
-**Depends on:** a way to know which cases survived (pytest collection at freeze)
-
 ### D-224 preview limits
 **Priority:** P3
 **Why:** the preview checks only THIS freeze's changed tests and reads pins from the staged ERD-DELTA plus contracts, not earlier ERD-DELTAs of the same milestone (possible false warning); ids come from static collection, so runtime-generated tests escape it. Revisit if either shows up in a run.

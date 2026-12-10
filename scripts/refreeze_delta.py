@@ -457,6 +457,18 @@ def main(argv: list[str]) -> int:
     siblings = verdict_only_tests(old_nodeids, changed_tests, old_sources, new_sources)
     changed_tests = sorted(set(changed_tests) - siblings)
 
+    # Old callers that supplied no collection metadata keep legacy behavior.
+    evidence = Path(".pipeline-state/refreeze-collected-files")
+    uncertain = []
+    if evidence.is_file():
+        collected_files = set(evidence.read_text().splitlines())
+        for node in retired_tests:
+            file = node.split("::", 1)[0]
+            if (file not in removed_files and file not in collected_files
+                    and node != family_of(node) and family_of(node) in new_nodeids):
+                uncertain.append(node)
+        retired_tests = sorted(set(retired_tests) - set(uncertain))
+
     # D-86: the TPM's own scope declaration. Until D-86 this was hardcoded [],
     # so the coder's editable set was reachable only through the EM's test
     # mapping — scope, a containment boundary, set implicitly by the mid tier.
@@ -476,6 +488,7 @@ def main(argv: list[str]) -> int:
         "changed_tests": changed_tests,
         "retired_tests": retired_tests,
         "verdict_only_tests": sorted(siblings),
+        "unconfirmed_cases": uncertain,
         "changed_tests_granularity": "function",
         "changed_files": declared_files,
         "inventory_files": inventory_files,
