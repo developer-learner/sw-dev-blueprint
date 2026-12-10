@@ -11421,7 +11421,7 @@ def test_oracle_gap_group1_pins_mutated_values():
 
     # refreeze_delta.py — D-140 notice condition (mutant dropped `not`)
     src = (SCRIPTS / "refreeze_delta.py").read_text()
-    assert 'if not (delta["changed_contract_ids"] or changed_tests or inventory_files):' in src
+    assert 'if not (delta["changed_contract_ids"] or changed_tests or siblings or inventory_files):' in src
 
 
 def test_engineering_constitution_projections_are_delivered():
