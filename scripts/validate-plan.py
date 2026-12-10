@@ -2063,6 +2063,18 @@ def _exercises_asset(test_file, asset_names, imports_by_file):
     return any(name in text for name in asset_names)
 
 
+def cmd_verdict_only_ids():
+    current = set(NODEIDS.read_text().splitlines())
+    # Use current collection spellings when a case family was relabeled by
+    # a later freeze. Running surviving siblings is conservative.
+    families = {_id_family(node) for path in active_delta_paths()
+                for node in load_json(path, "active milestone delta").get("verdict_only_tests", [])}
+    for node in sorted(current):
+        if _id_family(node) in families:
+            print(node)
+    return 0
+
+
 def cmd_dependent_ids():
     """Print dependent_node_ids for the current plan and frozen node-ids (one
     per line). Exit 0 with no output when the selection is certain and
@@ -2300,7 +2312,7 @@ def _is_planning_only_delta(delta):
     """A freeze that changes no file, test or contract: its briefs are a
     restatement for the plan, never new work (the B3 synthesis rule)."""
     return not any(delta.get(key) for key in (
-        "changed_files", "changed_tests", "retired_tests",
+        "changed_files", "changed_tests", "retired_tests", "verdict_only_tests",
         "changed_contract_ids",
     ))
 
@@ -2592,7 +2604,7 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     carried test_mapping pins and the current inventory both count. Scope is
     THIS freeze's changed tests only: earlier freezes of the same milestone
     were previewed when they froze."""
-    from refreeze_delta import compute_test_delta, static_nodeids
+    from refreeze_delta import compute_test_delta, static_nodeids, verdict_only_tests
 
     root = Path(root)
     contracts = load_json(Path(contracts_path), "preview contracts")
@@ -2600,6 +2612,8 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     old_sources = {f: Path(f).read_text() for f in files if Path(f).is_file()}
     new_sources = {f: (root / f).read_text() for f in files if (root / f).is_file()}
     changed, _ = compute_test_delta(set(), current, set(files), set(), old_sources, new_sources)
+    old_ids = set(NODEIDS.read_text().splitlines()) if NODEIDS.exists() else set()
+    changed = sorted(set(changed) - verdict_only_tests(old_ids, changed, old_sources, new_sources))
     delta = {"changed_files": contracts.get("changed_files", []),
              "changed_tests": changed, "changed_tests_granularity": "function"}
     body = Path(erd).read_text() if Path(erd).is_file() else ""
@@ -3397,6 +3411,8 @@ def main(argv):
     if argv[0] == "--affected" and len(argv) >= 2:
         cmd_affected(argv[1:])
         return
+    if argv == ["--verdict-only-ids"]:
+        return cmd_verdict_only_ids()
     if argv[0] == "--dependent-ids" and len(argv) == 1:
         raise SystemExit(cmd_dependent_ids())
     if argv[0] == "--milestone-scope" and len(argv) >= 2:

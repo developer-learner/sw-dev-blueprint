@@ -7115,12 +7115,8 @@ def _run_refreeze_install(repo):
     )
 
 
-def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo):
-    """D-224 wiring, the vortex v49 shape through the real refreeze.sh: a
-    module-level edit plus one pinned body edit widens the delta to the whole file.
-    D-134's pin gate passes (only the edited function must pin), and the
-    preview names each sibling synthesis would refuse, before anything is
-    applied. Warning only: the preview still completes green."""
+def test_refreeze_diff_accepts_import_widened_unpinned_siblings(freezable_repo):
+    """Shared-setup siblings ride the verdict without an owner."""
     repo = freezable_repo
     carried = repo / "tests" / "test_carried.py"
     body = "".join(f"def test_{n}():\n    assert True\n\n\n"
@@ -7143,10 +7139,7 @@ def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo)
     assert "PREVIEW ONLY — nothing was applied" in combined, combined
     warned = [ln for ln in r.stderr.splitlines()
               if ln.startswith("WARNING: synthesis ownership:")]
-    assert sorted(warned) == [
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_a: no ownership pin",
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_b: no ownership pin",
-    ], combined
+    assert warned == [], combined
 
 
 @pytest.mark.parametrize("stage_contracts", [True, False])

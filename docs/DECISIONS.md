@@ -21,6 +21,17 @@
 
 ## Decisions
 
+## D-239 — 2026-12-10 — Run shared-setup siblings in the milestone verdict
+
+**Status:** APPROVED by the CEO 2026-12-10 (reopened deferred backlog fixes).
+
+A shared fixture or import edit can affect every case in a file. A case
+already present under the same ID whose function is unchanged runs in the
+final verdict without requiring an additional owner. New cases, edited
+functions and files lacking comparable source retain conservative ownership.
+Earlier deltas keep their original behavior. Separate the two sets at freeze
+time so a missing owner can never be used as evidence that a test is unchanged.
+
 ## D-238 — 2026-12-09 — Architecture first: an app's modules are designed, frozen, and checked at their own step
 
 **Status:** APPROVED by the CEO 2026-12-09 (after review of PR #6). Light version of `docs/proposals/architecture-first-2026-12-06.md`
