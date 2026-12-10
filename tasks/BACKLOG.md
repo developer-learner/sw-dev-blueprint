@@ -25,8 +25,7 @@
 
 ## Up Next
 
-> Reconciled 2026-12-09: in-flight work is PRs #4 and #5 (see CURRENT.md). The items
-> below ride the next real milestone (no clock) or are small.
+> Reviewed 2026-12-10. The remaining items need observations from a real milestone. No app run is scheduled.
 
 ### Confirm D-213..D-217 in a real milestone run
 **Priority:** P2
