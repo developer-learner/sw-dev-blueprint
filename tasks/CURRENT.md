@@ -25,7 +25,16 @@ source-folder support, shared-setup verdict coverage (D-239), and verification
 of individual test retirements (D-240). Both December 6 proposals are archived.
 No app milestone is scheduled.
 
-**Verification.** The operator ran the full suite on the Mac on December 12.
+**Local follow-up (2026-12-12, through c73248a).** Regression selection now
+covers relative imports, configured roots and indirect browser fixtures.
+Module checks cover Python bindings, local JavaScript star exports and
+restored or no-edit modules. Unresolved stars retain the existing warning.
+All 46 focused checks passed. The restricted full run passed 918 of 943.
+All 25 failures also reproduced at babafe2 in the same environment. No new
+failures were observed. The original missed regression now fails on the
+broken example and passes after repair. No live app or remote CI run.
+
+**Prior verification (babafe2).** The operator ran the full suite on the Mac on December 12.
 All 934 checks passed in 165.02 seconds. Plan and unsigned metadata tests now
 use isolated signing directories. The restricted runner still failed 25 checks
 that require local networking, signing or process inspection. Python lint,
