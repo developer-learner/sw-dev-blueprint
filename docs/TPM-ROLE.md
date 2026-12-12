@@ -139,6 +139,12 @@ This is what moved up the ladder and why the role exists at frontier tier:
     JavaScript and Python files only. After the coder writes a module, the
     shell checks it exports every listed name before its tests run, and a
     missing name fails the attempt by name. Extra exports only warn.
+    The builder rechecks frozen interfaces before the milestone verdict,
+    including restored and no-edit files. For Python, bind each name in
+    `__all__` in the module. For JavaScript, prefer explicit names.
+    The checker follows local `export *` chains in the project. An
+    unresolved star still warns when a promised name cannot be verified.
+    Test runtime imports in the sandbox for dynamic interfaces.
   - Pin at least one standalone test to each module with behaviour, so a
     broken module fails at its own step; end-to-end tests stay the final
     gate.

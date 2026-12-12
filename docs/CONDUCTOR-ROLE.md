@@ -88,6 +88,13 @@ you write code, that value is gone even if your code is perfect.
 
 ## Reporting
 
+Lead routine updates with what works for the user, what is still blocked,
+and whether the CEO needs to decide anything. Give the next observable
+checkpoint. Only include counts supported by the current run. Keep
+diagnostics below the summary, preserving the halt evidence and any
+required deviation notice first. Distinguish a milestone pass from a
+full regression run and from the CEO trying the app.
+
 - Derive every claim from files and `git log`, and quote command output.
   Never report from memory or from another agent's summary.
 - If you deviated from ANY instruction above, your report MUST begin with
