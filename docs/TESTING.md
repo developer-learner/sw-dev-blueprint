@@ -157,8 +157,12 @@ inputs is exactly how vortex v43 reached [success] with the full suite red.
 
 A non-Python inventory file (`app.js`, `index.html`, a stylesheet) has no
 import edge, so the import graph cannot see its tests. When the milestone
-touches one, every Playwright-importing test file and every test file that
-names the asset's basename join the dependent set (D-191 amendment).
+touches one, the selector checks browser fixtures, Playwright imports
+through helpers, and asset basenames in tests and ancestor conftests.
+For Python changes, it follows relative imports, absolute imports and
+aliases under configured build roots. It checks all matching files if
+roots share an import name. Dynamic loading can still hide dependencies.
+Use `--full-suite` for broader regression coverage.
 
 At freeze time, `refreeze.sh` prints an advisory warning for every editable
 `.js` file in `changed_files` that no test pins (`contracts.test_mapping` or

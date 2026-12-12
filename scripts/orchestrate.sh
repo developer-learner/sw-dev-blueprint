@@ -1715,6 +1715,72 @@ smoke_gate() {
   pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"
 }
 
+# BEGIN module gate (selftest extracts this function)
+# module_gate <file> — D-238: the architecture froze each module's exported
+# names in contracts.modules; after the coder writes a module, check it
+# really exports every one before its tests run. A missing name fails the
+# attempt with the name stated (catch: module-contract), so the retry knows
+# the exact seam to fix; extra exports only warn. Everything M2: app.js
+# called moveDayToPast, which store.js never exported, and the slip surfaced
+# as dozens of browser failures at the last task.
+module_gate() {
+  local file="$1" contracted actual rc
+  contracted=$(python3 -c '
+import json, sys
+modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+if not isinstance(modules, dict):
+    raise ValueError("invalid modules")
+if sys.argv[1] in modules:
+    names = modules[sys.argv[1]]["exports"]
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+        raise ValueError("invalid exports")
+    print("\n".join(names))
+' "$file") || {
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot read frozen contract for $file"
+    return 0
+  }
+  [ -n "$contracted" ] || return 0
+  actual=$(python3 "$PLANE_DIR/scripts/code_surface.py" exports "$file" 2>/dev/null) && rc=0 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot read the exports of $file — it does not parse; it must export: $(printf '%s' "$contracted" | tr '\n' ' ')"
+    return 0
+  fi
+  local missing extra
+  missing=$(comm -23 <(printf '%s\n' "$contracted" | sort -u) <(printf '%s\n' "$actual" | sort -u) | tr '\n' ' ' | sed 's/ $//')
+  extra=$(comm -13 <(printf '%s\n' "$contracted" | sort -u) <(printf '%s\n' "$actual" | grep -vx '\*' | sort -u) | tr '\n' ' ' | sed 's/ $//')
+  if [ -n "$extra" ]; then
+    echo "WARNING (D-238): $file exports names the architecture does not list: $extra" >&2
+  fi
+  [ -n "$missing" ] || return 0
+  if printf '%s\n' "$actual" | grep -qx '\*'; then
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot verify $missing in $file through export *; explicitly export the required names from their defining module"
+    return 0
+  fi
+  pass=0; task_catch="module-contract"
+  evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
+}
+# Restored tasks skip the task loop. Recheck the frozen interfaces together
+# before the verdict, including modules whose dependencies changed later.
+verify_frozen_modules() {
+  local files file pass=1 evidence="" task_catch=""
+  files=$(python3 -c '
+import json
+modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+if not isinstance(modules, dict):
+    raise ValueError("invalid modules")
+print("\n".join(modules))
+') || die "Cannot read frozen module contracts"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    module_gate "$file"
+    [ "$pass" = "1" ] || die "Frozen module requires TPM review: $evidence"
+  done <<< "$files"
+}
+# END module gate
+
 coder_instr() {
   local file="$1" brief="$2"
   # D-59: existing files are EDITED via anchored blocks, never retyped —
@@ -3001,8 +3067,14 @@ while :; do
           ;;
       esac
     fi
+    # D-238: the module's frozen interface, before its tests (cheap, and a
+    # missing export names the seam instead of failing every caller's test).
+    [ "$pass" = "1" ] && module_gate "$file"
+    if [ "$pass" != "1" ] && [ "$no_edit" = "1" ]; then
+      die "No-edit task $id requires TPM review: $evidence"
+    fi
     if [ "$pass" != "1" ]; then
-      :  # lint evidence set above; skip tests — the retry re-runs them
+      :  # lint/module evidence set above; skip tests — the retry re-runs them
     elif [ "${#mapped[@]}" -gt 0 ]; then
       # Task-scoped mypy applies only to a Python task file; a JS/HTML/CSS
       # coder file has no mypy target, so run its mapped tests WITHOUT
@@ -3136,6 +3208,7 @@ done
 
 # --- batch halt if anything escalated (batching goal: one operator round-trip) ---
 finalize_batch
+verify_frozen_modules
 
 # --- all tasks done -> feature verdict is the DELTA's mapped set (D-112) ---
 # A feature is judged by what it can touch: the verdict run re-executes the
@@ -3186,6 +3259,13 @@ print('\n'.join(ids))")
   DEP_IDS=()
   DEP_LOOKUP="ok"
   if [ -n "${PLANE_DIR:-}" ] && [ -f "${PLANE_DIR:-}/scripts/validate-plan.py" ]; then
+    if widened=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --verdict-only-ids); then
+      while IFS= read -r _wid; do
+        [ -n "$_wid" ] && VERDICT_IDS+=("$_wid")
+      done <<< "$widened"
+    else
+      DEP_LOOKUP="uncertain"
+    fi
     if dep_out=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --dependent-ids 2>&1); then
       while IFS= read -r _did; do
         [ -n "$_did" ] && DEP_IDS+=("$_did")

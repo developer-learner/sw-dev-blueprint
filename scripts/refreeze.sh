@@ -849,24 +849,38 @@ echo "  AST: $AST_COUNT node-ids"
 
 COLLECT_OUT=".pipeline-state/refreeze-collect.out"
 COLLECT_ERR=".pipeline-state/refreeze-collect.err"
-COLLECT_VIA="sandbox"
-# --rootdir=. (D-214): node-ids are repo-relative everywhere in the pipeline;
-# an app's own pytest config below the root (rich: tests/pytest.ini) would
-# otherwise make pytest report them relative to that directory.
-"$PLANE_DIR/scripts/sandbox-run.sh" -- pytest tests/ --rootdir=. --collect-only -q -p no:cacheprovider \
-  >"$COLLECT_OUT" 2>"$COLLECT_ERR" || true
-PYTEST_NODEIDS=$(grep '::' "$COLLECT_OUT" || true)
-PYTEST_COUNT=$(printf '%s\n' "$PYTEST_NODEIDS" | grep -c '::' || true)
-
-if [ "$PYTEST_COUNT" -gt "$AST_COUNT" ]; then
-  echo "  pytest: $PYTEST_COUNT node-ids via $COLLECT_VIA (>AST, using pytest — parametrized expansion)"
-  NODEIDS="$PYTEST_NODEIDS"
-elif [ "$PYTEST_COUNT" -eq "$AST_COUNT" ]; then
-  echo "  pytest: $PYTEST_COUNT node-ids via $COLLECT_VIA (matches AST, using pytest)"
-  NODEIDS="$PYTEST_NODEIDS"
+# A failed collector can emit a long partial list. Count alone cannot
+# establish which parameter cases survived in an edited file.
+collect_ids() {
+  "$PLANE_DIR/scripts/sandbox-run.sh" -- pytest "$1" --rootdir=. --collect-only -q -p no:cacheprovider \
+    >"$COLLECT_OUT" 2>"$COLLECT_ERR" || return 1
+  grep '^tests/.*::' "$COLLECT_OUT"
+}
+COLLECTED_FILES=".pipeline-state/refreeze-collected-files"
+: > "$COLLECTED_FILES"
+if PYTEST_NODEIDS=$(collect_ids tests/); then
+  PYTEST_COUNT=$(printf '%s\n' "$PYTEST_NODEIDS" | wc -l)
 else
-  echo "  pytest: $PYTEST_COUNT node-ids (<AST in sandbox — import errors likely, using static AST; tests were not run on the host)"
+  PYTEST_COUNT=0
+fi
+if [ "$PYTEST_COUNT" -ge "$AST_COUNT" ]; then
+  echo "  pytest: collected $PYTEST_COUNT node-ids via sandbox"
+  NODEIDS="$PYTEST_NODEIDS"
+  printf '%s\n' "$NODEIDS" | cut -d: -f1 | sort -u > "$COLLECTED_FILES"
+else
+  echo "  using static collection with sandbox verification of changed parameter cases"
   NODEIDS="$AST_NODEIDS"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # Retry only a file for which the static fallback loses recorded cases.
+    if printf '%s\n' "$OLD_NODEIDS" | awk -F '::' -v f="$f" '$1 == f && /\[/ {seen=1} END {exit !seen}'; then
+      if case_ids=$(collect_ids "$f"); then
+        remaining=$(printf '%s\n' "$NODEIDS" | awk -F '::' -v f="$f" '$1 != f && NF > 1')
+        NODEIDS=$(printf '%s\n' "$remaining" "$case_ids" | sed '/^$/d' | sort -u)
+        printf '%s\n' "$f" >> "$COLLECTED_FILES"
+      fi
+    fi
+  done <<< "$CHANGED_TEST_FILES"
 fi
 rm -f "$COLLECT_OUT" "$COLLECT_ERR"
 printf '%s\n' "$NODEIDS" > "$APPROVED/test-nodeids"
@@ -887,7 +901,7 @@ case " $CHANGED_DOCS " in *" contracts.json "*) CONTRACTS_STAGED=1 ;; esac
 # so it has a real producer test; the state files above are its inputs.
 python3 "$PLANE_DIR/scripts/refreeze_delta.py" "$NEW" "$APPROVED/test-nodeids" "$CONTRACTS_STAGED"
 rm -rf "$TMP/old-tests"
-rm -f "$TMP/refreeze-old-nodeids" "$TMP/refreeze-changed-files" "$TMP/refreeze-removed-files" "$TMP/refreeze-changed-contracts"
+rm -f "$COLLECTED_FILES" "$TMP/refreeze-old-nodeids" "$TMP/refreeze-changed-files" "$TMP/refreeze-removed-files" "$TMP/refreeze-changed-contracts"
 
 # --- D-75: red-before-green check on the delta (warn-only) -------------------
 # INV-1 means a newly frozen test is written before the code it gates. Run the

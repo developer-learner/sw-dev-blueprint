@@ -263,10 +263,10 @@ Never report a task complete based on your own judgment. The orchestrator
 runs the frozen suite; a task is done only when its mapped tests pass, and a
 feature is done when the delta's mapped verdict is green (D-112; the full
 frozen suite is an on-demand `--full-suite` regression check).
-"It looks correct" is not evidence. The tests are. Product acceptance
-additionally requires observable milestone validation against business
-intent — the CEO checks the milestone live (D-44); the suite is the
-completion gate, never the whole acceptance story.
+"It looks correct" is not evidence. The tests are. Before offering a candidate for
+CEO acceptance, the conductor obtains a clean full-suite result on that
+revision (D-242). Engineering handles failures and accepted flakes.
+The CEO checks the business outcome live (D-44).
 
 ### Rule 6 — Tests derive from the spec, and nobody downstream writes them
 
@@ -310,6 +310,12 @@ specified or they drift. The system absorbs this structurally:
   rejects any plan where a task names more than one file, two tasks share a
   file, or a task lacks an acceptance signal (mapped frozen tests or a
   `smoke_check`). Multi-file work must be split into dependent tasks.
+- **When the app has a designed architecture (D-238), each module's
+  interface is checked at its own task.** The TPM designs the modules in the
+  standing ERD (`## Modules`) and freezes their exported names in
+  `contracts.modules`; after the coder writes a module, the shell fails the
+  attempt if a promised name is missing, before any test runs. A broken seam
+  surfaces at the module that broke it, not as failures in every caller.
 - **Every brief the EM writes must be self-contained**: exact file path,
   exact signatures, exact inputs/outputs, the contract ids it implements.
   Zero inference gaps — if executing the brief correctly requires the coder

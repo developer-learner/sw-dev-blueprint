@@ -113,6 +113,31 @@ def test_delta_producer_snapshots_empty_inventory_and_retired_tests(
         "tests/test_old.py::test_retired"]
 
 
+def test_unconfirmed_cases_keep_invalidation_until_collection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    approved = Path("scripts/.approved")
+    approved.mkdir(parents=True)
+    state = Path(".pipeline-state")
+    state.mkdir()
+    file = "tests/test_store.py"
+    family = file + "::test_save"
+    a, b = family + "[a]", family + "[b]"
+    (state / "refreeze-old-nodeids").write_text(a + "\n" + b + "\n")
+    (state / "refreeze-changed-files").write_text(file)
+    (state / "refreeze-removed-files").write_text("")
+    (state / "refreeze-changed-contracts").write_text("")
+    for collected, ids, retired, unknown in [
+        ("", family, [], [a, b]), (file, a, [b], []), (file, a + "\n" + b, [], []),
+    ]:
+        (state / "refreeze-collected-files").write_text(collected)
+        nodes = approved / "test-nodeids"
+        nodes.write_text(ids)
+        refreeze_delta.main(["refreeze_delta.py", "2", str(nodes), "0"])
+        delta = json.loads((approved / "DELTA-v2.json").read_text())
+        assert delta["retired_tests"] == retired
+        assert delta["unconfirmed_cases"] == unknown
+
+
 def test_active_inventory_and_instruction_packet_union_only_active_freezes(
     tmp_path, monkeypatch,
 ):
@@ -468,7 +493,7 @@ def test_zero_work_schema_allows_empty_arrays():
     assert "minItems" not in plan_schema["properties"]["tasks"]
 
 
-def test_import_widened_siblings_warn_before_apply(tmp_path, monkeypatch, capsys):
+def test_import_widened_siblings_need_no_extra_owner(tmp_path, monkeypatch, capsys):
     vp = _load_validate_plan()
     monkeypatch.chdir(tmp_path)
     path = Path("tests/test_api.py")
@@ -490,11 +515,34 @@ def test_import_widened_siblings_warn_before_apply(tmp_path, monkeypatch, capsys
     assert not refreeze_delta.pin_gate_violations(
         [str(path)], {str(path): old}, {str(path): (preview / path).read_text()},
         mapping, erd.read_text())
+    vp.NODEIDS.parent.mkdir(parents=True, exist_ok=True)
+    vp.NODEIDS.write_text("\n".join(f"{path}::test_{name}" for name in ("build", "discover", "schema", "list")))
     vp.preview_synthesis_pins(preview, contracts, erd, str(path))
     warnings = capsys.readouterr().err.splitlines()
-    assert len(warnings) == 2
-    assert "test_discover: no ownership pin" in warnings[0]
-    assert "test_schema: owner src/old.py outside" in warnings[1]
+    assert warnings == []
+
+
+def test_shared_setup_siblings_run_even_with_no_tasks(tmp_path, monkeypatch):
+    _empty_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    approved = Path("scripts/.approved")
+    file = "tests/test_store.py"
+    first, second = (file + "::test_" + n for n in ("first", "second"))
+    old = "LIMIT = 1\ndef test_first(): assert LIMIT\ndef test_second(): assert LIMIT\n"
+    new = old.replace("LIMIT = 1", "LIMIT = 2").replace("def test_first(): assert LIMIT", "def test_first(): assert LIMIT == 2")
+    changed, _ = refreeze_delta.compute_test_delta({first, second}, {first, second},
+        {file}, set(), {file: old}, {file: new})
+    siblings = refreeze_delta.verdict_only_tests({first, second}, changed, {file: old}, {file: new})
+    assert siblings == {second}
+    assert not refreeze_delta.verdict_only_tests({first}, [second], {file: old}, {file: new})
+    (approved / "test-nodeids").write_text(first + "\n" + second + "\n")
+    (approved / "DELTA-v2.json").write_text(json.dumps({"verdict_only_tests": sorted(siblings)}))
+    Path("tasks/plan.json").write_text('{"tasks": []}')
+    result = subprocess.run(["bash", str(SCRIPTS / "selftest/drive-verdict.sh"), str(tmp_path)],
+                            env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent)},
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert f"RT_ARGS={second}\n" in result.stdout
 
 
 def test_synthesis_ownership_emits_current_collection_spelling():

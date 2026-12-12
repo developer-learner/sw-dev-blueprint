@@ -1147,6 +1147,20 @@ def test_spec_delta_new_pinned_entry_passes_pin_gate(delta_repo):
     assert r.returncode == 0, r.stderr
 
 
+@pytest.mark.parametrize("pin,valid", [
+    ("app/a.py", True), ("shared/a.py", True), ("src/a.py", False), ("app/../a.py", False),
+    ("app/a.js", False), ("application/a.py", False),
+])
+def test_spec_delta_pin_uses_configured_source_folder(delta_repo, pin, valid):
+    repo, approved, staging = delta_repo
+    (repo / ".gate-paths").write_text("build=./app/ ./shared/\n")
+    _stage_pinned_delta(staging, [{"id": "route:GET /a", "file": pin}])
+    result = run_spec_delta(staging, approved, repo)
+    assert result.returncode == (0 if valid else 1), result.stderr
+    if not valid:
+        assert "app/...py or shared/...py path" in result.stderr
+
+
 def test_spec_delta_new_unpinned_entry_fails_pin_gate(delta_repo):
     """A new or changed entry without a file pin defeats the slice: the EM
     would silently lose the entry's body when files outside the milestone
@@ -7101,12 +7115,8 @@ def _run_refreeze_install(repo):
     )
 
 
-def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo):
-    """D-224 wiring, the vortex v49 shape through the real refreeze.sh: a
-    module-level edit plus one pinned body edit widens the delta to the whole file.
-    D-134's pin gate passes (only the edited function must pin), and the
-    preview names each sibling synthesis would refuse, before anything is
-    applied. Warning only: the preview still completes green."""
+def test_refreeze_diff_accepts_import_widened_unpinned_siblings(freezable_repo):
+    """Shared-setup siblings ride the verdict without an owner."""
     repo = freezable_repo
     carried = repo / "tests" / "test_carried.py"
     body = "".join(f"def test_{n}():\n    assert True\n\n\n"
@@ -7129,10 +7139,34 @@ def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo)
     assert "PREVIEW ONLY — nothing was applied" in combined, combined
     warned = [ln for ln in r.stderr.splitlines()
               if ln.startswith("WARNING: synthesis ownership:")]
-    assert sorted(warned) == [
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_a: no ownership pin",
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_b: no ownership pin",
-    ], combined
+    assert warned == [], combined
+
+
+@pytest.mark.parametrize("per_file_collects", [True, False])
+def test_refreeze_recovers_cases_when_suite_collection_fails(freezable_repo, per_file_collects):
+    repo = freezable_repo
+    approved = repo / "scripts/.approved"
+    file = "tests/test_carried.py"
+    family = file + "::test_carried"
+    original = "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_carried(x):\n    assert x\n"
+    (repo / file).write_text(original)
+    (approved / "test-nodeids").write_text(f"{family}[1]\n{family}[2]\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "existing cases"], cwd=repo, check=True)
+    (approved / "incoming" / file).write_text("# revised comment\n" + original)
+    sandbox = repo / "scripts/sandbox-run.sh"
+    stub = sandbox.read_text()
+    stub = stub.replace('exec "$@"', 'if [[ "$*" == *"--collect-only"* ]]; then\n'
+                        '  if [[ "$2" == "tests/" ]]; then echo "tests/fake.py::partial"; exit 2; fi\n'
+                        + ('' if per_file_collects else '  exit 2\n')
+                        + 'fi\nexec "$@"')
+    sandbox.write_text(stub)
+    result = _run_refreeze_install(repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    assert delta["retired_tests"] == []
+    assert delta["unconfirmed_cases"] == ([] if per_file_collects else [family + "[1]", family + "[2]"])
+    assert "tests/fake.py" not in (approved / "test-nodeids").read_text()
 
 
 @pytest.mark.parametrize("stage_contracts", [True, False])
@@ -7921,7 +7955,7 @@ def test_contract_removal_docs_match_staged_directive():
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
     assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, "
-            "`test_mapping`, `smoke_checks`, and `prototype_refs`") in compact_role
+            "`test_mapping`, `smoke_checks`, `prototype_refs`, and `modules`") in compact_role
     assert '"remove":{"smoke_checks"' in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
@@ -11387,7 +11421,7 @@ def test_oracle_gap_group1_pins_mutated_values():
 
     # refreeze_delta.py — D-140 notice condition (mutant dropped `not`)
     src = (SCRIPTS / "refreeze_delta.py").read_text()
-    assert 'if not (delta["changed_contract_ids"] or changed_tests or inventory_files):' in src
+    assert 'if not (delta["changed_contract_ids"] or changed_tests or siblings or inventory_files):' in src
 
 
 def test_engineering_constitution_projections_are_delivered():

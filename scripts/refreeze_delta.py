@@ -272,6 +272,27 @@ def compute_test_delta(
     return sorted(in_changed_files), sorted(removed)
 
 
+def verdict_only_tests(old_ids: set[str], runnable: list[str],
+                      old_sources: dict[str, str], new_sources: dict[str, str]) -> set[str]:
+    """Prove unchanged test bodies in a widened file; unknown cases stay owned."""
+    candidates: dict[str, list[str]] = {}
+    for node in old_ids.intersection(runnable):
+        candidates.setdefault(node.split("::", 1)[0], []).append(node)
+    siblings = set()
+    for file, nodes in candidates.items():
+        if file not in old_sources or file not in new_sources:
+            continue
+        try:
+            before = _test_nodes(ast.parse(old_sources[file]))
+            after = _test_nodes(ast.parse(new_sources[file]))
+        except SyntaxError:
+            continue
+        unchanged = {file + suffix for suffix in before.keys() & after.keys()
+                     if _semantic_function(before[suffix]) == _semantic_function(after[suffix])}
+        siblings.update(n for n in nodes if family_of(n) in unchanged)
+    return siblings
+
+
 def compute_changed_tests(
     old_nodeids: set[str],
     new_nodeids: set[str],
@@ -433,6 +454,21 @@ def main(argv: list[str]) -> int:
         old_sources, new_sources,
     )
 
+    siblings = verdict_only_tests(old_nodeids, changed_tests, old_sources, new_sources)
+    changed_tests = sorted(set(changed_tests) - siblings)
+
+    # Old callers that supplied no collection metadata keep legacy behavior.
+    evidence = Path(".pipeline-state/refreeze-collected-files")
+    uncertain = []
+    if evidence.is_file():
+        collected_files = set(evidence.read_text().splitlines())
+        for node in retired_tests:
+            file = node.split("::", 1)[0]
+            if (file not in removed_files and file not in collected_files
+                    and node != family_of(node) and family_of(node) in new_nodeids):
+                uncertain.append(node)
+        retired_tests = sorted(set(retired_tests) - set(uncertain))
+
     # D-86: the TPM's own scope declaration. Until D-86 this was hardcoded [],
     # so the coder's editable set was reachable only through the EM's test
     # mapping — scope, a containment boundary, set implicitly by the mid tier.
@@ -451,13 +487,15 @@ def main(argv: list[str]) -> int:
         "changed_contract_ids": _lines(".pipeline-state/refreeze-changed-contracts"),
         "changed_tests": changed_tests,
         "retired_tests": retired_tests,
+        "verdict_only_tests": sorted(siblings),
+        "unconfirmed_cases": uncertain,
         "changed_tests_granularity": "function",
         "changed_files": declared_files,
         "inventory_files": inventory_files,
     }
     with open(f"scripts/.approved/DELTA-v{new_v}.json", "w") as f:
         json.dump(delta, f, indent=2)
-    if not (delta["changed_contract_ids"] or changed_tests or inventory_files):
+    if not (delta["changed_contract_ids"] or changed_tests or siblings or inventory_files):
         print("  D-140: this freeze carries no behavioral build work — its exact "
               "inventory may be empty and the orchestrator will synthesize a "
               "zero-task plan. If implementation is still required, declare its "
