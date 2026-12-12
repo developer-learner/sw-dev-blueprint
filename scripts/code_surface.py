@@ -24,7 +24,7 @@ A third view is evidence for a gate, not a hint (D-238):
 
   exports <file>     the exact names a JavaScript or Python module exports,
                      one per line ("default" for a default export, "*" for
-                     a star re-export). Exit 3 when the file cannot be read
+                     an unresolved star re-export). Exit 3 when the file cannot be read
                      or parsed, so the module gate can say so instead of
                      reporting every contracted name missing.
 """
@@ -251,6 +251,45 @@ def py_export_names(text: str) -> list[str] | None:
     return sorted(n for n in bound if not n.startswith("_"))
 
 
+def _js_file_exports(path: Path, text: str, visiting: set[Path]) -> dict[str, Path]:
+    """Follow local export-star edges without evaluating any app code."""
+    direct = dict.fromkeys(js_export_names(text), path)
+    if "*" not in direct:
+        return direct
+    del direct["*"]
+    # Keep offsets so a real declaration can be paired with its quoted
+    # target without interpreting a comment or example string as code.
+    masked = _JS_NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    inherited: dict[str, Path] = {}
+    ambiguous: set[str] = set()
+    for match in _JS_EXPORT_STAR.finditer(masked):
+        target = re.match(r"""\s*(["'])(\.{1,2}/[^'"\n]+)\1""", text[match.end():])
+        if not target:
+            direct["*"] = path
+            continue
+        try:
+            child = (path.parent / target[2]).resolve()
+            if (not child.is_relative_to(Path.cwd()) or child.suffix not in JS_SUFFIXES
+                    or not child.is_file()):
+                direct["*"] = path
+                continue
+            if child in visiting:
+                continue
+            names = _js_file_exports(child, child.read_text(), visiting | {child})
+        except (OSError, UnicodeError, RuntimeError, ValueError):
+            direct["*"] = path
+            continue
+        # ES modules omit default and conflicting star names. An explicit
+        # local export always wins, even if stars also export that name.
+        for name, origin in names.items():
+            if name == "default":
+                continue
+            if name != "*" and inherited.setdefault(name, origin) != origin:
+                ambiguous.add(name)
+            inherited[name] = origin
+    return {n: src for n, src in inherited.items() if n not in ambiguous} | direct
+
+
 def export_names(path: Path) -> list[str] | None:
     """The names a module exports, or None when it cannot be read."""
     try:
@@ -260,7 +299,7 @@ def export_names(path: Path) -> list[str] | None:
     if path.suffix == ".py":
         return py_export_names(text)
     if path.suffix in JS_SUFFIXES:
-        return js_export_names(text)
+        return sorted(_js_file_exports(path, text, {path.resolve()}))
     return None
 
 

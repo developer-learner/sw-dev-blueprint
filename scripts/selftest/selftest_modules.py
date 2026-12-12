@@ -311,3 +311,30 @@ def test_carried_modules_are_verified_before_verdict(tmp_path):
                        env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent)},
                        capture_output=True, text=True)
     assert r.returncode == 1 and "does not export save" in r.stdout, r
+
+
+def test_local_star_chain_checks_actual_exports(tmp_path):
+    (tmp_path / "store.js").write_text("export function load() {}\nexport default 1;")
+    (tmp_path / "mid.js").write_text("export * from './store.js';")
+    r = _module_gate(tmp_path, {"index.js": {"exports": ["load", "save", "default"]}},
+                     "index.js", "export * from './mid.js';")
+    assert "pass=0" in r.stdout and "does not export default save" in r.stdout, r
+
+
+def test_star_cycle_and_conflicts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "left.js").write_text("export * from './index.js'; export const x = 1;")
+    (tmp_path / "right.js").write_text("export const x = 2; export const y = 3;")
+    index = tmp_path / "index.js"
+    index.write_text("export * from './left.js'; export * from './right.js';")
+    assert CS.export_names(index) == ["y"]
+
+
+def test_star_diamond_preserves_shared_binding(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "common.js").write_text("export const shared = 1;")
+    for name in ("left", "right"):
+        (tmp_path / f"{name}.js").write_text("export * from './common.js';")
+    index = tmp_path / "index.js"
+    index.write_text("export * from './left.js'; export * from './right.js';")
+    assert CS.export_names(index) == ["shared"]
