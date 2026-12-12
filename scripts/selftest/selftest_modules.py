@@ -273,3 +273,18 @@ def test_module_gate_runs_before_the_mapped_tests():
     tests = loop.index('elif [ "${#mapped[@]}" -gt 0 ]; then')
     lint = loop.index('task_catch="lint-changed"')
     assert lint < gate < tests
+
+
+def test_python_contract_requires_real_bindings(tmp_path):
+    for i, body in enumerate(["", "save: int", "if False:\n    def save(): pass",
+                              "save = 1\ndel save", "save.attr = 1"]):
+        r = _module_gate(tmp_path / str(i), {"store.py": {"exports": ["save"]}},
+                         "store.py", "__all__ = ['save']\n" + body)
+        assert "pass=0" in r.stdout and "does not export save" in r.stdout, r
+
+
+def test_python_all_allows_reexports_and_private_names():
+    assert CS.py_export_names("from x import save\n_private=1\n"
+                              "__all__: list[str] = ['save', '_private', 'ghost']") == [
+                                  "_private", "save"]
+    assert CS.py_export_names("__all__ = 1") is None

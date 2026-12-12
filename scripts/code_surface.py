@@ -206,8 +206,8 @@ def _py_bound_names(stmts: list[ast.stmt]) -> set[str]:
             names.add(node.name)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
             if isinstance(node.target, ast.Name):
                 names.add(node.target.id)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -215,12 +215,17 @@ def _py_bound_names(stmts: list[ast.stmt]) -> set[str]:
                 if alias.name != "*":
                     names.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(node, ast.If):
-            names |= _py_bound_names(node.body) | _py_bound_names(node.orelse)
+            if isinstance(node.test, ast.Constant):
+                names |= _py_bound_names(node.body if node.test.value else node.orelse)
+            else:
+                names |= _py_bound_names(node.body) & _py_bound_names(node.orelse)
         elif isinstance(node, ast.Try):
-            names |= _py_bound_names(node.body) | _py_bound_names(node.orelse)
-            names |= _py_bound_names(node.finalbody)
+            provided = _py_bound_names(node.body) | _py_bound_names(node.orelse)
             for handler in node.handlers:
-                names |= _py_bound_names(handler.body)
+                provided &= _py_bound_names(handler.body)
+            names |= provided | _py_bound_names(node.finalbody)
+        elif isinstance(node, ast.Delete):
+            names.difference_update(t.id for t in node.targets if isinstance(t, ast.Name))
     return names
 
 
@@ -229,15 +234,21 @@ def py_export_names(text: str) -> list[str] | None:
         tree = ast.parse(text)
     except SyntaxError:
         return None
-    for node in tree.body:
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == "__all__"):
+    bound = _py_bound_names(tree.body)
+    for node in reversed(tree.body):
+        if (isinstance(node, (ast.Assign, ast.AnnAssign))
+                and any(isinstance(t, ast.Name) and t.id == "__all__"
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target]))):
             try:
-                return sorted(str(n) for n in ast.literal_eval(node.value))
-            except ValueError:
-                break
-    return sorted(n for n in _py_bound_names(tree.body) if not n.startswith("_"))
+                declared = ast.literal_eval(node.value)
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(declared, (list, tuple)) or not all(
+                    isinstance(n, str) for n in declared):
+                return None
+            # __all__ restricts visibility. It does not create a binding.
+            return sorted(bound.intersection(declared))
+    return sorted(n for n in bound if not n.startswith("_"))
 
 
 def export_names(path: Path) -> list[str] | None:
