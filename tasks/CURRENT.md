@@ -19,19 +19,19 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**Release status (2026-12-10).** PRs #4 and #5 merged. The local branch
+**Release status (2026-12-12).** PRs #4 and #5 merged. The local branch
 `fix/configured-source-pins` contains the PR #6 export-reader fix, configured
 source-folder support, shared-setup verdict coverage (D-239), and verification
 of individual test retirements (D-240). Both December 6 proposals are archived.
 No app milestone is scheduled.
 
-**Verification.** At code commit `0bd9b57`, the complete local suite reported
-894 passed and 40 failed. All 40 also failed on the unchanged PR #6 baseline
-(`6cb9fed`) in this environment. Local socket creation, GPG signing-agent
-access and process inspection were restricted. Python lint, shell checks and
-manifest verification passed. GitHub DNS was unavailable. Publishing and
-a green CI run on the fixed commits are still pending. The three observations
-in `tasks/BACKLOG.md` await a real milestone.
+**Verification.** The operator ran the full suite on the Mac on December 12.
+All 934 checks passed in 165.02 seconds. Plan and unsigned metadata tests now
+use isolated signing directories. The restricted runner still failed 25 checks
+that require local networking, signing or process inspection. Python lint,
+shell checks and manifest verification passed. Git records a push through
+`5e4582e`. Publication of the test isolation change and CI confirmation remain
+pending. The three observations in `tasks/BACKLOG.md` await a real milestone.
 
 **Frozen spec version:** n/a — the template's own files mutate via its normal
 commits, not `refreeze.sh` (children's specs still freeze there)
