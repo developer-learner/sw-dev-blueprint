@@ -21,6 +21,13 @@
 
 ## Decisions
 
+## D-241 — 2026-12-12 — Verify promised names before accepting a module
+
+The CEO delegated the D-238 wildcard decision to engineering. An unresolved
+JavaScript star cannot stand in for a required export. Return the missing
+names to the normal repair loop. An unrelated star is harmless when every
+promised name is accounted for. Extra names retain their warning.
+
 ## D-240 — 2026-12-10 — Verify individual test cases before recording retirement
 
 A successful pytest collection supplies exact case IDs. When suite collection

@@ -260,11 +260,17 @@ def test_module_gate_reports_an_unreadable_module(tmp_path):
 
 
 def test_module_gate_cannot_verify_through_a_star_reexport(tmp_path):
-    """`export *` may carry the name; the gate cannot tell, so it warns."""
+    """An unresolved star cannot establish a promised name."""
     r = _module_gate(tmp_path, {"src/index.js": {"exports": ["a", "b"]}},
                      "src/index.js", "export * from './x.js';\nexport function a() {}\n")
-    assert "pass=1" in r.stdout, r.stdout
-    assert "WARNING" in r.stderr and "b" in r.stderr, r.stderr
+    assert "pass=0" in r.stdout and "catch=module-contract" in r.stdout, r
+    assert "cannot verify b" in r.stdout and "explicitly export" in r.stdout, r
+
+
+def test_unresolved_star_does_not_block_explicit_contract(tmp_path):
+    r = _module_gate(tmp_path, {"store.js": {"exports": ["save"]}},
+                     "store.js", "export * from 'external'; export function save() {}")
+    assert "pass=1" in r.stdout, r
 
 
 def test_module_gate_runs_before_the_mapped_tests():

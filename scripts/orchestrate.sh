@@ -1755,7 +1755,8 @@ if sys.argv[1] in modules:
   fi
   [ -n "$missing" ] || return 0
   if printf '%s\n' "$actual" | grep -qx '\*'; then
-    echo "WARNING (D-238): $file re-exports with 'export *'; cannot confirm it provides: $missing" >&2
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot verify $missing in $file through export *; explicitly export the required names from their defining module"
     return 0
   fi
   pass=0; task_catch="module-contract"

@@ -143,7 +143,8 @@ This is what moved up the ladder and why the role exists at frontier tier:
     including restored and no-edit files. For Python, bind each name in
     `__all__` in the module. For JavaScript, prefer explicit names.
     The checker follows local `export *` chains in the project. An
-    unresolved star still warns when a promised name cannot be verified.
+    unresolved star fails the check if a required name remains unverified.
+    Give the coder the missing name and ask for an explicit export.
     Test runtime imports in the sandbox for dynamic interfaces.
   - Pin at least one standalone test to each module with behaviour, so a
     broken module fails at its own step; end-to-end tests stay the final
