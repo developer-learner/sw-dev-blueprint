@@ -344,3 +344,70 @@ def test_star_diamond_preserves_shared_binding(tmp_path, monkeypatch):
     index = tmp_path / "index.js"
     index.write_text("export * from './left.js'; export * from './right.js';")
     assert CS.export_names(index) == ["shared"]
+
+
+BOUNDARY = dict(responsibility="Load tasks", owns="Task records",
+                compatibility="Read existing strings and retain their order",
+                failure="Reject invalid records without rewriting storage",
+                producer_tests=["tests/test_store.py::test_read"],
+                consumers={"src/b.js": ["tests/test_screen.py::test_render"]})
+
+
+def test_boundary_survives_narrow_inventory_and_can_be_retired(tmp_path):
+    initial = dict(BASE, module_boundaries={"src/a.js": BOUNDARY})
+    delta = dict(BASE, files=["src/b.js"], erd_version=2)
+    carried = json.loads(_merge(tmp_path, initial, delta).stdout)
+    assert carried["module_boundaries"] == initial["module_boundaries"]
+    delta["remove"] = {"module_boundaries": ["src/a.js"]}
+    assert json.loads(_merge(tmp_path, initial, delta).stdout)["module_boundaries"] == {}
+
+
+def test_boundary_verdict_and_freeze(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "")
+    VP.APPROVED.mkdir(parents=True)
+    VP.PLAN.parent.mkdir()
+    producer = BOUNDARY["producer_tests"][0]
+    consumer = BOUNDARY["consumers"]["src/b.js"][0]
+    expected = {producer, consumer + "[old]", consumer + "[new]"}
+    VP.NODEIDS.write_text("\n".join(sorted(expected | {"tests/test_x.py::test_else"})))
+
+    def run(flag):
+        return subprocess.run([sys.executable, str(SCRIPTS / "validate-plan.py"), flag],
+                              text=True, capture_output=True)
+
+    def install(spec):
+        VP.CONTRACTS.write_text(json.dumps(dict(BASE, module_boundaries={"src/a.js": spec})))
+
+    install(BOUNDARY)
+    assert run("--check-boundaries").returncode == 0
+    for filename in [*BASE["files"], "src/unrelated.js"]:
+        VP.PLAN.write_text(json.dumps({"tasks": [{"file": filename, "tests": [producer]}]}))
+        result = run("--verdict-only-ids")
+        assert result.returncode == 0, result.stderr
+        assert set(result.stdout.splitlines()) == (expected - {producer} if filename in BASE["files"] else set())
+    for patch in [dict(compatibility=" "), dict(consumers={}), dict(owns=None),
+                  dict(consumers={"src/a.js": [consumer]}),
+                  dict(consumers={"src/missing.js": [consumer]}),
+                  dict(consumers={"src/../bad.js": [consumer]}),
+                  dict(producer_tests=[consumer]), dict(producer_tests=[consumer+"[old]"])]:
+        install(dict(BOUNDARY, **patch))
+        assert run("--check-boundaries").returncode != 0, patch
+    install(BOUNDARY)
+    VP.NODEIDS.write_text(producer)
+    failure = run("--check-boundaries")
+    assert failure.returncode and consumer in failure.stderr
+
+
+def test_boundary_context_follows_consumer_without_route_pins(tmp_path):
+    path = tmp_path / "contracts.json"
+    path.write_text(json.dumps(dict(BASE, module_boundaries={"src/a.js": BOUNDARY}), indent=2))
+
+    def context(file, *options):
+        return json.loads(subprocess.check_output(
+            [sys.executable, SCRIPTS / "contracts-delta.py", *options, path],
+            env={**os.environ, "SWBP_CONTRACT_FILES": file}))
+
+    assert context("src/b.js")["module_boundaries"]["src/a.js"] == BOUNDARY
+    assert context("src/c.js")["module_boundaries"] == {}
+    assert context("", "--index")["by_file"]["src/b.js"]["module_boundaries"] == [{"owner": "src/a.js"}]

@@ -74,7 +74,7 @@ from pathlib import Path
 # The id-bearing arrays that accumulate across milestones and therefore merge.
 MERGE_KEYS = ("routes", "schemas", "errors", "ui")
 REMOVE_KEYS = ("entry_points",) + MERGE_KEYS + ("test_mapping", "smoke_checks",
-                                               "prototype_refs", "modules")
+                                               "prototype_refs", "modules", "module_boundaries")
 
 
 def node_family(node_id: str) -> str:
@@ -188,7 +188,7 @@ def main() -> int:
     #     because a behavioural freeze forgot to restate them.
     merged = {key: value for key, value in staged.items() if key != "remove"}
     for key in ("no_edit_files", "externals", "test_mapping", "smoke_checks",
-                "prototype_refs", "modules"):
+                "prototype_refs", "modules", "module_boundaries", "host_checks"):
         if key not in merged and key in standing:
             merged[key] = standing[key]
 
@@ -274,7 +274,8 @@ def main() -> int:
     for name, key_of in (("test_mapping", node_family),
                          ("smoke_checks", lambda key: key),
                          ("prototype_refs", lambda key: key),
-                         ("modules", lambda key: key)):  # D-238
+                         ("modules", lambda key: key),
+                         ("module_boundaries", lambda key: key)):
         if name in staged or removals[name]:
             merged[name] = merge_keyed_map(
                 name, standing.get(name) or {}, staged.get(name),

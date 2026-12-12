@@ -122,6 +122,10 @@ This is what moved up the ladder and why the role exists at frontier tier:
   that say what to match ("the Day screen as in prototype/index.html") and
   keep the tests the acceptance authority: the prototype shows the target,
   the tests decide pass or fail.
+- **Host verification (D-247).** Name required platform checks in
+  `contracts.host_checks` using unique lowercase IDs such as `audio-device`.
+  Describe the action and expected result in the ERD. Omitting the field
+  carries earlier checks. An explicit empty list clears them.
 - **Architecture first, when the CEO opts the app in (D-238).** Before the
   first spec of a new app, or a milestone that adds a module, design the
   modules from the product, never from the coder's limits:
@@ -146,6 +150,37 @@ This is what moved up the ladder and why the role exists at frontier tier:
     unresolved star fails the check if a required name remains unverified.
     Give the coder the missing name and ask for an explicit export.
     Test runtime imports in the sandbox for dynamic interfaces.
+  - For each shared boundary, name its owner file, consumers, accepted
+    inputs, output shape, stored data, failure behaviour and compatibility
+    promise in the same table (D-248). Include callers that never import
+    the module directly. Freeze the promise in `module_boundaries`. The
+    owner is the key. For example, when moving from strings to records,
+    keep old data readable and check what the screen actually displays.
+
+    ```json
+    {
+      "module_boundaries": {
+        "src/store.js": {
+          "responsibility": "Load saved tasks in order",
+          "owns": "Task records and their stored format",
+          "compatibility": "Read old strings and new records. listTasks() returns records with a text field in original order.",
+          "failure": "Report invalid data and leave the saved list untouched.",
+          "producer_tests": ["tests/test_store.py::test_old_and_new_lists"],
+          "consumers": {
+            "src/screen.js": ["tests/test_screen.py::test_existing_task_text"]
+          }
+        }
+      }
+    }
+    ```
+
+    Trace all callers before changing the promise. Keep an adapter or
+    migrate the callers together. Specify rollback for persisted changes.
+    Give the producer and each consumer separate observable checks. Replace
+    the whole owner entry when a consumer changes. An omitted owner survives
+    smaller milestones. Retire it explicitly via `remove.module_boundaries`.
+    Keep export names in `modules` for active files. Existing specs remain
+    valid without the new field.
   - Pin at least one standalone test to each module with behaviour, so a
     broken module fails at its own step; end-to-end tests stay the final
     gate.

@@ -19,6 +19,18 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**Local verification branch (2026-12-12, through 559a555).** D-244 through
+D-246 cover pre-implementation evidence, task output identity and regression
+selection. D-247 separates engineering success from product readiness. D-248
+extends the optional TPM module design with persistent compatibility promises
+and producer and consumer checks. The pinned launcher in a temporary repo
+reported incomplete, ready and stale as host evidence and source changed.
+
+The clean clone passed 970 of 1,004 checks. All 24 additions since 71cc74a
+passed. The same 34 checks were blocked at both revisions by local networking,
+signing and process inspection restrictions. Manifest, lint and documentation
+checks passed. Local worktree only. No app pin changed or live milestone ran.
+
 **Release status (2026-12-12).** PRs #4 and #5 merged. The local branch
 `fix/configured-source-pins` contains the PR #6 export-reader fix, configured
 source-folder support, shared-setup verdict coverage (D-239), and verification

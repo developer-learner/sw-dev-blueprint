@@ -903,6 +903,11 @@ python3 "$PLANE_DIR/scripts/refreeze_delta.py" "$NEW" "$APPROVED/test-nodeids" "
 rm -rf "$TMP/old-tests"
 rm -f "$COLLECTED_FILES" "$TMP/refreeze-old-nodeids" "$TMP/refreeze-changed-files" "$TMP/refreeze-removed-files" "$TMP/refreeze-changed-contracts"
 
+# D-248: check carried references too, including a tests-only removal.
+if [ -f "$APPROVED/contracts.json" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-boundaries
+fi
+
 # --- D-75: red-before-green check on the delta (warn-only) -------------------
 # INV-1 means a newly frozen test is written before the code it gates. Run the
 # delta's tests NOW, against the pre-implementation tree: any that already
@@ -931,9 +936,10 @@ if [ -n "$RED_IDS" ]; then
     || die "red-before-green cache is unsafe"
   RED_ARGS=()
   while IFS= read -r _t; do [ -n "$_t" ] && RED_ARGS+=("$_t"); done <<< "$RED_IDS"
+  red_rc=0
   "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. --json-report \
-    --json-report-file=.cache/redcheck-report.json "${RED_ARGS[@]}" >/dev/null 2>&1 || true
-  python3 "$PLANE_DIR/scripts/test-verdict.py" redcheck \
+    --json-report-file=.cache/redcheck-report.json "${RED_ARGS[@]}" >/dev/null 2>&1 || red_rc=$?
+  SWBP_REDCHECK_ERD="$VERSIONED_ERD_DELTA" python3 "$PLANE_DIR/scripts/test-verdict.py" redcheck "$red_rc" "${RED_ARGS[@]}" \
     || die "red-before-green sandbox produced no safe readable report — run refreeze inside the Linux dev VM; staged tests are never executed on the host"
   python3 "$PLANE_DIR/scripts/test-verdict.py" prepare-redcheck \
     || die "red-before-green cache cleanup is unsafe"
@@ -950,7 +956,7 @@ fi
 # CHANGED smoke check must fail on the current tree. Exemptions: D-65
 # no_edit_files (their acceptance is green-on-unchanged BY CONTRACT), and a
 # re-freeze over a tree that already carries an earlier run's implementation
-# (the D-75 marker above — then the check passes for the right reason and the
+# (the D-75 evidence must name this file, D-244 — then the
 # warning is the verdict, not a halt).
 if [ "$CONTRACTS_STAGED" = "1" ] && [ -f "$IN/contracts.json" ]; then
   NEW_SMOKE=$(python3 - ".pipeline-state/refreeze-old-contracts.json" "$MERGED_CONTRACTS" <<'PYEOF'
@@ -985,18 +991,17 @@ PYEOF
       if [ -n "$_cmd" ] && "$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$_cmd" >/dev/null 2>&1; then
         echo "  NOT RED: smoke check for $_f PASSES on the current tree — it gates nothing:"
         echo "    $_cmd"
-        SMOKE_RED_FAIL=1
+        if [ -f .pipeline-state/redcheck-already-green ] && grep -Fxq -- "$_f" .pipeline-state/redcheck-already-green; then
+          echo "  WARNING: tests pinned to $_f already pass. Re-verify after the run."
+        else
+          SMOKE_RED_FAIL=1
+        fi
       else
         echo "  red as expected: $_f"
       fi
     done <<< "$NEW_SMOKE"
     if [ "$SMOKE_RED_FAIL" = "1" ]; then
-      if [ -e .pipeline-state/redcheck-already-green ]; then
-        echo "  WARNING: tree already carries this delta's implementation — a passing smoke"
-        echo "  check here proves nothing about the milestone; re-verify after the run."
-      else
-        die "a staged smoke check passes on the pre-implementation tree — it gates nothing (M35: a vacuous app.js smoke check accepted T1 with zero evidence). Reauthor the check to probe the delta's new behavior so it is red before the milestone runs, or pin real tests."
-      fi
+      die "a staged smoke check passes on the pre-implementation tree — it gates nothing (M35: a vacuous app.js smoke check accepted T1 with zero evidence). Reauthor the check to probe the delta's new behavior so it is red before the milestone runs, or pin real tests."
     fi
     rm -f .pipeline-state/redcheck-already-green
   fi

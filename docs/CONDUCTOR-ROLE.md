@@ -30,7 +30,7 @@ times a script has failed.
    from the builder, or `SANDBOX=1 scripts/orchestrate.sh --full-suite`
    in a repository hosting its own builder. Keep scoped checks for
    engineering iterations. Record the command, result and tested revision.
-2. **Exit 0** — offer acceptance only after a clean full run on the current
+2. **Exit 0** — check `scripts/swbp readiness --app <app>` (D-247, docs/TESTING.md). Resolve missing evidence and offer acceptance only after a clean full run on the current
    candidate. A scoped pass or accepted flake alone is insufficient.
    Have engineering investigate unreliable tests. Give the CEO the app
    link or launch steps and a short real-world task from the frozen PRD.

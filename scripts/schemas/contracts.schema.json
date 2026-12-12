@@ -10,6 +10,12 @@
   "entry_points"
  ],
  "properties": {
+  "host_checks": {
+   "type": "array",
+   "uniqueItems": true,
+   "items": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+   "description": "D-247 named checks for the host. No commands. An explicit empty list clears the requirements."
+  },
   "erd_version": {
    "type": "integer",
    "minimum": 1,
@@ -215,6 +221,62 @@
     "minItems": 1
    },
    "description": "D-235: source file (from the files array) -> the frozen prototype files (scripts/.approved/prototype/...) it must match. The shell pastes them into that file's coder prompt as the CEO-approved reference. Merges by key across freezes (D-228)."
+  },
+  "module_boundaries": {
+   "type": "object",
+   "description": "D-248 standing module owner paths, compatibility promises and test families per consumer. Replace by owner or retire via remove.module_boundaries.",
+   "additionalProperties": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "responsibility",
+     "owns",
+     "compatibility",
+     "failure",
+     "producer_tests",
+     "consumers"
+    ],
+    "properties": {
+     "responsibility": {
+      "type": "string",
+      "pattern": "\\S"
+     },
+     "owns": {
+      "type": "string",
+      "pattern": "\\S"
+     },
+     "compatibility": {
+      "type": "string",
+      "pattern": "\\S"
+     },
+     "failure": {
+      "type": "string",
+      "pattern": "\\S"
+     },
+     "producer_tests": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "pattern": "^\\S+::[^\\[\\s]+$"
+      }
+     },
+     "consumers": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+       "type": "array",
+       "minItems": 1,
+       "uniqueItems": true,
+       "items": {
+        "type": "string",
+        "pattern": "^\\S+::[^\\[\\s]+$"
+       }
+      }
+     }
+    }
+   }
   },
   "modules": {
    "type": "object",

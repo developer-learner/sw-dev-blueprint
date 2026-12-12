@@ -21,6 +21,56 @@
 
 ## Decisions
 
+## D-248 — 2026-12-12 — Preserve module behaviour across milestones
+
+An unchanged export name can hide a change from strings to records. Extend
+the D-238 pilot with TPM-authored promises and independently named producer
+and consumer tests. Store them by owner outside the active export inventory
+so a smaller milestone retains the obligations. Validate references at
+freeze and run their frozen families when the plan touches either side.
+Tests supply the evidence. The builder cannot infer compatibility from prose
+or detect undeclared callers. Existing apps can adopt this incrementally.
+
+## D-247 — 2026-12-12 — Record readiness separately from engineering success
+
+The CEO requested implementation of the candidate readiness proposal.
+Observe the initial frozen verdict and its actual scope before flake triage.
+Bind the result to the committed inputs and publish readiness only after
+successful finalization. The conductor checks the latest record on the host.
+Supplemental checks are named in the frozen spec. Legacy anomalies require
+engineering review. No change to D-112 success, retries or D-212 advisory
+status. This is an engineering record under the trusted-host model.
+See docs/TESTING.md for commands, invalidation and limits.
+
+## D-246 — 2026-12-12 — Follow native bridges and server launches in the scoped verdict
+
+Follow asset references through imported Python helpers and Uvicorn
+module targets through the local import graph. If a native source lacks
+a reachable reference, a header changes, or a recognized server target
+cannot be resolved, use the existing D-191 full-run fallback. Tests in
+a shared fixture subtree may all run. This trades time for coverage.
+This covers the observed SoundRoom, Testchat and Everything paths.
+It does not model every subprocess, runtime import or build system.
+
+## D-245 — 2026-12-12 — Bind completed tasks to the output that passed
+
+Record an output hash alongside the live plan fingerprint. Verify the
+same bytes before and after acceptance and again at ledger recording.
+For a changed or unstamped live output, run the task checks first, without
+a model call, prefetch or model commit. Use the existing failure path
+if the repair fails. A missing output cannot supply evidence.
+Restore the matching hash from durable history. The ledger format and
+the final mapped or full test verdict are unchanged.
+
+## D-244 — 2026-12-12 — Report only observed pre-implementation failures
+
+Compare the selected IDs, runner status, report counts and test phases before
+claiming a red run. Treat incomplete runs as inconclusive under D-75. An
+ordinary call failure establishes execution, not why the assertion failed.
+M35 may use early passes only for the corresponding file, resolved from
+the contract or the current ERD delta. Conflicting owners supply no exemption.
+Keep the unsafe or unreadable report halt and the no-edit exception.
+
 ## D-242 — 2026-12-12 — Engineering owns readiness for product review
 
 The conductor selects `--full-suite` for acceptance candidates and checks

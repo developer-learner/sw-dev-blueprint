@@ -314,6 +314,7 @@ record_catch() {
 # it shows in .measurement/legacy-v<N>.json. REPORT-ONLY: never gates, never
 # fails the run; sets LEGACY_NOTE for the Results entry. No pin -> no-op.
 legacy_regression() {
+  LEGACY_RECORD="-"
   LEGACY_NOTE=""
   local tool="$PLANE_DIR/scripts/legacy-regression.py" files rc=0 line
   files=$(python3 "$tool" targets 2>/dev/null) || { LEGACY_NOTE=" Existing tests: NOT RUN — unreadable legacy pin."; return 0; }
@@ -325,8 +326,12 @@ legacy_regression() {
   mark "existing-suite regression run (${#targets[@]} files, report-only)"
   "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. -q --json-report \
     --json-report-file=.cache/legacy-report.json "${targets[@]}" >/dev/null 2>&1 || rc=$?
-  line=$(python3 "$tool" report --report .cache/legacy-report.json --pytest-rc "$rc" \
-    --spec "$FROZEN_V" --out "$MEAS_DIR/legacy-v$FROZEN_V.json" 2>&1) || line="Existing tests: NOT RUN — $line"
+  if line=$(python3 "$tool" report --report .cache/legacy-report.json --pytest-rc "$rc" \
+    --spec "$FROZEN_V" --out "$MEAS_DIR/legacy-v$FROZEN_V.json" 2>&1); then
+    LEGACY_RECORD="$MEAS_DIR/legacy-v$FROZEN_V.json"
+  else
+    line="Existing tests: NOT RUN — $line"
+  fi
   echo "  $line"
   meas "legacy spec=$FROZEN_V $line"
   LEGACY_NOTE=" $line."
@@ -725,6 +730,12 @@ finalize_success() {
   if [ -n "$pre_success_sha" ] && [ -n "$post_success_sha" ] \
      && [ "$post_success_sha" != "$pre_success_sha" ] \
      && [ "$recorded_subject" = "$success_subject" ]; then
+    if [ -n "${READINESS_KEY:-}" ]; then
+      local accepted=0
+      [ -z "${FLAKE_RECORDS:-}" ] || accepted=1
+      python3 "$PLANE_DIR/scripts/readiness.py" finish "$READINESS_KEY" "$READINESS_TRIES" "$accepted" "${LEGACY_RECORD:--}" \
+        || echo "WARNING: readiness could not be finalized" >&2
+    fi
     if ! python3 "$METRICS_REPORT_TOOL" --milestone HEAD --feature "v$FROZEN_V"; then
       echo "orchestrate: metrics row NOT recorded for v$FROZEN_V (non-fatal report; see error above)" >&2
     fi
@@ -2015,6 +2026,8 @@ PYEOF
 # string, and an EM diagnosing from bare ids misdiagnosed twice in the
 # 2026-07-16 drill).
 run_tests() {
+  LAST_PYTEST_RC=-1
+  if [ -n "${READINESS_KEY:-}" ]; then READINESS_TRIES=$((READINESS_TRIES + 1)); fi
   local prepare_out
   if ! prepare_out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" prepare); then
     die "unsafe pytest cache — $prepare_out"
@@ -2190,6 +2203,7 @@ PYMYPYHASH
   # (observer only; mounted read-only by sandbox-run.sh).
   "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
+  LAST_PYTEST_RC=$pytest_rc
   local out
   if out=$(SWBP_MAXFAIL="$maxfail" python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
     TESTS_RC=0; FAILING=""; FAIL_DETAIL=""
@@ -2943,10 +2957,21 @@ while :; do
     fi
   done
 
-  # pick the first actionable task (pending, all deps done)
+  # D-245: a direct repair can leave the plan intact while changing the
+  # accepted bytes. Reuse the normal task checks without a new model call.
+  # Keep the old stamp until acceptance succeeds, including across crashes.
+  stale_ids=$(python3 "$COMPLETION_LEDGER_TOOL" stale --task-state "$TASK_STATE") \
+    || die "cannot verify completed task outputs"
   NEXT=""
   for id in $TOPO; do
-    [ "$(tstat "$id")" = "pending" ] || continue
+    recheck=0
+    if [ "$(tstat "$id")" != "pending" ]; then
+      if [ -n "$stale_ids" ] && grep -Fxq -- "$id" <<< "$stale_ids"; then
+        recheck=1
+      else
+        continue
+      fi
+    fi
     deps_ok=1
     for d in $(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field depends_on); do
       case "$(tstat "$d")" in
@@ -2972,25 +2997,30 @@ while :; do
   done <<< "$mapped_out"
   smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
   strikes=$(counter "$id" strikes)
-  # D-210: attempt numbers are monotonic per task (logs, archive, evidence
-  # entries); strikes are the retry budget, which a repair extension can
-  # hold below the cap — so the two can no longer share a number.
-  attempt=$(( $(counter "$id" attempts) + 1 ))
-  set_counter "$id" attempts "$attempt"
-  echo "--- Task $id -> $file (attempt $attempt, strike $((strikes + 1))/$MAX_TASK_STRIKES) ---"
+  if [ "$recheck" = 1 ]; then
+    echo "--- Rechecking $id -> $file (output changed or missing stamp) ---"
+    [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
+  else
+    # D-210: attempt numbers are monotonic per task (logs, archive, evidence
+    # entries); strikes are the retry budget, which a repair extension can
+    # hold below the cap — so the two can no longer share a number.
+    attempt=$(( $(counter "$id" attempts) + 1 ))
+    set_counter "$id" attempts "$attempt"
+    echo "--- Task $id -> $file (attempt $attempt, strike $((strikes + 1))/$MAX_TASK_STRIKES) ---"
 
-  # D-74 diff-scoped lint baseline: the file's pre-task state (HEAD before the
-  # FIRST attempt) is the legacy line set the coder inherits and — under D-59
-  # anchored edits — is not briefed to touch. Capture it ONCE at strike 0 and
-  # reuse it across strikes, so a later strike's diff cannot smuggle an earlier
-  # strike's new violation past the gate as "unchanged". An empty capture
-  # (greenfield, no commits yet) reads as NONE at the gate → whole-file lint.
-  if [ "$strikes" = "0" ]; then
-    git rev-parse HEAD > "$TASK_STATE/$id.lintbase" 2>/dev/null || : > "$TASK_STATE/$id.lintbase"
+    # D-74 diff-scoped lint baseline: the file's pre-task state (HEAD before the
+    # FIRST attempt) is the legacy line set the coder inherits and — under D-59
+    # anchored edits — is not briefed to touch. Capture it ONCE at strike 0 and
+    # reuse it across strikes, so a later strike's diff cannot smuggle an earlier
+    # strike's new violation past the gate as "unchanged". An empty capture
+    # (greenfield, no commits yet) reads as NONE at the gate → whole-file lint.
+    if [ "$strikes" = "0" ]; then
+      git rev-parse HEAD > "$TASK_STATE/$id.lintbase" 2>/dev/null || : > "$TASK_STATE/$id.lintbase"
+    fi
+
+    attempt_brief=$(task_attempt_brief "$id" "$file")
+    prefetch_launch "$id"
   fi
-
-  attempt_brief=$(task_attempt_brief "$id" "$file")
-  prefetch_launch "$id"
 
   ne=$(task_no_edit "$id" "$file")
   no_edit="${ne%% *}"
@@ -3005,7 +3035,9 @@ while :; do
   CODER_CATCH=""
   CODER_SPEC_REPORT=0
   task_catch=""   # D-207: the gate that rejected this attempt, if any
-  if [ "$no_edit" = "1" ]; then
+  if [ "$recheck" = 1 ]; then
+    coder_ok=1
+  elif [ "$no_edit" = "1" ]; then
     echo "  no-edit file ($no_edit_reason) — coder not invoked; running acceptance only"
     coder_ok=1
   elif run_coder "$id" "$file" "$attempt_brief" "$attempt"; then
@@ -3014,7 +3046,11 @@ while :; do
     coder_ok=0
   fi
   if [ "$coder_ok" = "1" ]; then
-    if [ -z "$(git status --porcelain -- "$file" 2>/dev/null)" ]; then
+    checked_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
+      || die "cannot fingerprint task output $file"
+    if [ "$recheck" = 1 ]; then
+      :  # No model output to commit.
+    elif [ -z "$(git status --porcelain -- "$file" 2>/dev/null)" ]; then
       echo "no change in $file — no [task] commit needed"
     else
       # T7 M1 (D-174): broker commit — author is the observed coder model,
@@ -3048,7 +3084,7 @@ while :; do
     # coder was never briefed to touch (and under D-59 cannot touch) no longer
     # burns a strike. Syntax/IO errors still gate regardless of scope; a genuine
     # ruff tooling error (rc>=2) still dies (fail-closed).
-    if [ "$no_edit" != "1" ]; then
+    if [ "$no_edit" != "1" ] || [ "$recheck" = 1 ]; then
       case "$file" in
         *.py)
           command -v ruff >/dev/null 2>&1 \
@@ -3101,16 +3137,22 @@ while :; do
   fi
 
   if [ "$pass" = "1" ]; then
+    after_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
+      || die "cannot verify task output $file"
+    [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
+    printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
+    set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
-    set_tstat "$id" done
-    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff" "$TASK_STATE/$id.lintbase" \
+    # Retain the original lint baseline for a later repair in this run.
+    rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff" \
       "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
     clear_dependent_failures "$id"
     continue
   fi
 
+  if [ "$recheck" = 1 ]; then set_tstat "$id" pending; fi
   echo "task $id: FAIL — $evidence"
   mark "task $id FAIL (strike $((strikes + 1)))"
   # D-210: what this failure looks like, for the no-repeat / progress rules.
@@ -3210,6 +3252,17 @@ done
 finalize_batch
 verify_frozen_modules
 
+READINESS_KEY=""
+# D-247 is advisory. A lost report cannot mark a candidate ready.
+readiness_begin() {
+  READINESS_TRIES=0
+  LAST_PYTEST_RC=-1
+  READINESS_KEY=$(python3 "$PLANE_DIR/scripts/readiness.py" begin "$1") || {
+    READINESS_KEY=""
+    echo "WARNING: candidate verification unavailable" >&2
+  }
+}
+
 # --- all tasks done -> feature verdict is the DELTA's mapped set (D-112) ---
 # A feature is judged by what it can touch: the verdict run re-executes the
 # union of every node-id the plan mapped (the per-task projections, re-run
@@ -3230,6 +3283,7 @@ VERDICT_IDS=()
 VERDICT_RUN_ARGS=()
 VERDICT_SKIP_TOLERATED=""
 if [ "$FULL_SUITE_CHECK" = "1" ]; then
+  readiness_begin full
   echo "=== Full frozen suite (on-demand regression check, D-112) ==="
   run_tests
 else
@@ -3277,9 +3331,11 @@ print('\n'.join(ids))")
     fi
   fi
   if [ "$DEP_LOOKUP" = "uncertain" ]; then
+    readiness_begin fallback
     echo "=== Verdict: full frozen suite (dependent lookup uncertain, D-191) ==="
     run_tests
   elif [ "${#VERDICT_IDS[@]}" -gt 0 ] || [ "${#DEP_IDS[@]}" -gt 0 ]; then
+    readiness_begin scoped
     echo "=== Verdict: ${#VERDICT_IDS[@]} delta-mapped + ${#DEP_IDS[@]} dependent test(s) (D-112) ==="
     # D-215: a dependent test's SKIP is tolerated (it shows no breakage); a
     # mapped test's skip still fails. Scoped to this one verdict call.
@@ -3291,11 +3347,16 @@ print('\n'.join(ids))")
     run_tests ${VERDICT_RUN_ARGS[@]+"${VERDICT_RUN_ARGS[@]}"}
     unset SWBP_SKIP_TOLERATED_FILE
   else
+    readiness_begin scoped
     echo "=== Verdict: no mapped tests — per-task acceptance is the verdict (D-112) ==="
     TESTS_RC=0
   fi
 fi
 # END D-112 verdict scope
+if [ -n "$READINESS_KEY" ]; then
+  python3 "$PLANE_DIR/scripts/readiness.py" observe "$READINESS_KEY" "$TESTS_RC" "$LAST_PYTEST_RC" \
+    || echo "WARNING: initial verification evidence incomplete" >&2
+fi
 
 # --- D-77: flake triage before declaring drift -------------------------------
 # A failing node that is unmapped in the plan is carried-forward (D-57), but

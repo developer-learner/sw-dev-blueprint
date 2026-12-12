@@ -733,6 +733,8 @@ def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
             [sys.executable, str(VALIDATE_PLAN), "--task", tid, "--field",
              "fingerprint"], cwd=repo, env=env, capture_output=True, text=True)
         assert fp.returncode == 0, fp.stderr
+        output = repo / next(t["file"] for t in plan["tasks"] if t["id"] == tid)
+        (state / f"{tid}.sha256").write_text(hashlib.sha256(output.read_bytes()).hexdigest())
         (state / f"{tid}.fp").write_text(fp.stdout)
         (state / f"{tid}.status").write_text("done\n")
     snap = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--validated"],
@@ -6049,6 +6051,8 @@ def _completion_fixture(tmp_path):
         ).hexdigest()
         (state / f"{task['id']}.status").write_text("done\n")
         (state / f"{task['id']}.fp").write_text(f"{fingerprint}\n")
+        (state / f"{task['id']}.sha256").write_text(
+            hashlib.sha256((tmp_path / task["file"]).read_bytes()).hexdigest())
     return tasks
 
 
@@ -6209,6 +6213,7 @@ def test_completion_ledger_records_and_restores_exact_outputs(tmp_path):
     assert restored.returncode == 0, (restored.stdout, restored.stderr)
     assert "restored 2 task(s)" in restored.stdout
     assert (state / "T1.status").read_text().strip() == "done"
+    assert (state / "T1.sha256").read_text().strip() == hashlib.sha256(b"A = 1\n").hexdigest()
     assert (state / "T2.status").read_text().strip() == "done"
 
 
@@ -11896,3 +11901,92 @@ def test_required_milestone_ids_lists_the_runnable_scope(tmp_path):
     assert r.stdout.strip() == "tests/test_a.py::test_one[x], tests/test_a.py::test_one[y]"
     r = run("ACTIVE_DELTA_FILES=()")
     assert r.stdout.strip() == "(none)"
+
+
+@pytest.mark.parametrize("owner", ["src/app.py", "src/api/chat.py"])
+def test_refreeze_passing_test_only_exempts_its_smoke_owner(freezable_repo, owner):
+    incoming = freezable_repo / "scripts/.approved/incoming"
+    (incoming / "ERD-DELTA.md").write_text(
+        VALID_ERD_DELTA.replace("-> `src/app.py`", f"-> `{owner}`"))
+    r = _stage_contracts_smoke(freezable_repo, "grep -q 'def preexisting' src/app.py")
+    assert "ALREADY PASS" in r.stdout, (r.stdout, r.stderr)
+    if owner == "src/app.py":
+        assert r.returncode == 0, (r.stdout, r.stderr)
+    else:
+        assert r.returncode != 0 and "gates nothing" in r.stderr, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("mode", ["changed", "unstamped"])
+def test_record_requires_output_accepted_at_task_pass(tmp_path, mode):
+    _completion_fixture(tmp_path)
+    if mode == "changed":
+        (tmp_path / "src/a.py").write_text("A = 99\n")
+    else:
+        (tmp_path / ".pipeline-state/tasks/T1.sha256").unlink(missing_ok=True)
+    r = _run_completion(tmp_path, "record")
+    assert r.returncode != 0 and "T1" in r.stderr, (r.stdout, r.stderr)
+    assert not (tmp_path / ".pipeline-completions.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp"])
+def test_done_file_rechecked_without_coding(repo, mode):
+    """Drive the actual DAG loop through acceptance. Fail if a coder, commit
+    or prefetch is requested. Only a smoke check detects the bad repair."""
+    plan = good_plan()
+    plan["tasks"] = plan["tasks"][:1]
+    spec = repo / "scripts/.approved"
+    (spec / "test-nodeids").write_text(NODEIDS[0] + "\n")
+    (spec / "contracts.json").write_text(json.dumps({
+        "files": ["src/a.py"], "entry_points": ["src.a"],
+        "smoke_checks": {"src/a.py": "test -s src/a.py"}}))
+    (repo / "src").mkdir()
+    (repo / "src/a.py").write_text("A = 2\n")
+    r = run_validate(repo, plan, "--task", "T1", "--field", "fingerprint")
+    assert r.returncode == 0, r.stderr
+    state = repo / ".pipeline-state/tasks"
+    state.mkdir(parents=True)
+    (state / "T1.fp").write_text(r.stdout)
+    (state / "T1.status").write_text("done\n")
+    if mode != "missing_stamp":
+        (state / "T1.sha256").write_text(hashlib.sha256(b"A = 1\n").hexdigest())
+    _init_git(repo)
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    script = r'''
+set -eu
+TASK_STATE=.pipeline-state/tasks
+COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
+tstat() { cat "$TASK_STATE/$1.status"; }
+set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
+task_no_edit() { echo 0; }
+counter() { echo 0; }
+die() { echo "$*" >&2; exit 5; }
+check_budget() { :; }
+mark() { :; }
+clear_dependent_failures() { :; }
+module_gate() { echo module; }
+run_tests() {
+  echo mapped
+  TESTS_RC=0
+  if [ "$MODE" = during ]; then echo 'A = 3' > src/a.py; fi
+}
+smoke_gate() {
+  echo "smoke $1"
+  if [ "$MODE" = smoke ]; then pass=0; evidence="weak repair"; fi
+}
+''' + loop + '''
+  echo "failed: $evidence"; exit 4
+done
+'''
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True,
+                       text=True, timeout=10,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "MODE": mode})
+    assert r.stdout.count("smoke test -s src/a.py") == 1, (r.stdout, r.stderr)
+    assert "mapped" in r.stdout and "module" in r.stdout
+    if mode in ("valid", "missing_stamp"):
+        assert r.returncode == 0, r.stderr
+        assert _run_completion(repo, "record").returncode == 0
+    elif mode == "smoke":
+        assert r.returncode == 4 and "weak repair" in r.stdout
+    else:
+        assert r.returncode == 5 and "changed" in r.stderr

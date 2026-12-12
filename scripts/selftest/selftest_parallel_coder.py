@@ -194,7 +194,9 @@ def test_retried_tasks_are_not_prefetched(tmp_path):
 def test_orchestrate_wires_prefetch_into_the_dag_loop_and_exit():
     src = (REPO / "scripts" / "orchestrate.sh").read_text()
     loop = src[src.index('echo "=== Phase: task DAG ==="'):]
-    assert 'attempt_brief=$(task_attempt_brief "$id" "$file")\n  prefetch_launch "$id"' in loop
+    lines = [line.strip() for line in loop.splitlines()]
+    brief = lines.index('attempt_brief=$(task_attempt_brief "$id" "$file")')
+    assert lines[brief + 1] == 'prefetch_launch "$id"'
     assert 'SWBP_PARALLEL_CODERS="${SWBP_PARALLEL_CODERS:-}"' in src
     assert "SWBP_PARALLEL_CODERS_MAX=8" in src
     exit_fn = src[src.index("record_exit() {"):]
