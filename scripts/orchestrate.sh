@@ -1727,10 +1727,19 @@ module_gate() {
   local file="$1" contracted actual rc
   contracted=$(python3 -c '
 import json, sys
-spec = (json.load(open("scripts/.approved/contracts.json")).get("modules") or {}).get(sys.argv[1])
-if spec:
-    print("\n".join(spec.get("exports") or []))
-' "$file") || contracted=""
+modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+if not isinstance(modules, dict):
+    raise ValueError("invalid modules")
+if sys.argv[1] in modules:
+    names = modules[sys.argv[1]]["exports"]
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+        raise ValueError("invalid exports")
+    print("\n".join(names))
+' "$file") || {
+    pass=0; task_catch="module-contract"
+    evidence="module contract (D-238): cannot read frozen contract for $file"
+    return 0
+  }
   [ -n "$contracted" ] || return 0
   actual=$(python3 "$PLANE_DIR/scripts/code_surface.py" exports "$file" 2>/dev/null) && rc=0 || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1751,6 +1760,23 @@ if spec:
   fi
   pass=0; task_catch="module-contract"
   evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
+}
+# Restored tasks skip the task loop. Recheck the frozen interfaces together
+# before the verdict, including modules whose dependencies changed later.
+verify_frozen_modules() {
+  local files file pass=1 evidence="" task_catch=""
+  files=$(python3 -c '
+import json
+modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+if not isinstance(modules, dict):
+    raise ValueError("invalid modules")
+print("\n".join(modules))
+') || die "Cannot read frozen module contracts"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    module_gate "$file"
+    [ "$pass" = "1" ] || die "Frozen module requires TPM review: $evidence"
+  done <<< "$files"
 }
 # END module gate
 
@@ -3042,7 +3068,10 @@ while :; do
     fi
     # D-238: the module's frozen interface, before its tests (cheap, and a
     # missing export names the seam instead of failing every caller's test).
-    [ "$pass" = "1" ] && [ "$no_edit" != "1" ] && module_gate "$file"
+    [ "$pass" = "1" ] && module_gate "$file"
+    if [ "$pass" != "1" ] && [ "$no_edit" = "1" ]; then
+      die "No-edit task $id requires TPM review: $evidence"
+    fi
     if [ "$pass" != "1" ]; then
       :  # lint/module evidence set above; skip tests — the retry re-runs them
     elif [ "${#mapped[@]}" -gt 0 ]; then
@@ -3178,6 +3207,7 @@ done
 
 # --- batch halt if anything escalated (batching goal: one operator round-trip) ---
 finalize_batch
+verify_frozen_modules
 
 # --- all tasks done -> feature verdict is the DELTA's mapped set (D-112) ---
 # A feature is judged by what it can touch: the verdict run re-executes the

@@ -8,6 +8,7 @@ exported names; the shell checks them at the task that builds the module.
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -288,3 +289,25 @@ def test_python_all_allows_reexports_and_private_names():
                               "__all__: list[str] = ['save', '_private', 'ghost']") == [
                                   "_private", "save"]
     assert CS.py_export_names("__all__ = 1") is None
+
+
+def test_bad_contract_cannot_be_treated_as_absent(tmp_path):
+    r = _module_gate(tmp_path, {"store.py": {}}, "store.py", "x=1")
+    assert "pass=0" in r.stdout and "cannot read frozen contract" in r.stdout, r
+
+
+def test_carried_modules_are_verified_before_verdict(tmp_path):
+    body = ORCHESTRATE.read_text()
+    assert 'finalize_batch\nverify_frozen_modules\n' in body
+    assert '    [ "$pass" = "1" ] && module_gate "$file"' in body
+    approved = tmp_path / "scripts/.approved"
+    approved.mkdir(parents=True)
+    (approved / "contracts.json").write_text(json.dumps({
+        "modules": {"store.py": {"exports": ["save"]}}}))
+    (tmp_path / "store.py").write_text("def load(): pass")
+    script = body[body.index("# BEGIN module gate"):body.index("# END module gate")]
+    r = subprocess.run(["bash", "-c", 'set -eu\ndie() { echo "$*"; exit 1; }\n'
+                        + script + '\nverify_frozen_modules'], cwd=tmp_path,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent)},
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "does not export save" in r.stdout, r
