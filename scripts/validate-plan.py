@@ -518,6 +518,108 @@ def _contract_inventory_membership_errors(contracts):
                 f"prototype_refs key '{src}' is not in contracts.files — "
                 f"drop a carried reference with remove.prototype_refs (D-235)"
             )
+    modules = contracts.get("modules", {})
+    if isinstance(modules, dict):
+        for src in sorted(f for f in modules if isinstance(f, str) and f not in files):
+            errs.append(
+                f"modules key '{src}' is not in contracts.files — "
+                f"drop a carried module with remove.modules (D-238)"
+            )
+    return errs
+
+
+# D-238: the module gate reads exported names from JavaScript and Python
+# files only (code_surface.py); a module contract on any other file could
+# never be checked, so it is refused at the freeze, not discovered at a task.
+MODULE_LANGUAGES = (".js", ".mjs", ".py")
+_EXPORT_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
+
+
+def _host_check_errors(contracts):
+    checks = contracts.get("host_checks", [])
+    if (not isinstance(checks, list)
+            or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name)
+                   for name in checks) or len(checks) != len(set(checks))):
+        return ["contracts.host_checks must list unique lowercase check IDs (D-247)"]
+    return []
+
+
+def _boundary_errors(contracts, nodeids=None):
+    """Check the standing D-248 promises, including owners outside this delta."""
+    boundaries = contracts.get("module_boundaries", {})
+    if not isinstance(boundaries, dict):
+        return ["contracts.module_boundaries must map owner files to promises"]
+    errors = []
+    frozen = None if nodeids is None else {_id_family(n) for n in nodeids}
+    prose = {"responsibility", "owns", "compatibility", "failure"}
+    for owner, spec in boundaries.items():
+        where = f"contracts.module_boundaries[{owner}]"
+        if not isinstance(spec, dict) or set(spec) != prose | {"consumers", "producer_tests"}:
+            errors.append(f"{where} requires responsibility, owns, compatibility, failure, "
+                          "producer_tests and consumers only")
+            continue
+        for field in sorted(prose):
+            if not isinstance(spec[field], str) or not spec[field].strip():
+                errors.append(f"{where}.{field} must be nonblank text")
+        consumers = spec["consumers"]
+        if not isinstance(consumers, dict) or not consumers or owner in consumers:
+            errors.append(f"{where} needs consumers distinct from the owner")
+            continue
+        producer = spec["producer_tests"]
+        for path, tests in [(owner, producer), *consumers.items()]:
+            try:
+                validate_source_path(path)
+                if path not in contracts.get("files", []) and not Path(path).is_file():
+                    raise ValueError(f"{path} is neither inventoried nor present")
+            except (ValueError, OSError) as exc:
+                errors.append(f"{where}: {exc}")
+            if (not isinstance(tests, list) or not tests
+                    or any(not isinstance(t, str) or not re.fullmatch(r"\S+::[^\[\s]+", t)
+                           or _id_family(t) != t for t in tests)
+                    or len(set(tests)) != len(tests)):
+                errors.append(f"{where} needs unique bare test families for {path}")
+                continue
+            if path != owner and isinstance(producer, list) and any(t in producer for t in tests):
+                errors.append(f"{where} needs independent producer and consumer tests")
+            if frozen is not None:
+                for missing in sorted(set(tests) - frozen):
+                    errors.append(f"{where}: {path} refers to missing frozen test {missing}")
+    return errors
+
+
+def _module_contract_errors(contracts):
+    """D-238: contracts.modules maps a module file to {"exports": [names]}.
+
+    The names are the module's frozen interface: the shell fails a coder task
+    whose file does not export one of them. The freeze preflight and the plan
+    gate both run this, so a malformed contract is refused before any plan
+    or coder call."""
+    modules = contracts.get("modules")
+    if modules is None:
+        return []
+    if not isinstance(modules, dict):
+        return ["contracts.modules must be an object of module file -> "
+                '{"exports": [names]} (D-238)']
+    errs = []
+    for src, spec in sorted(modules.items()):
+        where = f"contracts.modules[{src}]"
+        if not str(src).endswith(MODULE_LANGUAGES):
+            errs.append(f"{where}: the module gate reads JavaScript and Python "
+                        f"only ({', '.join(MODULE_LANGUAGES)}) (D-238)")
+        if not isinstance(spec, dict) or set(spec) != {"exports"}:
+            errs.append(f'{where} must be exactly {{"exports": [names]}} (D-238)')
+            continue
+        names = spec["exports"]
+        if not isinstance(names, list) or not names:
+            errs.append(f"{where}.exports must be a non-empty list (D-238)")
+            continue
+        bad = [n for n in names if not isinstance(n, str) or not _EXPORT_NAME.match(n)]
+        if bad:
+            errs.append(f"{where}.exports has names that are not identifiers: "
+                        f"{bad} (D-238)")
+        dupes = sorted({n for n in names if isinstance(n, str) and names.count(n) > 1})
+        if dupes:
+            errs.append(f"{where}.exports names {dupes} twice (D-238)")
     return errs
 
 
@@ -560,6 +662,9 @@ def validate():
     delta_paths = active_delta_paths()
     inventory = active_inventory_files(delta_paths, contracts)
     errs.extend(_contract_inventory_membership_errors(contracts))
+    errs.extend(_module_contract_errors(contracts))
+    errs.extend(_boundary_errors(contracts, frozen_nodeids))
+    errs.extend(_host_check_errors(contracts))
     deltas = [load_json(path, "active milestone delta") for path in delta_paths]
     runnable = runnable_milestone_ids(deltas, contracts, set(frozen_nodeids))
     if not tasks:
@@ -1494,6 +1599,9 @@ def spec_preflight(old_path, new_path):
     editable = files - set(new.get("no_edit_files", []))
     editable_py = {f for f in editable if f.endswith(".py")}
     errs = _contract_inventory_membership_errors(new)
+    errs.extend(_module_contract_errors(new))
+    errs.extend(_boundary_errors(new))
+    errs.extend(_host_check_errors(new))
     checked = 0
 
     # D-86: changed_files is the TPM's scope declaration and reaches the coder
@@ -1835,20 +1943,13 @@ def milestone_scope_ids(mapping, changed_files, changed_tests,
     return sorted(scope)
 
 
-def _inventory_modules(task_files):
-    """Dotted module names a milestone's inventory files define, in every
-    import spelling a test may use: `src/pkg/mod.py` is imported as
-    `src.pkg.mod` in a flat layout and as `pkg.mod` in a src-layout package
-    (pytest `pythonpath = src`); a package `__init__.py` is its package."""
-    mods = set()
-    for f in task_files:
-        if not f.endswith(".py"):
-            continue
-        dotted = f[:-3].replace("/", ".").removesuffix(".__init__")
-        mods.add(dotted)
-        if dotted.startswith("src."):
-            mods.add(dotted.removeprefix("src."))
-    return mods
+def _module_names(path, roots):
+    """Flat and source-root import spellings, including nested build roots."""
+    dotted = path[:-3].replace("/", ".").removesuffix(".__init__")
+    yield dotted
+    for prefix in roots:
+        if dotted.startswith(prefix):
+            yield dotted[len(prefix):]
 
 
 class DependentLookupError(Exception):
@@ -1869,22 +1970,27 @@ _GRAPH_SKIP_DIRS = {
 }
 
 
-def _import_targets(tree):
+def _import_targets(tree, path):
     """Absolute import targets of a parsed tree, expanded to every module
     that executing the import would load: `import a.b` loads a, a.b;
     `from a.b import c` loads a, a.b and possibly a.b.c (c may be a module).
-    Relative imports and `import *` are not followed (they cannot name a
-    target without their package context)."""
+    Resolve relative imports from the importing file’s package directory."""
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 names.add(a.name)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                package = Path(path).parts[:-node.level]
+                if not package:
+                    raise DependentLookupError(f"cannot resolve relative import in {path}")
+                base = ".".join((*package, base)).rstrip(".")
+            names.add(base)
             for a in node.names:
                 if a.name != "*":
-                    names.add(f"{node.module}.{a.name}")
+                    names.add(f"{base}.{a.name}")
     out = set()
     for n in names:
         parts = n.split(".")
@@ -1893,48 +1999,93 @@ def _import_targets(tree):
     return out
 
 
-def _py_module_map(root):
-    """(name -> file, file -> import targets) for every .py file under root,
-    in both flat and src/-stripped spellings. Raises DependentLookupError on
+def _server_targets(tree, path):
+    """D-246: Uvicorn loads module:object without a Python import in the caller."""
+    def literal(node):
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+    for node in ast.walk(tree):
+        args = []
+        targets = []
+        if isinstance(node, (ast.List, ast.Tuple)):
+            args = [literal(arg) for arg in node.elts]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "uvicorn" and node.func.attr == "run":
+                app = node.args[0] if node.args else next(
+                    (kw.value for kw in node.keywords if kw.arg == "app"), None)
+                targets.append(literal(app))
+            elif node.func.attr in {"Popen", "run", "call", "check_call", "check_output"} and node.args:
+                command = literal(node.args[0])
+                if "uvicorn" in command:
+                    try:
+                        args = shlex.split(command)
+                    except ValueError as exc:
+                        raise DependentLookupError(f"invalid server command in {path}") from exc
+        for i, arg in enumerate(args):
+            if arg == "uvicorn" or arg.endswith("/uvicorn"):
+                targets.append(next((a for a in args[i + 1:] if ":" in a), ""))
+        for target in targets:
+            if not re.fullmatch(r"[\w.]+:[\w.]+", target):
+                raise DependentLookupError(f"cannot resolve Uvicorn application in {path}")
+            yield target.split(":", 1)[0]
+
+
+def _py_module_map(root, roots, asset_names, native):
+    """Index module names, imports and asset mentions for each Python file,
+    in flat and configured source-root spellings. Raises DependentLookupError on
     an unparseable file — a selection that cannot be computed is uncertain,
     not empty (D-191)."""
     by_name = {}
     imports_by_file = {}
+    assets_by_file = {}
+    launches = {}
     for p in sorted(root.rglob("*.py")):
         if any(part in _GRAPH_SKIP_DIRS for part in p.parts):
             continue
         rel = p.as_posix()
         try:
-            tree = ast.parse(p.read_text(), filename=rel)
+            source = p.read_text()
+            tree = ast.parse(source, filename=rel)
         except (OSError, SyntaxError, ValueError) as exc:
             raise DependentLookupError(f"cannot parse {rel}: {exc}") from exc
-        imports_by_file[rel] = _import_targets(tree)
-        dotted = rel[:-3].replace("/", ".").removesuffix(".__init__")
-        for name in {dotted, dotted.removeprefix("src.")}:
-            if name and name not in by_name:
-                by_name[name] = rel
-    return by_name, imports_by_file
+        imports_by_file[rel] = _import_targets(tree, rel)
+        if "uvicorn" in source:
+            launches[rel] = set(_server_targets(tree, rel))
+        # A comment or partial filename must not suppress native fallback.
+        hits = {name for name in asset_names if name in source}
+        if hits & native:
+            literals = {Path(n.value).name for n in ast.walk(tree)
+                        if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+            hits -= native - literals
+        assets_by_file[rel] = hits
+        # pytest-playwright injects fixtures without an import in the test.
+        if any(isinstance(n, ast.arg) and n.arg in {"page", "browser", "new_context",
+                                                  "browser_context_args", "playwright"}
+               for n in ast.walk(tree)):
+            imports_by_file[rel].add("<browser fixture>")
+        for name in _module_names(rel, roots):
+            by_name.setdefault(name, set()).add(rel)
+    for path, targets in launches.items():
+        for target in targets:
+            if target not in by_name:
+                raise DependentLookupError(f"unknown server module {target} in {path}")
+            parts = target.split(".")
+            imports_by_file[path].update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return by_name, imports_by_file, assets_by_file
 
 
-def _reaches_inventory(test_file, mods, by_name, imports_by_file):
-    """True when the transitive import closure of `test_file` reaches a
-    module in `mods`: the test imports a module that (transitively) imports
-    an inventory module — including through package __init__ chains, since
-    every import loads its parent packages."""
+def _reachable_files(sources, by_name, imports_by_file):
+    """Transitive closure including imported helpers and package initializers."""
     visited = set()
-    stack = [test_file]
+    stack = list(sources)
     while stack:
         f = stack.pop()
         if f in visited:
             continue
         visited.add(f)
         for target in imports_by_file.get(f, ()):  # missing file: no edges
-            if target in mods:
-                return True
-            src = by_name.get(target)
-            if src is not None and src not in visited:
-                stack.append(src)
-    return False
+            stack.extend(by_name.get(target, ()))
+    return visited
 
 
 def dependent_node_ids(task_files, nodeids, mapped=()):
@@ -1962,13 +2113,16 @@ testing), but the mapped union only covers tests the plan assigned, and the
     frontend assets selected NO dependents, and a delta verdict passed while
     8 frozen browser tests were red (everything v24; only --full-suite caught
     it). When the inventory holds a non-Python file, two kinds of test file
-    depend on it: every Playwright-importing test file (D-64: a browser test
+    depend on it: tests using browser fixtures or importing Playwright through helpers (D-64: a browser test
     can exercise ANY inventory file — markup, styling and scripts all shape
-    what the page renders), and every test file whose source names the
-    asset's basename (an HTTP test that fetches `/static/app.js`). A test
-    that reaches an asset by neither route stays out of scope.
+    what the page renders), and tests that name the asset directly or via an imported bridge.
+    D-246 also resolves Uvicorn launch strings. Unresolved native changes
+    and server launches fall back to the full suite.
     """
-    mods = _inventory_modules(task_files)
+    roots = {"src."} | {lane.removeprefix("./").rstrip("/").replace("/", ".") + "."
+                        for lane in build_dir().split()}
+    mods = {name for f in task_files if f.endswith(".py")
+            for name in _module_names(f, roots)}
     conftest_dirs = [f.rsplit("/", 1)[0] if "/" in f else ""
                      for f in task_files
                      if f.endswith(".py") and Path(f).name == "conftest.py"]
@@ -1976,39 +2130,63 @@ testing), but the mapped union only covers tests the plan assigned, and the
                           if f and not f.endswith(".py")})
     if not mods and not conftest_dirs and not asset_names:
         return []
-    by_name, imports_by_file = _py_module_map(Path("."))
+    # Native headers can affect multiple translation units without any
+    # Python reference. A filename match cannot bound that include graph.
+    if any(Path(n).suffix.lower() in {".h", ".hh", ".hpp", ".hxx"} for n in asset_names):
+        raise DependentLookupError("native header dependency requires the full suite")
+    native = {n for n in asset_names if Path(n).suffix.lower() in {".c", ".cc", ".cpp", ".cxx"}}
+    by_name, imports_by_file, assets_by_file = _py_module_map(Path("."), roots, asset_names, native)
     missing = sorted({n.split("::")[0] for n in nodeids}
                      - set(imports_by_file))
     if missing:
         raise DependentLookupError(
             f"frozen test file(s) missing from tree: {', '.join(missing)}")
     mapped = set(mapped)
-    out = []
-    for n in nodeids:
-        if n in mapped:
-            continue
-        tf = n.split("::")[0]
-        under_conftest = any(
-            (not d and True) or tf == d or tf.startswith(d + "/")
-            for d in conftest_dirs)
-        if under_conftest or _reaches_inventory(tf, mods, by_name, imports_by_file):
-            out.append(n)
-        elif asset_names and _exercises_asset(tf, asset_names, imports_by_file):
-            out.append(n)
-    return out
+    # A test implicitly depends on its ancestor conftests. Follow helpers
+    # and browser imports through them too, once per test file.
+    if asset_names:
+        mods.update({"playwright", "<browser fixture>"})
+
+    selected = set()
+    unseen = native.copy()
+    for tf in {n.split("::")[0] for n in nodeids}:
+        sources = [tf, *((parent / "conftest.py").as_posix() for parent in Path(tf).parents)]
+        reached = _reachable_files((f for f in sources if f in imports_by_file),
+                                   by_name, imports_by_file)
+        assets = {name for f in reached for name in assets_by_file[f]}
+        unseen.difference_update(assets)
+        if (assets or any(not d or tf.startswith(d + "/") for d in conftest_dirs)
+                or any(mods.intersection(imports_by_file[f]) for f in reached)):
+            selected.add(tf)
+    if unseen:
+        raise DependentLookupError(f"no test reaches native source(s): {sorted(unseen)}")
+    return [n for n in nodeids if n not in mapped and n.split("::")[0] in selected]
 
 
-def _exercises_asset(test_file, asset_names, imports_by_file):
-    """True when a frozen test file may observe a non-Python inventory file:
-    it drives a browser (imports playwright, D-64) or its source names the
-    asset by basename. Unreadable is uncertain, never 'no' (D-191)."""
-    if "playwright" in imports_by_file.get(test_file, ()):
-        return True
-    try:
-        text = Path(test_file).read_text()
-    except OSError as exc:
-        raise DependentLookupError(f"cannot read {test_file}: {exc}") from exc
-    return any(name in text for name in asset_names)
+def verdict_only_ids(nodeids):
+    # If a later freeze relabels the family, run all surviving spellings.
+    families = {_id_family(node) for path in active_delta_paths()
+                for node in load_json(path, "active milestone delta").get("verdict_only_tests", [])}
+    if CONTRACTS.exists():
+        contracts = load_json(CONTRACTS, "contracts")
+        if contracts.get("module_boundaries"):
+            errors = _boundary_errors(contracts, nodeids)
+            if errors:
+                fail(errors)
+            touched = {task["file"] for task in load_json(PLAN, "plan")["tasks"]}
+            for owner, spec in contracts["module_boundaries"].items():
+                if owner in touched or touched.intersection(spec["consumers"]):
+                    families.update(spec["producer_tests"])
+                    for tests in spec["consumers"].values():
+                        families.update(tests)
+    return {node for node in nodeids if _id_family(node) in families}
+
+
+def cmd_verdict_only_ids():
+    plan = load_json(PLAN, "plan")
+    mapped = {node for task in plan["tasks"] for node in task["tests"]}
+    for node in sorted(verdict_only_ids(NODEIDS.read_text().splitlines()) - mapped):
+        print(node)
 
 
 def cmd_dependent_ids():
@@ -2037,7 +2215,7 @@ def cmd_dependent_ids():
     nodeids = [line.strip() for line in NODEIDS.read_text().splitlines()
                if line.strip()]
     try:
-        ids = dependent_node_ids(task_files, nodeids, mapped)
+        ids = dependent_node_ids(task_files, nodeids, mapped | verdict_only_ids(nodeids))
     except DependentLookupError as exc:
         print(f"dependent-ids: uncertain — {exc}", file=sys.stderr)
         return 1
@@ -2098,6 +2276,7 @@ def cmd_affected(delta_paths):
             delta.get("changed_tests", []),
             delta.get("changed_tests_granularity", "file"), current_ids)
         invalidation_ids = set(slice_ids) | set(delta.get("retired_tests", []))
+        invalidation_ids.update(delta.get("unconfirmed_cases", []))
         if "retired_tests" not in delta:
             invalidation_ids |= set(delta.get("changed_tests", [])) - current_ids
         hit.update(_hit_task_ids(
@@ -2248,7 +2427,7 @@ def _is_planning_only_delta(delta):
     """A freeze that changes no file, test or contract: its briefs are a
     restatement for the plan, never new work (the B3 synthesis rule)."""
     return not any(delta.get(key) for key in (
-        "changed_files", "changed_tests", "retired_tests",
+        "changed_files", "changed_tests", "retired_tests", "unconfirmed_cases", "verdict_only_tests",
         "changed_contract_ids",
     ))
 
@@ -2540,7 +2719,7 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     carried test_mapping pins and the current inventory both count. Scope is
     THIS freeze's changed tests only: earlier freezes of the same milestone
     were previewed when they froze."""
-    from refreeze_delta import compute_test_delta, static_nodeids
+    from refreeze_delta import compute_test_delta, static_nodeids, verdict_only_tests
 
     root = Path(root)
     contracts = load_json(Path(contracts_path), "preview contracts")
@@ -2548,6 +2727,8 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     old_sources = {f: Path(f).read_text() for f in files if Path(f).is_file()}
     new_sources = {f: (root / f).read_text() for f in files if (root / f).is_file()}
     changed, _ = compute_test_delta(set(), current, set(files), set(), old_sources, new_sources)
+    old_ids = set(NODEIDS.read_text().splitlines()) if NODEIDS.exists() else set()
+    changed = sorted(set(changed) - verdict_only_tests(old_ids, changed, old_sources, new_sources))
     delta = {"changed_files": contracts.get("changed_files", []),
              "changed_tests": changed, "changed_tests_granularity": "function"}
     body = Path(erd).read_text() if Path(erd).is_file() else ""
@@ -2801,6 +2982,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
             mapping, d.get("changed_files", []), d.get("changed_tests", []),
             d.get("changed_tests_granularity", "file"), current_ids)
         invalidation_ids = set(slice_ids) | set(d.get("retired_tests", []))
+        invalidation_ids.update(d.get("unconfirmed_cases", []))
         if "retired_tests" not in d:
             invalidation_ids |= set(d.get("changed_tests", [])) - current_ids
         hit |= _hit_task_ids(tasks, d, sorted(invalidation_ids))
@@ -3290,6 +3472,12 @@ def cmd_repair_contracts(plan_path=None):
 
 
 def main(argv):
+    if argv == ["--check-boundaries"]:
+        contracts = load_json(CONTRACTS, "contracts")
+        errors = _boundary_errors(contracts, NODEIDS.read_text().splitlines())
+        if errors:
+            fail(errors)
+        return
     if argv[:1] == ["--preview-synthesis-pins"]:
         preview_synthesis_pins(*argv[1:])
         return
@@ -3345,6 +3533,8 @@ def main(argv):
     if argv[0] == "--affected" and len(argv) >= 2:
         cmd_affected(argv[1:])
         return
+    if argv == ["--verdict-only-ids"]:
+        return cmd_verdict_only_ids()
     if argv[0] == "--dependent-ids" and len(argv) == 1:
         raise SystemExit(cmd_dependent_ids())
     if argv[0] == "--milestone-scope" and len(argv) >= 2:

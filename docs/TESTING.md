@@ -147,6 +147,20 @@ outside the pipeline (the testchat v65 case). A steady-state freeze that
 re-runs the whole suite is duplicating the run's own closing gate, not
 adding safety.
 
+D-244 reports incomplete pre-implementation evidence as INCONCLUSIVE.
+Check the failure reason before relying on a red result. Only a file whose
+selected, pinned tests all passed can explain its own early smoke pass.
+
+D-245 rechecks live completed tasks when the file changes or the task
+lacks an output hash. Rechecking spends no model attempt. It includes
+module checks, applicable lint, mapped tests and smoke checks. An edit
+during acceptance or before ledger recording invalidates that evidence.
+
+D-246 resolves Uvicorn module targets in argument lists, literal subprocess
+commands and uvicorn.run calls. Native C/C++ source references must match a
+literal filename in reachable Python code. Unresolved native sources, native
+headers and ambiguous recognized server launches trigger full coverage.
+
 The dependent set is computed by `validate-plan.py --dependent-ids` from the
 plan, the frozen node-ids, and the actual tree. When that selection is
 UNCERTAIN — a frozen test file missing from the tree, a plan task file
@@ -157,8 +171,13 @@ inputs is exactly how vortex v43 reached [success] with the full suite red.
 
 A non-Python inventory file (`app.js`, `index.html`, a stylesheet) has no
 import edge, so the import graph cannot see its tests. When the milestone
-touches one, every Playwright-importing test file and every test file that
-names the asset's basename join the dependent set (D-191 amendment).
+touches one, the selector checks browser fixtures, Playwright imports
+through helpers, and asset basenames in tests, ancestor conftests and
+imported Python helpers.
+For Python changes, it follows relative imports, absolute imports and
+aliases under configured build roots. It checks all matching files if
+roots share an import name. Dynamic loading can still hide dependencies.
+Use `--full-suite` for broader regression coverage.
 
 At freeze time, `refreeze.sh` prints an advisory warning for every editable
 `.js` file in `changed_files` that no test pins (`contracts.test_mapping` or
@@ -360,7 +379,10 @@ optional `known_failing` nodeid list). Those tests are not an oracle and
 never gate acceptance — they were written with the implementation in view.
 But a test of existing behavior that turns red is real evidence, so when a
 milestone succeeds `orchestrate.sh` runs the pinned test files once in the
-sandbox (`scripts/legacy-regression.py`) and records:
+sandbox (`scripts/legacy-regression.py`) and records results. A clean claim
+requires consistent runner, collection and outcome counts, coverage of each
+pinned test file and any explicitly pinned `nodeids`. Old file-only pins
+cannot establish individual case coverage. The report includes
 
 - the result in `.measurement/legacy-v<N>.json` — counts, `regressions`
   (failing tests not in `known_failing`), pinned files whose bytes changed
@@ -386,3 +408,42 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
   run-time gate's tests catch a planted defect. Re-run one with
   `scripts/mutation-pass.sh --repo . --mutants docs/mutation/<gate>.tsv --suite "<pytest command>"`.
 
+
+## Checking a candidate for product review (D-247)
+
+Run `scripts/swbp readiness --app <app>` before offering the build. Use
+`-- --json` for automation and check that `status` equals `ready`. The
+command exit code indicates whether the query ran. Only the result indicates
+readiness. A scoped run reports `full-run-needed` even if many tests ran.
+Both an explicit full run and D-191 fallback can qualify. Starting a later
+verdict replaces the previous receipt. A failed initial verdict stays visible
+even if triage accepts a flake. A missing or interrupted record, an unmatched
+success commit or a dirty working tree cannot yield ready.
+
+After a required host check actually runs, engineering records its result
+with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).
+Use the ID from the frozen `host_checks` list. This records a human report,
+never executes a command from the spec. On new legacy failures, skips or
+modified pinned files, inspect the legacy report and document the disposition.
+Use `-- --review-legacy <full-commit-sha>` with an ancestor documenting that
+review. An incomplete legacy run requires fresh verification.
+
+The ignored `.measurement/readiness.json` stores one checksummed record.
+The VM transfers it on land, clearing supplemental host results. Keep the
+directory ignored. The identity covers the pinned builder, tracked files
+and modes except tasks/CURRENT.md and the two pipeline ledgers, frozen
+manifest, and sandbox recipe tag. It does not attest to ignored data, live
+services, the image binary or the honesty of host reports. No readiness
+result changes the milestone exit code or authorizes publication.
+
+## Module compatibility (D-248)
+
+Use the TPM role example for each opted-in boundary. List bare pytest
+families without parameter suffixes. The freeze checks the collected set,
+including tests removed in a tests-only freeze. A file must be in the
+inventory or already present under the configured build root. Plans touching
+the owner or any listed consumer run the whole boundary in the final
+verdict, including all parameter variants. Already mapped tests run once.
+Task ownership and retries stay unchanged. For a format migration, exercise
+old and new persisted inputs, malformed data and the actual consumer output.
+A declaration alone cannot establish compatibility.

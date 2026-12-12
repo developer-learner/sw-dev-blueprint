@@ -185,6 +185,12 @@ see BLUEPRINT.md Rule 9.
 
 ---
 
+## Product review
+
+Run `scripts/swbp readiness --app <app>` on a D-247 or newer pin. It
+reports whether this candidate has current full-suite and host evidence.
+See [Testing](docs/TESTING.md) for the result states and verification steps.
+
 ## Keeping docs current
 
 | Trigger | Action |

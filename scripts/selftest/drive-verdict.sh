@@ -72,6 +72,7 @@ run_tests() {
   TESTS_RC="${outcome:-0}"
 }
 
+readiness_begin() { echo "READINESS_SCOPE=$1"; }
 check_budget() { :; }   # between-phase budget gate — irrelevant here
 die() { echo "FAIL: $*" >&2; exit 1; }
 

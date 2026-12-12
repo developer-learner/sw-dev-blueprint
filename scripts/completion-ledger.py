@@ -138,6 +138,24 @@ def atomic_write_json(path, value):
         raise
 
 
+def accepted_digest(state, task):
+    """Return the digest only for bytes observed during task acceptance."""
+    stamp = state / (task["id"] + ".sha256")
+    digest = file_sha256(safe_output_path(task["file"]))
+    if stamp.is_file() and stamp.read_text().strip() == digest:
+        return digest
+    return None
+
+
+def stale(args):
+    """Inspect done tasks in one pass. A legacy checkpoint needs verification."""
+    for task in load_plan(args.plan):
+        status = args.task_state / (task["id"] + ".status")
+        if status.is_file() and status.read_text().strip() == "done":
+            if not accepted_digest(args.task_state, task):
+                print(task["id"])
+
+
 def record(args):
     tasks = load_plan(args.plan)
     ledger = load_ledger(args.ledger, missing_ok=True)
@@ -159,10 +177,12 @@ def record(args):
             raise LedgerError(
                 f"task {task_id} fingerprint is missing or stale"
             )
-        output = safe_output_path(task["file"])
+        digest = accepted_digest(args.task_state, task)
+        if not digest:
+            raise LedgerError(f"task {task_id} output changed or lacks acceptance evidence")
         records[task_id] = {
             "file": task["file"],
-            "file_sha256": file_sha256(output),
+            "file_sha256": digest,
             "fingerprint": expected_fingerprint,
         }
     ledger["specs"][str(args.spec_version)] = {"tasks": records}
@@ -192,7 +212,7 @@ def matching_record(task, ledger):
             and record["fingerprint"] == fingerprint
             and record["file_sha256"] == output_hash
         ):
-            return fingerprint
+            return fingerprint, output_hash
     return None
 
 
@@ -208,19 +228,18 @@ def restore(args):
     matches = []
     for task in tasks:
         try:
-            fingerprint = matching_record(task, ledger)
+            matched = matching_record(task, ledger)
         except LedgerError as exc:
             if str(exc).startswith("task output is not a file:"):
                 continue
             raise
-        if fingerprint is not None:
-            matches.append((task["id"], fingerprint))
+        if matched is not None:
+            matches.append((task["id"], *matched))
     args.task_state.mkdir(parents=True, exist_ok=True)
-    for task_id, fingerprint in matches:
+    for task_id, fingerprint, digest in matches:
+        (args.task_state / f"{task_id}.fp").write_text(f"{fingerprint}\n")
+        (args.task_state / f"{task_id}.sha256").write_text(f"{digest}\n")
         (args.task_state / f"{task_id}.status").write_text("done\n")
-        (args.task_state / f"{task_id}.fp").write_text(
-            f"{fingerprint}\n"
-        )
     print(f"completion ledger: restored {len(matches)} task(s)")
 
 
@@ -237,7 +256,8 @@ def latest(args):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("record", "restore", "latest"))
+    parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest"))
+    parser.add_argument("--output")
     parser.add_argument("--spec-version", type=int)
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
     parser.add_argument("--plan", type=Path, default=DEFAULT_PLAN)
@@ -245,7 +265,9 @@ def parse_args(argv):
         "--task-state", type=Path, default=DEFAULT_TASK_STATE
     )
     args = parser.parse_args(argv)
-    if args.action != "latest" and args.spec_version is None:
+    if args.action == "digest" and not args.output:
+        parser.error("--output is required for digest")
+    if args.action in ("record", "restore") and args.spec_version is None:
         parser.error("--spec-version is required for record and restore")
     if args.spec_version is not None and args.spec_version < 1:
         parser.error("--spec-version must be positive")
@@ -255,7 +277,11 @@ def parse_args(argv):
 def main(argv=None):
     args = parse_args(argv)
     try:
-        if args.action == "record":
+        if args.action == "digest":
+            print(file_sha256(safe_output_path(args.output)))
+        elif args.action == "stale":
+            stale(args)
+        elif args.action == "record":
             record(args)
         elif args.action == "restore":
             restore(args)

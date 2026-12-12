@@ -104,6 +104,10 @@ def interface_index(contracts: dict) -> dict:
         _add(by_file, "ui", entry_pin(entry), {
             "id": entry.get("id"), "testid": entry.get("testid"),
         })
+    for owner, spec in contracts.get("module_boundaries", {}).items():
+        _add(by_file, "module_boundaries", owner, {"consumers": sorted(spec["consumers"])})
+        for consumer in spec["consumers"]:
+            _add(by_file, "module_boundaries", consumer, {"owner": owner})
     index = {
         "kind": "interface-index (D-141)",
         "counts": {
@@ -177,7 +181,7 @@ if INDEX_MODE:
 any_pinned = any(
     entry_pin(e) for key in PINNED_KEYS for e in contracts.get(key, [])
 )
-if not any_pinned:
+if not any_pinned and not contracts.get("module_boundaries"):
     sys.stdout.write(raw)
     sys.exit(0)
 
@@ -200,6 +204,11 @@ else:
     except (OSError, json.JSONDecodeError, ValueError):
         sys.exit(1)
 sliced = dict(contracts)
+if "module_boundaries" in contracts:
+    sliced["module_boundaries"] = {
+        owner: spec for owner, spec in contracts["module_boundaries"].items()
+        if owner in files or files.intersection(spec["consumers"])
+    }
 for key in PINNED_KEYS:
     kept = []
     for entry in contracts.get(key, []):

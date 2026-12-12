@@ -14,9 +14,9 @@ from pathlib import Path
 from collections.abc import Iterator
 
 
-def build_lane() -> str:
+def build_lane(repo: Path = Path(".")) -> str:
     lane = "src"
-    config = Path(".gate-paths")
+    config = repo / ".gate-paths"
     if config.exists():
         for line in config.read_text().splitlines():
             if line.startswith("build="):

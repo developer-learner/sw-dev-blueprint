@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from source_paths import build_lane, components  # noqa: E402
 from refreeze_delta import _test_nodes  # noqa: E402  (plane sibling)
 
 
@@ -321,6 +322,10 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
                         f"re-pin it, or drop a carried pin with "
                         f"remove.test_mapping (D-228)"
                     )
+        lanes = [directory.removeprefix("./").rstrip("/")
+                 for directory in build_lane(repo).split()] or ["src"]
+        prefixes = [components(directory) for directory in lanes]
+        expected_path = " or ".join(f"{directory}/...py" for directory in lanes)
         for key in ("routes", "schemas", "errors"):
             incoming_entries = {
                 e.get("id"): e for e in incoming.get(key, [])
@@ -333,11 +338,19 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
             for entry_id, entry in sorted(incoming_entries.items()):
                 if entry == current_entries.get(entry_id):
                     continue  # carried unchanged — exempt
-                if not re.fullmatch(r"src/.*\.py", entry.get("file", "")):
+                pin = entry.get("file")
+                try:
+                    parts = components(pin)
+                    valid_pin = parts[-1].endswith(".py") and any(
+                        len(parts) > len(prefix) and parts[:len(prefix)] == prefix
+                        for prefix in prefixes)
+                except ValueError:
+                    valid_pin = False
+                if not valid_pin:
                     errors.append(
                         f"contracts.{key}[{entry_id}] is new or changed but "
                         f"carries no file pin — add \"file\": \"<owning "
-                        f"src/...py path>\" (D-120)"
+                        f"{expected_path} path>\" (D-120)"
                     )
     if missing_sections:
         errors.append("missing required section(s): " + ", ".join(missing_sections))

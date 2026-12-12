@@ -303,3 +303,35 @@ def test_source_write_creates_nested_custom_lane(tmp_path, monkeypatch):
     source_helper().write_source("lib/app/nested/a.py", "value = 1\n")
     assert (tmp_path / "lib/app/nested/a.py").read_text() == "value = 1\n"
     assert not list(tmp_path.rglob(".swbp-write-*"))
+
+
+@pytest.mark.parametrize("case", ["empty", "collection", "skipped", "setup", "xfail",
+                                  "interrupted", "missing", "failed"])
+def test_redcheck_requires_complete_call_evidence(tmp_path, case):
+    report = report_for(NODE)
+    row = report["tests"][0]
+    row["call"]["outcome"] = row["outcome"] = "failed"
+    report.update(exitcode=1, summary={"total": 1, "failed": 1})
+    if case in ("empty", "collection"):
+        report.update(tests=[], exitcode=5, summary={"total": 0})
+        if case == "collection":
+            report.update(exitcode=2, collectors=[{"outcome": "failed"}])
+    if case in ("skipped", "xfail"):
+        row["outcome"] = row["call"]["outcome"] = "skipped"
+        report.update(exitcode=0, summary={"total": 1, "skipped": 1})
+        if case == "xfail":
+            row["call"]["wasxfail"] = "known"
+    if case == "setup":
+        row["setup"]["outcome"] = "failed"
+        del row["call"]
+    expected = [NODE] + (["tests/test_b.py::test_b"] if case == "missing" else [])
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache/redcheck-report.json").write_text(json.dumps(report))
+    rc = 130 if case == "interrupted" else report["exitcode"]
+    # Exercise the host reader directly with the observed status and selected IDs.
+    r = subprocess.run([sys.executable, str(SCRIPTS / "test-verdict.py"),
+                        "redcheck", str(rc), *expected], cwd=tmp_path,
+                       text=True, capture_output=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert ("INCONCLUSIVE" in r.stdout) == (case != "failed")
+    assert ("all delta tests" in r.stdout) == (case == "failed")

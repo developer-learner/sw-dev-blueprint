@@ -415,3 +415,21 @@ def test_telemetry_the_project_does_not_ignore_is_not_written(env):
     assert "not in proj's .gitignore" in r.stderr, r.stderr
     assert not (host / ".catch-ledger.json").exists()
     assert not (host / ".measurement").exists()
+
+
+def test_readiness_transfers_only_after_landing_and_host_checks_stay_local(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host, ["audio"])
+    run, ws = start(host, e)
+    ready.finish(ws, ready.observe(ws))
+    ready.run(ws, "show", "--host", "audio", "pass")
+    r = vm_sync(e, "land", str(host), run)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (host / ".measurement/readiness.json").is_file(), r.stderr
+    assert ready.status(host) == "incomplete"
+    ready.run(host, "show", "--host", "audio", "pass")
+    assert ready.status(host) == "ready"
+    (host / "app.py").write_text("edited")
+    assert ready.status(host) != "ready"

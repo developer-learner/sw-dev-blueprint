@@ -12,6 +12,7 @@ legacy_regression() (extracted and run for real) wires it into success.
 from __future__ import annotations
 
 import json
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path
@@ -147,7 +148,9 @@ def report(root: Path, tests: list[dict], collectors: list[dict] | None = None,
            rc: int = 1, write: bool = True) -> tuple[str, dict]:
     rpt = root / "r.json"
     if write:
-        rpt.write_text(json.dumps({"tests": tests, "collectors": collectors or []}))
+        rpt.write_text(json.dumps({
+            "tests": tests, "collectors": collectors or [], "exitcode": rc,
+            "summary": {"total": len(tests), **Counter(t["outcome"] for t in tests)}}))
     out = root / "rec.json"
     r = subprocess.run([sys.executable, str(LEGACY), "--root", str(root), "report",
                         "--report", str(rpt), "--pytest-rc", str(rc), "--spec", "3",
@@ -184,7 +187,7 @@ def test_new_failures_are_regressions_known_failures_are_not(tmp_path):
 def test_clean_run_says_so(tmp_path):
     pin_project(tmp_path)
     (tmp_path / "tests" / ".pytest_cache" / "README.md").unlink()   # caches come and go
-    line, rec = report(tmp_path, [{"nodeid": "t::a", "outcome": "passed"}], rc=0)
+    line, rec = report(tmp_path, [{"nodeid": "tests/test_old.py::test_a", "outcome": "passed"}], rc=0)
     assert rec["regressions"] == [] and "no regressions — 1 passed" in line
     assert rec["changed_files"] == []                    # cache files never count
 
@@ -192,7 +195,7 @@ def test_clean_run_says_so(tmp_path):
 def test_changed_pinned_file_is_reported(tmp_path):
     pin_project(tmp_path)
     (tmp_path / "tests" / "test_old.py").write_text("def test_a(): assert 0\n")
-    line, rec = report(tmp_path, [{"nodeid": "t::a", "outcome": "passed"}], rc=0)
+    line, rec = report(tmp_path, [{"nodeid": "tests/test_old.py::test_a", "outcome": "passed"}], rc=0)
     assert rec["changed_files"] == ["tests/test_old.py"]
     assert "1 pinned test file(s) changed" in line
 
@@ -208,10 +211,10 @@ def test_a_pinned_file_changed_through_refreeze_is_not_flagged(tmp_path):
     fm = tmp_path / "scripts" / ".approved" / "frozen-manifest"
     fm.parent.mkdir(parents=True)
     fm.write_text(f"{hashlib.sha256(body).hexdigest()}  tests/test_old.py\n")
-    _, rec = report(tmp_path, [{"nodeid": "t::a", "outcome": "passed"}], rc=0)
+    _, rec = report(tmp_path, [{"nodeid": "tests/test_old.py::test_a", "outcome": "passed"}], rc=0)
     assert rec["changed_files"] == []
     (tmp_path / "tests" / "test_old.py").write_text("def test_a(): assert 2\n")
-    _, rec = report(tmp_path, [{"nodeid": "t::a", "outcome": "passed"}], rc=0)
+    _, rec = report(tmp_path, [{"nodeid": "tests/test_old.py::test_a", "outcome": "passed"}], rc=0)
     assert rec["changed_files"] == ["tests/test_old.py"]
 
 
@@ -255,7 +258,7 @@ def run_hook(tmp_path: Path, sandbox_body: str) -> str:
     return r.stdout
 
 
-FAILING_SUITE = """printf '%s' '{"tests": [{"nodeid": "test_old.py::test_a", "outcome": "failed"}]}' \
+FAILING_SUITE = """printf '%s' '{"tests": [{"nodeid": "test_old.py::test_a", "outcome": "failed"}], "exitcode":1, "summary":{"total":1,"failed":1}}' \
   > .cache/legacy-report.json
 exit 1
 """
@@ -285,6 +288,21 @@ def test_success_path_calls_the_hook_before_writing_results():
     call = src.index("  legacy_regression || true\n")
     results = src.index("${FLAKE_NOTE}${LEGACY_NOTE:-}")
     assert call < results < src.index("  finalize_success\nfi")
+
+
+
+
+@pytest.mark.parametrize("rc", [1, 2, 3, 130])
+def test_interrupted_legacy_report_cannot_claim_no_regressions(tmp_path, rc):
+    pin_project(tmp_path)
+    line, rec = report(tmp_path, [{"nodeid": "tests/test_old.py::test_a", "outcome": "passed"}], rc=rc)
+    assert rec["run_problem"] and "no regressions" not in line
+
+
+def test_pinned_test_file_absent_from_report(tmp_path):
+    pin_project(tmp_path)
+    line, rec = report(tmp_path, [{"nodeid": "tests/other.py::test_a", "outcome": "passed"}], rc=0)
+    assert rec["run_problem"] and "no regressions" not in line
 
 
 if __name__ == "__main__":

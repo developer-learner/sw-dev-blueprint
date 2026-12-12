@@ -239,6 +239,7 @@ def test_verdict_falls_back_to_full_suite_on_uncertain_lookup(tmp_path):
     assert _kv(r.stdout, "RT_CALLS") == "1"
     assert _kv(r.stdout, "RT_ARGS") == ""
     assert "uncertain" in r.stdout
+    assert "READINESS_SCOPE=fallback" in r.stdout
 
 
 def test_no_python_inventory_means_no_dependents(tmp_path, monkeypatch):
@@ -321,3 +322,78 @@ def test_verdict_block_runs_mapped_plus_dependent_ids(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _kv(r.stdout, "RT_CALLS") == "1"
     assert _kv(r.stdout, "RT_ARGS") == "tests/test_new.py::test_new tests/test_ui.py::test_old"
+
+
+def test_relative_imports_and_configured_roots(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        ".gate-paths": "build=./other/ ./lib/python/\n",
+        "lib/python/pkg/store.py": "value = 2",
+        "lib/python/pkg/sub/service.py": "from .. import store",
+        "lib/python/pkg/api.py": "from .sub.service import store",
+        "tests/test_old.py": "from pkg.api import store",
+        "tests/test_direct.py": "import pkg.store",
+        "tests/test_other.py": "import unrelated",
+    })
+    ids = [f"tests/test_{name}.py::test_x" for name in ("old", "direct", "other")]
+    assert _vp().dependent_node_ids(["lib/python/pkg/store.py"], ids) == ids[:2]
+
+
+def test_browser_fixtures_helpers_and_conftest_scope(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        "tests/ui/conftest.py": "import helpers",
+        "helpers.py": "from playwright.sync_api import Page",
+        "tests/ui/test_view.py": "def test_x(view): pass",
+        "tests/test_page.py": "def test_x(page): pass",
+        "tests/test_other.py": "def test_x(): pass",
+    })
+    ids = [f"tests/{name}.py::test_x" for name in ("ui/test_view", "test_page", "test_other")]
+    assert _vp().dependent_node_ids(["static/app.js"], ids) == ids[:2]
+
+
+@pytest.mark.parametrize("kind", ["native", "server", "entry", "server_object", "server_shell"])
+def test_verdict_follows_runtime_links(tmp_path, kind):
+    """Use the real scoped verdict. No explicit mapping supplies the old test."""
+    native = kind == "native"
+    target = {"native": "src/dsp/eq.c", "entry": "src/main.py"}.get(kind, "src/router.py")
+    files = {
+        "src/dsp/eq.c": "int audio;",
+        "src/bridge.py": 'source = root / "dsp" / "eq.c"',
+        "src/main.py": "from .router import api",
+        "src/router.py": "api = 1",
+        "tests/live/test_ui.py": "def test_live(page, app_url): pass",
+        "tests/test_unrelated.py": "def test_other(): pass",
+    }
+    if native:
+        files["tests/live/test_ui.py"] = "import src.bridge\ndef test_live(): pass"
+    elif kind == "server_shell":
+        files["tests/live/conftest.py"] = 'subprocess.run("uvicorn src.main:app", shell=True)'
+    elif kind == "server_object":
+        files["tests/live/conftest.py"] = 'import uvicorn\nuvicorn.run("src.main:app")'
+    else:
+        files["tests/live/conftest.py"] = (
+            'import subprocess, sys\nsubprocess.Popen([sys.executable, "-m", "uvicorn", '
+            '"src.main:app", "--port", "8000"])')
+    wanted = "tests/live/test_ui.py::test_live"
+    _cli_workdir(tmp_path, target, [], [wanted, "tests/test_unrelated.py::test_other"], files)
+    r = subprocess.run(["bash", str(SCRIPTS / "selftest/drive-verdict.sh"), str(tmp_path)],
+                       capture_output=True, text=True,
+                       env={**os.environ, "FULL_SUITE_CHECK": "0", "PLANE_DIR": str(REPO)})
+    assert r.returncode == 0 and _kv(r.stdout, "RT_ARGS") == wanted, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("target,setup", [
+    ("src/dsp/orphan.c", "import unknown"),
+    ("src/dsp/api.h", "import unknown"),
+    ("src/dsp/eq.c", "# eq.c is no longer loaded here"),
+    ("src/dsp/eq.c", 'source = "new_eq.cpp"'),
+    ("src/app.py", 'subprocess.Popen(["uvicorn", backend])'),
+    ("src/app.py", 'subprocess.Popen(["uvicorn", "missing.entry:app"])'),
+])
+def test_unresolved_runtime_link_widens_instead_of_silently_skipping(tmp_path, target, setup):
+    _cli_workdir(tmp_path, target, [], ["tests/test_old.py::test_old"],
+                 {target: "", "tests/conftest.py": setup,
+                  "tests/test_old.py": "def test_old(): pass"})
+    r = _cli(tmp_path)
+    assert r.returncode == 1 and "uncertain" in r.stderr, (r.stdout, r.stderr)

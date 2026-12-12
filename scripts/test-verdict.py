@@ -244,7 +244,7 @@ def stopped_early(tests: list, runner: int) -> int:
     return cap if bad >= cap else 0
 
 
-def verdict(r: dict, runner: int, expected: set[str]) -> int:
+def checked_records(r: dict, runner: int):
     tests, summary, collectors = r.get("tests"), r.get("summary"), r.get("collectors", [])
     if (not isinstance(tests, list) or not isinstance(summary, dict)
             or not isinstance(collectors, list)
@@ -271,9 +271,14 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
         if type(count) is not int or count != counts[outcome]:
             raise ValueError(f"summary.{outcome} disagrees with test records")
     failed_collectors = [c for c in collectors if c.get("outcome") == "failed"]
+    return tests, set(ids), failed_collectors
+
+
+def verdict(r: dict, runner: int, expected: set[str]) -> int:
+    tests, ids, failed_collectors = checked_records(r, runner)
     if not tests and not failed_collectors:
         return emit(3, "NO_TESTS")
-    missing, unexpected = coverage_gaps(set(ids), expected)
+    missing, unexpected = coverage_gaps(ids, expected)
     stopped = stopped_early(tests, runner)
     if stopped:
         # D-229: pytest --maxfail stopped a RED run; the tests after the cap
@@ -328,28 +333,72 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     return 0
 
 
-def redcheck() -> None:
-    """Advisory pre-implementation result; no host writes into the cache."""
+def redcheck(args: list[str]) -> None:
+    """D-244: an ordinary failed call is evidence of execution, not causality."""
     report = read_report("redcheck-report.json")
+    print("  red-check ran via: sandbox")
     tests = report.get("tests")
     if not isinstance(tests, list) or any(
-        not isinstance(t, dict) or not isinstance(t.get("nodeid"), str)
-        for t in tests
+        not isinstance(t, dict) or not isinstance(t.get("nodeid"), str) for t in tests
     ):
         raise ValueError("invalid red-check test records")
-    passed = sorted(t["nodeid"] for t in tests if t.get("outcome") == "passed")
-    print("  red-check ran via: sandbox")
+    try:
+        if len(args) < 2:
+            raise ValueError("missing runner status or expected tests")
+        runner = int(args[0])
+        tests, ids, collectors = checked_records(report, runner)
+        missing, unexpected = coverage_gaps(ids, set(args[1:]))
+        if collectors or runner not in (0, 1) or not tests or missing or unexpected:
+            raise ValueError(f"runner={runner}, collection errors={len(collectors)}, "
+                             f"missing={missing}, unexpected={unexpected}")
+        if runner != int(any(t["outcome"] in ("failed", "error") for t in tests)):
+            raise ValueError("runner status inconsistent with test outcomes")
+    except ValueError as exc:
+        print(f"  red-check INCONCLUSIVE: {exc}")
+        return
+
+    passed, uncertain = [], []
+    for t in tests:
+        setup, call, teardown = (t.get(k, {}) for k in ("setup", "call", "teardown"))
+        if (t["outcome"] not in ("passed", "failed")
+                or call.get("outcome") != t["outcome"]
+                or setup.get("outcome") != "passed" or teardown.get("outcome") != "passed"
+                or any("wasxfail" in phase for phase in (t, setup, call, teardown))):
+            uncertain.append(t["nodeid"])
+        elif t["outcome"] == "passed":
+            passed.append(t["nodeid"])
+    if uncertain:
+        print("  red-check INCONCLUSIVE (no ordinary call result):", *sorted(uncertain))
     if passed:
-        Path(".pipeline-state").mkdir(exist_ok=True)
-        Path(".pipeline-state/redcheck-already-green").touch()
-        print("\n  WARNING (D-75): delta test(s) ALREADY PASS with no implementation done:")
-        for node in passed:
+        print("  WARNING (D-75): delta tests ALREADY PASS before implementation:")
+        for node in sorted(passed):
             print(f"    {node}")
-        print("  A test that never goes red gates nothing. Expected only for no_edit_files")
-        print("  acceptance (D-65) or carried-forward behavior — anything else is a vacuous")
-        print("  test: bounce it back to the TPM before running the pipeline.")
-    else:
-        print("  red-check: all delta tests red pre-implementation, as INV-1 expects")
+        print("  Verify that each early pass covers existing behavior.")
+    elif not uncertain:
+        print("  red-check: all delta tests failed during their calls before implementation")
+    if passed and not uncertain:
+        # Only an unambiguous owner whose selected tests all passed may
+        # qualify for M35. Include the same two pin sources as refreeze.
+        from refreeze_delta import _erd_pins
+        contracts = json.loads(Path("scripts/.approved/contracts.json").read_text())
+        delta = os.environ.get("SWBP_REDCHECK_ERD")
+        owners = {}
+        for mapping in (contracts.get("test_mapping") or {},
+                        _erd_pins(Path(delta).read_text()) if delta else {}):
+            for node, owner in mapping.items():
+                owners.setdefault(family(node), set()).add(owner)
+        eligible, excluded = set(), set()
+        for node in ids:
+            pins = owners.get(family(node), set())
+            if node in passed and len(pins) == 1:
+                eligible.update(pins)
+            else:
+                excluded.update(pins)
+        path = Path(".pipeline-state/redcheck-already-green")
+        path.parent.mkdir(exist_ok=True)
+        with path.open("x") as out:
+            for owner in sorted(eligible - excluded):
+                print(owner, file=out)
 
 
 def main() -> int:
@@ -360,9 +409,9 @@ def main() -> int:
         except (OSError, ValueError) as exc:
             return emit(3, "UNSAFE_CACHE", str(exc))
         return 0
-    if sys.argv[1:] == ["redcheck"]:
+    if sys.argv[1:2] == ["redcheck"]:
         try:
-            redcheck()
+            redcheck(sys.argv[2:])
         except (OSError, ValueError, TypeError) as exc:
             return emit(3, "INVALID_REDCHECK_REPORT", str(exc))
         return 0
