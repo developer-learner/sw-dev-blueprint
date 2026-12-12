@@ -20,7 +20,8 @@ def git(repo, *args):
 
 def commit(repo, message):
     git(repo, "add", "-A")
-    git(repo, "commit", "-qm", message)
+    git(repo, "-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+        "commit", "--no-gpg-sign", "-qm", message)
     return git(repo, "rev-parse", "HEAD")
 
 

@@ -417,13 +417,12 @@ def test_telemetry_the_project_does_not_ignore_is_not_written(env):
     assert not (host / ".measurement").exists()
 
 
-def test_readiness_transfers_only_after_landing_and_host_checks_stay_local(env):
+def test_readiness_transfers_only_after_landing_and_host_checks_stay_local(env, monkeypatch):
     import selftest_readiness as ready
     host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     ready.prepare(host, ["audio"])
     run, ws = start(host, e)
-    git(ws, "config", "user.name", "fixture")
-    git(ws, "config", "user.email", "test@example.invalid")
     ready.finish(ws, ready.observe(ws))
     ready.run(ws, "show", "--host", "audio", "pass")
     r = vm_sync(e, "land", str(host), run)
