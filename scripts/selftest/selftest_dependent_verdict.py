@@ -321,3 +321,31 @@ def test_verdict_block_runs_mapped_plus_dependent_ids(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _kv(r.stdout, "RT_CALLS") == "1"
     assert _kv(r.stdout, "RT_ARGS") == "tests/test_new.py::test_new tests/test_ui.py::test_old"
+
+
+def test_relative_imports_and_configured_roots(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        ".gate-paths": "build=./other/ ./lib/python/\n",
+        "lib/python/pkg/store.py": "value = 2",
+        "lib/python/pkg/sub/service.py": "from .. import store",
+        "lib/python/pkg/api.py": "from .sub.service import store",
+        "tests/test_old.py": "from pkg.api import store",
+        "tests/test_direct.py": "import pkg.store",
+        "tests/test_other.py": "import unrelated",
+    })
+    ids = [f"tests/test_{name}.py::test_x" for name in ("old", "direct", "other")]
+    assert _vp().dependent_node_ids(["lib/python/pkg/store.py"], ids) == ids[:2]
+
+
+def test_browser_fixtures_helpers_and_conftest_scope(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _tests(tmp_path, {
+        "tests/ui/conftest.py": "import helpers",
+        "helpers.py": "from playwright.sync_api import Page",
+        "tests/ui/test_view.py": "def test_x(view): pass",
+        "tests/test_page.py": "def test_x(page): pass",
+        "tests/test_other.py": "def test_x(): pass",
+    })
+    ids = [f"tests/{name}.py::test_x" for name in ("ui/test_view", "test_page", "test_other")]
+    assert _vp().dependent_node_ids(["static/app.js"], ids) == ids[:2]

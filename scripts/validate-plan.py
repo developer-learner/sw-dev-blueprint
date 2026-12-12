@@ -1887,20 +1887,13 @@ def milestone_scope_ids(mapping, changed_files, changed_tests,
     return sorted(scope)
 
 
-def _inventory_modules(task_files):
-    """Dotted module names a milestone's inventory files define, in every
-    import spelling a test may use: `src/pkg/mod.py` is imported as
-    `src.pkg.mod` in a flat layout and as `pkg.mod` in a src-layout package
-    (pytest `pythonpath = src`); a package `__init__.py` is its package."""
-    mods = set()
-    for f in task_files:
-        if not f.endswith(".py"):
-            continue
-        dotted = f[:-3].replace("/", ".").removesuffix(".__init__")
-        mods.add(dotted)
-        if dotted.startswith("src."):
-            mods.add(dotted.removeprefix("src."))
-    return mods
+def _module_names(path, roots):
+    """Flat and source-root import spellings, including nested build roots."""
+    dotted = path[:-3].replace("/", ".").removesuffix(".__init__")
+    yield dotted
+    for prefix in roots:
+        if dotted.startswith(prefix):
+            yield dotted[len(prefix):]
 
 
 class DependentLookupError(Exception):
@@ -1921,22 +1914,27 @@ _GRAPH_SKIP_DIRS = {
 }
 
 
-def _import_targets(tree):
+def _import_targets(tree, path):
     """Absolute import targets of a parsed tree, expanded to every module
     that executing the import would load: `import a.b` loads a, a.b;
     `from a.b import c` loads a, a.b and possibly a.b.c (c may be a module).
-    Relative imports and `import *` are not followed (they cannot name a
-    target without their package context)."""
+    Resolve relative imports from the importing file’s package directory."""
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 names.add(a.name)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            names.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                package = Path(path).parts[:-node.level]
+                if not package:
+                    raise DependentLookupError(f"cannot resolve relative import in {path}")
+                base = ".".join((*package, base)).rstrip(".")
+            names.add(base)
             for a in node.names:
                 if a.name != "*":
-                    names.add(f"{node.module}.{a.name}")
+                    names.add(f"{base}.{a.name}")
     out = set()
     for n in names:
         parts = n.split(".")
@@ -1945,9 +1943,9 @@ def _import_targets(tree):
     return out
 
 
-def _py_module_map(root):
+def _py_module_map(root, roots):
     """(name -> file, file -> import targets) for every .py file under root,
-    in both flat and src/-stripped spellings. Raises DependentLookupError on
+    in flat and configured source-root spellings. Raises DependentLookupError on
     an unparseable file — a selection that cannot be computed is uncertain,
     not empty (D-191)."""
     by_name = {}
@@ -1960,11 +1958,14 @@ def _py_module_map(root):
             tree = ast.parse(p.read_text(), filename=rel)
         except (OSError, SyntaxError, ValueError) as exc:
             raise DependentLookupError(f"cannot parse {rel}: {exc}") from exc
-        imports_by_file[rel] = _import_targets(tree)
-        dotted = rel[:-3].replace("/", ".").removesuffix(".__init__")
-        for name in {dotted, dotted.removeprefix("src.")}:
-            if name and name not in by_name:
-                by_name[name] = rel
+        imports_by_file[rel] = _import_targets(tree, rel)
+        # pytest-playwright injects fixtures without an import in the test.
+        if any(isinstance(n, ast.arg) and n.arg in {"page", "browser", "new_context",
+                                                  "browser_context_args", "playwright"}
+               for n in ast.walk(tree)):
+            imports_by_file[rel].add("<browser fixture>")
+        for name in _module_names(rel, roots):
+            by_name.setdefault(name, set()).add(rel)
     return by_name, imports_by_file
 
 
@@ -1983,9 +1984,7 @@ def _reaches_inventory(test_file, mods, by_name, imports_by_file):
         for target in imports_by_file.get(f, ()):  # missing file: no edges
             if target in mods:
                 return True
-            src = by_name.get(target)
-            if src is not None and src not in visited:
-                stack.append(src)
+            stack.extend(by_name.get(target, ()))
     return False
 
 
@@ -2014,13 +2013,16 @@ testing), but the mapped union only covers tests the plan assigned, and the
     frontend assets selected NO dependents, and a delta verdict passed while
     8 frozen browser tests were red (everything v24; only --full-suite caught
     it). When the inventory holds a non-Python file, two kinds of test file
-    depend on it: every Playwright-importing test file (D-64: a browser test
+    depend on it: tests using browser fixtures or importing Playwright through helpers (D-64: a browser test
     can exercise ANY inventory file — markup, styling and scripts all shape
     what the page renders), and every test file whose source names the
     asset's basename (an HTTP test that fetches `/static/app.js`). A test
     that reaches an asset by neither route stays out of scope.
     """
-    mods = _inventory_modules(task_files)
+    roots = {"src."} | {lane.removeprefix("./").rstrip("/").replace("/", ".") + "."
+                        for lane in build_dir().split()}
+    mods = {name for f in task_files if f.endswith(".py")
+            for name in _module_names(f, roots)}
     conftest_dirs = [f.rsplit("/", 1)[0] if "/" in f else ""
                      for f in task_files
                      if f.endswith(".py") and Path(f).name == "conftest.py"]
@@ -2028,34 +2030,32 @@ testing), but the mapped union only covers tests the plan assigned, and the
                           if f and not f.endswith(".py")})
     if not mods and not conftest_dirs and not asset_names:
         return []
-    by_name, imports_by_file = _py_module_map(Path("."))
+    by_name, imports_by_file = _py_module_map(Path("."), roots)
     missing = sorted({n.split("::")[0] for n in nodeids}
                      - set(imports_by_file))
     if missing:
         raise DependentLookupError(
             f"frozen test file(s) missing from tree: {', '.join(missing)}")
     mapped = set(mapped)
-    out = []
-    for n in nodeids:
-        if n in mapped:
-            continue
-        tf = n.split("::")[0]
-        under_conftest = any(
-            (not d and True) or tf == d or tf.startswith(d + "/")
-            for d in conftest_dirs)
-        if under_conftest or _reaches_inventory(tf, mods, by_name, imports_by_file):
-            out.append(n)
-        elif asset_names and _exercises_asset(tf, asset_names, imports_by_file):
-            out.append(n)
-    return out
+    # A test implicitly depends on its ancestor conftests. Follow helpers
+    # and browser imports through them too, once per test file.
+    if asset_names:
+        mods.update({"playwright", "<browser fixture>"})
+
+    def affected(tf):
+        if any(not d or tf.startswith(d + "/") for d in conftest_dirs):
+            return True
+        sources = [tf, *((parent / "conftest.py").as_posix() for parent in Path(tf).parents)]
+        return any(_reaches_inventory(src, mods, by_name, imports_by_file)
+                   or (asset_names and _names_asset(src, asset_names))
+                   for src in sources if src in imports_by_file)
+
+    files = {n.split("::")[0] for n in nodeids if n not in mapped}
+    selected = {tf for tf in files if affected(tf)}
+    return [n for n in nodeids if n not in mapped and n.split("::")[0] in selected]
 
 
-def _exercises_asset(test_file, asset_names, imports_by_file):
-    """True when a frozen test file may observe a non-Python inventory file:
-    it drives a browser (imports playwright, D-64) or its source names the
-    asset by basename. Unreadable is uncertain, never 'no' (D-191)."""
-    if "playwright" in imports_by_file.get(test_file, ()):
-        return True
+def _names_asset(test_file, asset_names):
     try:
         text = Path(test_file).read_text()
     except OSError as exc:
