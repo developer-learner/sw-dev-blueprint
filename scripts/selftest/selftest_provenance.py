@@ -57,6 +57,8 @@ def _run_broker(repo: Path, body: str, env_extra=None) -> subprocess.CompletedPr
         "set -euo pipefail\n"
         f"source {BROKER}\n"
         f"cd {repo}\n"
+        # These unsigned metadata fixtures must be independent of machine keys.
+        "_swbp_prov_base() { echo .fixture-provenance; }\n"
         + body
     )
     env = dict(os.environ)

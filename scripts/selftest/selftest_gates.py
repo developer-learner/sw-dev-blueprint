@@ -733,6 +733,8 @@ def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
             [sys.executable, str(VALIDATE_PLAN), "--task", tid, "--field",
              "fingerprint"], cwd=repo, env=env, capture_output=True, text=True)
         assert fp.returncode == 0, fp.stderr
+        output = repo / next(t["file"] for t in plan["tasks"] if t["id"] == tid)
+        (state / f"{tid}.sha256").write_text(hashlib.sha256(output.read_bytes()).hexdigest())
         (state / f"{tid}.fp").write_text(fp.stdout)
         (state / f"{tid}.status").write_text("done\n")
     snap = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--validated"],
@@ -1145,6 +1147,20 @@ def test_spec_delta_new_pinned_entry_passes_pin_gate(delta_repo):
     ])
     r = run_spec_delta(staging, approved, staging.parents[2])
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("pin,valid", [
+    ("app/a.py", True), ("shared/a.py", True), ("src/a.py", False), ("app/../a.py", False),
+    ("app/a.js", False), ("application/a.py", False),
+])
+def test_spec_delta_pin_uses_configured_source_folder(delta_repo, pin, valid):
+    repo, approved, staging = delta_repo
+    (repo / ".gate-paths").write_text("build=./app/ ./shared/\n")
+    _stage_pinned_delta(staging, [{"id": "route:GET /a", "file": pin}])
+    result = run_spec_delta(staging, approved, repo)
+    assert result.returncode == (0 if valid else 1), result.stderr
+    if not valid:
+        assert "app/...py or shared/...py path" in result.stderr
 
 
 def test_spec_delta_new_unpinned_entry_fails_pin_gate(delta_repo):
@@ -6035,6 +6051,8 @@ def _completion_fixture(tmp_path):
         ).hexdigest()
         (state / f"{task['id']}.status").write_text("done\n")
         (state / f"{task['id']}.fp").write_text(f"{fingerprint}\n")
+        (state / f"{task['id']}.sha256").write_text(
+            hashlib.sha256((tmp_path / task["file"]).read_bytes()).hexdigest())
     return tasks
 
 
@@ -6195,6 +6213,7 @@ def test_completion_ledger_records_and_restores_exact_outputs(tmp_path):
     assert restored.returncode == 0, (restored.stdout, restored.stderr)
     assert "restored 2 task(s)" in restored.stdout
     assert (state / "T1.status").read_text().strip() == "done"
+    assert (state / "T1.sha256").read_text().strip() == hashlib.sha256(b"A = 1\n").hexdigest()
     assert (state / "T2.status").read_text().strip() == "done"
 
 
@@ -7101,12 +7120,8 @@ def _run_refreeze_install(repo):
     )
 
 
-def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo):
-    """D-224 wiring, the vortex v49 shape through the real refreeze.sh: a
-    module-level edit plus one pinned body edit widens the delta to the whole file.
-    D-134's pin gate passes (only the edited function must pin), and the
-    preview names each sibling synthesis would refuse, before anything is
-    applied. Warning only: the preview still completes green."""
+def test_refreeze_diff_accepts_import_widened_unpinned_siblings(freezable_repo):
+    """Shared-setup siblings ride the verdict without an owner."""
     repo = freezable_repo
     carried = repo / "tests" / "test_carried.py"
     body = "".join(f"def test_{n}():\n    assert True\n\n\n"
@@ -7129,10 +7144,34 @@ def test_refreeze_diff_warns_on_import_widened_unpinned_siblings(freezable_repo)
     assert "PREVIEW ONLY — nothing was applied" in combined, combined
     warned = [ln for ln in r.stderr.splitlines()
               if ln.startswith("WARNING: synthesis ownership:")]
-    assert sorted(warned) == [
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_a: no ownership pin",
-        "WARNING: synthesis ownership: tests/test_carried.py::test_sib_b: no ownership pin",
-    ], combined
+    assert warned == [], combined
+
+
+@pytest.mark.parametrize("per_file_collects", [True, False])
+def test_refreeze_recovers_cases_when_suite_collection_fails(freezable_repo, per_file_collects):
+    repo = freezable_repo
+    approved = repo / "scripts/.approved"
+    file = "tests/test_carried.py"
+    family = file + "::test_carried"
+    original = "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_carried(x):\n    assert x\n"
+    (repo / file).write_text(original)
+    (approved / "test-nodeids").write_text(f"{family}[1]\n{family}[2]\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "existing cases"], cwd=repo, check=True)
+    (approved / "incoming" / file).write_text("# revised comment\n" + original)
+    sandbox = repo / "scripts/sandbox-run.sh"
+    stub = sandbox.read_text()
+    stub = stub.replace('exec "$@"', 'if [[ "$*" == *"--collect-only"* ]]; then\n'
+                        '  if [[ "$2" == "tests/" ]]; then echo "tests/fake.py::partial"; exit 2; fi\n'
+                        + ('' if per_file_collects else '  exit 2\n')
+                        + 'fi\nexec "$@"')
+    sandbox.write_text(stub)
+    result = _run_refreeze_install(repo)
+    assert result.returncode == 0, result.stdout + result.stderr
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    assert delta["retired_tests"] == []
+    assert delta["unconfirmed_cases"] == ([] if per_file_collects else [family + "[1]", family + "[2]"])
+    assert "tests/fake.py" not in (approved / "test-nodeids").read_text()
 
 
 @pytest.mark.parametrize("stage_contracts", [True, False])
@@ -7921,7 +7960,7 @@ def test_contract_removal_docs_match_staged_directive():
     compact_role = " ".join(role.split())
     assert '"remove"' in compact_role
     assert ("`routes`, `schemas`, `errors`, `ui`, `entry_points`, "
-            "`test_mapping`, `smoke_checks`, and `prototype_refs`") in compact_role
+            "`test_mapping`, `smoke_checks`, `prototype_refs`, and `modules`") in compact_role
     assert '"remove":{"smoke_checks"' in compact_role
     assert "D-137" in compact_role
     assert "D-137" in decisions
@@ -11387,7 +11426,7 @@ def test_oracle_gap_group1_pins_mutated_values():
 
     # refreeze_delta.py — D-140 notice condition (mutant dropped `not`)
     src = (SCRIPTS / "refreeze_delta.py").read_text()
-    assert 'if not (delta["changed_contract_ids"] or changed_tests or inventory_files):' in src
+    assert 'if not (delta["changed_contract_ids"] or changed_tests or siblings or inventory_files):' in src
 
 
 def test_engineering_constitution_projections_are_delivered():
@@ -11862,3 +11901,92 @@ def test_required_milestone_ids_lists_the_runnable_scope(tmp_path):
     assert r.stdout.strip() == "tests/test_a.py::test_one[x], tests/test_a.py::test_one[y]"
     r = run("ACTIVE_DELTA_FILES=()")
     assert r.stdout.strip() == "(none)"
+
+
+@pytest.mark.parametrize("owner", ["src/app.py", "src/api/chat.py"])
+def test_refreeze_passing_test_only_exempts_its_smoke_owner(freezable_repo, owner):
+    incoming = freezable_repo / "scripts/.approved/incoming"
+    (incoming / "ERD-DELTA.md").write_text(
+        VALID_ERD_DELTA.replace("-> `src/app.py`", f"-> `{owner}`"))
+    r = _stage_contracts_smoke(freezable_repo, "grep -q 'def preexisting' src/app.py")
+    assert "ALREADY PASS" in r.stdout, (r.stdout, r.stderr)
+    if owner == "src/app.py":
+        assert r.returncode == 0, (r.stdout, r.stderr)
+    else:
+        assert r.returncode != 0 and "gates nothing" in r.stderr, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("mode", ["changed", "unstamped"])
+def test_record_requires_output_accepted_at_task_pass(tmp_path, mode):
+    _completion_fixture(tmp_path)
+    if mode == "changed":
+        (tmp_path / "src/a.py").write_text("A = 99\n")
+    else:
+        (tmp_path / ".pipeline-state/tasks/T1.sha256").unlink(missing_ok=True)
+    r = _run_completion(tmp_path, "record")
+    assert r.returncode != 0 and "T1" in r.stderr, (r.stdout, r.stderr)
+    assert not (tmp_path / ".pipeline-completions.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp"])
+def test_done_file_rechecked_without_coding(repo, mode):
+    """Drive the actual DAG loop through acceptance. Fail if a coder, commit
+    or prefetch is requested. Only a smoke check detects the bad repair."""
+    plan = good_plan()
+    plan["tasks"] = plan["tasks"][:1]
+    spec = repo / "scripts/.approved"
+    (spec / "test-nodeids").write_text(NODEIDS[0] + "\n")
+    (spec / "contracts.json").write_text(json.dumps({
+        "files": ["src/a.py"], "entry_points": ["src.a"],
+        "smoke_checks": {"src/a.py": "test -s src/a.py"}}))
+    (repo / "src").mkdir()
+    (repo / "src/a.py").write_text("A = 2\n")
+    r = run_validate(repo, plan, "--task", "T1", "--field", "fingerprint")
+    assert r.returncode == 0, r.stderr
+    state = repo / ".pipeline-state/tasks"
+    state.mkdir(parents=True)
+    (state / "T1.fp").write_text(r.stdout)
+    (state / "T1.status").write_text("done\n")
+    if mode != "missing_stamp":
+        (state / "T1.sha256").write_text(hashlib.sha256(b"A = 1\n").hexdigest())
+    _init_git(repo)
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    script = r'''
+set -eu
+TASK_STATE=.pipeline-state/tasks
+COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
+tstat() { cat "$TASK_STATE/$1.status"; }
+set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
+task_no_edit() { echo 0; }
+counter() { echo 0; }
+die() { echo "$*" >&2; exit 5; }
+check_budget() { :; }
+mark() { :; }
+clear_dependent_failures() { :; }
+module_gate() { echo module; }
+run_tests() {
+  echo mapped
+  TESTS_RC=0
+  if [ "$MODE" = during ]; then echo 'A = 3' > src/a.py; fi
+}
+smoke_gate() {
+  echo "smoke $1"
+  if [ "$MODE" = smoke ]; then pass=0; evidence="weak repair"; fi
+}
+''' + loop + '''
+  echo "failed: $evidence"; exit 4
+done
+'''
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True,
+                       text=True, timeout=10,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "MODE": mode})
+    assert r.stdout.count("smoke test -s src/a.py") == 1, (r.stdout, r.stderr)
+    assert "mapped" in r.stdout and "module" in r.stdout
+    if mode in ("valid", "missing_stamp"):
+        assert r.returncode == 0, r.stderr
+        assert _run_completion(repo, "record").returncode == 0
+    elif mode == "smoke":
+        assert r.returncode == 4 and "weak repair" in r.stdout
+    else:
+        assert r.returncode == 5 and "changed" in r.stderr

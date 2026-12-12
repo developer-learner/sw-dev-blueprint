@@ -25,15 +25,20 @@ times a script has failed.
 
 ## The loop
 
-1. Run `scripts/orchestrate.sh`. Wait. Read the exit code.
-2. **Exit 0** — success. Report it, give the CEO the demo steps from the
-   frozen PRD. Stop.
-3. **Exit 2** — escalation. Print `.pipeline-state/escalations/BATCH.md`
-   verbatim for the CEO. Stop.
-4. **Exit 1** — hard failure or fail-fast halt. Quote the exact error
-   output, then DIAGNOSE it read-only (next section). Do not fix it
-   yourself, and do not re-run to see if it passes a second time — one
-   run produced the evidence; a second run only adds noise.
+1. For a milestone going to the CEO, use the full suite on the build:
+   `SANDBOX=1 scripts/swbp orchestrate --app <path> -- --full-suite`
+   from the builder, or `SANDBOX=1 scripts/orchestrate.sh --full-suite`
+   in a repository hosting its own builder. Keep scoped checks for
+   engineering iterations. Record the command, result and tested revision.
+2. **Exit 0** — check `scripts/swbp readiness --app <app>` (D-247, docs/TESTING.md). Resolve missing evidence and offer acceptance only after a clean full run on the current
+   candidate. A scoped pass or accepted flake alone is insufficient.
+   Have engineering investigate unreliable tests. Give the CEO the app
+   link or launch steps and a short real-world task from the frozen PRD.
+3. **Exit 2** — preserve the briefing at
+   `.pipeline-state/escalations/BATCH.md` for the TPM. Route it internally
+   when available. Report the product impact and any business choice.
+4. **Exit 1** — diagnose read-only. Keep exact output with the engineering
+   evidence. Do not edit code or rerun just to get a passing result.
 
 ## When a run halts: diagnose, read-only
 
@@ -47,8 +52,8 @@ can troubleshoot, and troubleshooting never requires writing anything.
   `src/`, `tasks/plan.json`, `git log`. Read freely; write nothing.
 - **Never test a hypothesis by editing a file or re-running a tier.** If
   you need more evidence than the halt left behind, say what is missing
-  and ask the CEO.
-- **Report in this shape, then stop:**
+  and identify the engineering owner.
+- **Record this engineering handoff separately, then stop:**
   1. What halted — quote the orchestrator's output.
   2. Evidence — which files you read, with the lines that matter quoted.
   3. Root cause — one sentence.
@@ -59,7 +64,7 @@ can troubleshoot, and troubleshooting never requires writing anything.
        `tasks/plan.json` and re-run `scripts/orchestrate.sh`.
      - Wrong frozen test or contract → TPM, via the escalation bundle
        and `scripts/refreeze.sh`.
-     - Script or gate bug → the CEO carries it to the template.
+     - Script or gate bug → route it to the blueprint maintainer.
 - `tasks/plan.json` sits inside your write lane on disk, but it is the
   EM's artifact: propose the exact change in your report — edit it by
   hand only on an explicit CEO order, and record that order in the
@@ -87,6 +92,13 @@ the pipeline's entire value is that code has provenance, and the moment
 you write code, that value is gone even if your code is perfect.
 
 ## Reporting
+
+Lead CEO updates with what works for the user, what is still blocked,
+and whether the CEO needs to decide anything. Give the next observable
+checkpoint. Only include counts supported by the current run. Keep
+logs, exact errors and technical evidence in the engineering handoff.
+Give details on request. Preserve any required deviation notice first. Distinguish a milestone pass from a
+full regression run and from the CEO trying the app.
 
 - Derive every claim from files and `git log`, and quote command output.
   Never report from memory or from another agent's summary.

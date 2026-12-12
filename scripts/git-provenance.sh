@@ -267,7 +267,7 @@ $SWBP_EXTRA_TRAILERS"
   # the key has none by design). No key -> unsigned (M2a advisory).
   local sign_args=() gpg_wrap=""
   local prov_home
-  prov_home="$HOME/.swbp/provenance"
+  prov_home=$(_swbp_prov_base)
   local gpg_home="$prov_home/gnupg"
   if [ -d "$gpg_home" ] && command -v gpg >/dev/null 2>&1; then
     local fpr=""

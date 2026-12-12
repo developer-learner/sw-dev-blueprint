@@ -103,13 +103,15 @@ This is what moved up the ladder and why the role exists at frontier tier:
   `"remove"` object whose family names the exact standing id or entry point,
   for example `{"remove":{"routes":["route:GET /old"],"entry_points":[]}}`
   (D-137). Allowed families are `routes`, `schemas`, `errors`, `ui`,
-  `entry_points`, `test_mapping`, `smoke_checks`, and `prototype_refs`.
-  `test_mapping`, `smoke_checks` and `prototype_refs` merge by key (D-228):
+  `entry_points`, `test_mapping`, `smoke_checks`, `prototype_refs`, and
+  `modules`. `test_mapping`, `smoke_checks`, `prototype_refs` and `modules`
+  merge by key (D-228):
   stage only the entries this milestone adds or changes; every standing entry
   you do not name is carried. A carried entry whose file leaves `files` fails
   the freeze by name; drop it with `"remove":{"test_mapping":["<node-id>"]}`,
-  `"remove":{"smoke_checks":["<file>"]}` or
-  `"remove":{"prototype_refs":["<file>"]}`.
+  `"remove":{"smoke_checks":["<file>"]}`,
+  `"remove":{"prototype_refs":["<file>"]}` or
+  `"remove":{"modules":["<file>"]}`.
 - **The design prototype is frozen with the spec (D-235).** For a UI app,
   stage the CEO-approved prototype under `prototype/` (any files: pages,
   styles, scripts, kept as approved). Map each source file to the prototype
@@ -120,6 +122,71 @@ This is what moved up the ladder and why the role exists at frontier tier:
   that say what to match ("the Day screen as in prototype/index.html") and
   keep the tests the acceptance authority: the prototype shows the target,
   the tests decide pass or fail.
+- **Host verification (D-247).** Name required platform checks in
+  `contracts.host_checks` using unique lowercase IDs such as `audio-device`.
+  Describe the action and expected result in the ERD. Omitting the field
+  carries earlier checks. An explicit empty list clears them.
+- **Architecture first, when the CEO opts the app in (D-238).** Before the
+  first spec of a new app, or a milestone that adds a module, design the
+  modules from the product, never from the coder's limits:
+  - In the standing `ERD.md`, write `## Modules`: one row per module with
+    its file, its job in plain words, the data it owns, the names it offers
+    other modules, and what it depends on. Follow the product's real
+    concerns (a data store, a backup, each screen, the wiring); about 5–8
+    for a small app. Cover ownership and interfaces only, not screen
+    layout, so it stays stable while the design iterates.
+  - Write `## In plain words`: a short summary of the shape for the CEO,
+    and show it to the CEO for approval BEFORE the first freeze. This is a
+    conversation checkpoint, not a gate.
+  - Freeze each module's interface in `contracts.modules`, for example
+    `{"src/static/store.js": {"exports": ["listTasks", "moveDayToPast"]}}`.
+    JavaScript and Python files only. After the coder writes a module, the
+    shell checks it exports every listed name before its tests run, and a
+    missing name fails the attempt by name. Extra exports only warn.
+    The builder rechecks frozen interfaces before the milestone verdict,
+    including restored and no-edit files. For Python, bind each name in
+    `__all__` in the module. For JavaScript, prefer explicit names.
+    The checker follows local `export *` chains in the project. An
+    unresolved star fails the check if a required name remains unverified.
+    Give the coder the missing name and ask for an explicit export.
+    Test runtime imports in the sandbox for dynamic interfaces.
+  - For each shared boundary, name its owner file, consumers, accepted
+    inputs, output shape, stored data, failure behaviour and compatibility
+    promise in the same table (D-248). Include callers that never import
+    the module directly. Freeze the promise in `module_boundaries`. The
+    owner is the key. For example, when moving from strings to records,
+    keep old data readable and check what the screen actually displays.
+
+    ```json
+    {
+      "module_boundaries": {
+        "src/store.js": {
+          "responsibility": "Load saved tasks in order",
+          "owns": "Task records and their stored format",
+          "compatibility": "Read old strings and new records. listTasks() returns records with a text field in original order.",
+          "failure": "Report invalid data and leave the saved list untouched.",
+          "producer_tests": ["tests/test_store.py::test_old_and_new_lists"],
+          "consumers": {
+            "src/screen.js": ["tests/test_screen.py::test_existing_task_text"]
+          }
+        }
+      }
+    }
+    ```
+
+    Trace all callers before changing the promise. Keep an adapter or
+    migrate the callers together. Specify rollback for persisted changes.
+    Give the producer and each consumer separate observable checks. Replace
+    the whole owner entry when a consumer changes. An omitted owner survives
+    smaller milestones. Retire it explicitly via `remove.module_boundaries`.
+    Keep export names in `modules` for active files. Existing specs remain
+    valid without the new field.
+  - Pin at least one standalone test to each module with behaviour, so a
+    broken module fails at its own step; end-to-end tests stay the final
+    gate.
+  - Briefs and the DAG follow the modules: a module's brief names the
+    exports it must provide and the ones it calls, and the DAG orders
+    modules after the ones they depend on.
   Never delete by omission: unknown, duplicate, wrong-family,
   and simultaneously changed+removed names fail closed, and the tombstone is
   stripped before installation. The v1 initial freeze is the sole exception:
@@ -286,6 +353,12 @@ the project — but the balance you are optimizing is fixed:
   concerns is cut wrong — recut it (testchat M7: one overloaded brief cost
   three freezes and a day; the identical work as small edits succeeded on
   the first attempt).
+  When the app has a designed architecture (D-238, `contracts.modules`),
+  the module list is fixed by design: do not split a module to fit this
+  rule. Cut the *milestones* instead. A module too big for one task is
+  built across successive milestones, each adding to it through an
+  edit-mode brief, and you record the conflict in `## Modules` (it is
+  evidence for the coder benchmark, not a reason to cut the module).
 
 How to sequence toward those two poles is entirely your read of the
 individual project — no canonical arc, no template ordering, no unit of

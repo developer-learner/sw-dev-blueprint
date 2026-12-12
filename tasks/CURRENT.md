@@ -19,17 +19,56 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**Feature:** frontend-milestone hardening from the Everything M2 build
-(D-226..D-237), on PR #4 (`fix/tpm-pack-role-from-plane`, CI green, awaiting
-CEO review), with freeze-gate backlog fixes stacked on PR #5
-(`fix/freeze-gate-backlog`). Waiting on the CEO: merge #4 then #5, and a
-decision on the four uncommitted proposals in `docs/proposals/`
-(architecture first, its pilot plan, capable local models, the UI-app
-blueprint). Earlier tracks: security hardening plan (D-189..D-202), T7
-provenance (M2b parked), T11 rich-adoption (v1 landed).
+**Local verification branch (2026-12-12, through 559a555).** D-244 through
+D-246 cover pre-implementation evidence, task output identity and regression
+selection. D-247 separates engineering success from product readiness. D-248
+extends the optional TPM module design with persistent compatibility promises
+and producer and consumer checks. The pinned launcher in a temporary repo
+reported incomplete, ready and stale as host evidence and source changed.
+
+The clean clone passed 970 of 1,004 checks. All 24 additions since 71cc74a
+passed. The same 34 checks were blocked at both revisions by local networking,
+signing and process inspection restrictions. Manifest, lint and documentation
+checks passed. Local worktree only. No app pin changed or live milestone ran.
+
+**Release status (2026-12-12).** PRs #4 and #5 merged. The local branch
+`fix/configured-source-pins` contains the PR #6 export-reader fix, configured
+source-folder support, shared-setup verdict coverage (D-239), and verification
+of individual test retirements (D-240). Both December 6 proposals are archived.
+No app milestone is scheduled.
+
+**Local follow-up (2026-12-12, through c73248a).** Regression selection now
+covers relative imports, configured roots and indirect browser fixtures.
+Module checks cover Python bindings, local JavaScript star exports and
+restored or no-edit modules. D-241 below supersedes the earlier wildcard warning.
+All 46 focused checks passed. The restricted full run passed 918 of 943.
+All 25 failures also reproduced at babafe2 in the same environment. No new
+failures were observed. The original missed regression now fails on the
+broken example and passes after repair. No live app or remote CI run.
+
+**D-241 and D-242 follow-up.** Missing promised exports now trigger repair
+even with an unresolved wildcard. All 47 focused tests passed. The conductor
+checks the full suite before offering product acceptance. App work remains
+parked until the CEO names a product. No live app was run.
+
+**Prior verification (babafe2).** The operator ran the full suite on the Mac on December 12.
+All 934 checks passed in 165.02 seconds. Plan and unsigned metadata tests now
+use isolated signing directories. The restricted runner still failed 25 checks
+that require local networking, signing or process inspection. Python lint,
+shell checks and manifest verification passed. Git records a push through
+`5e4582e`. Publication of the test isolation change and CI confirmation remain
+pending. The three observations in `tasks/BACKLOG.md` await a real milestone.
+
 **Frozen spec version:** n/a — the template's own files mutate via its normal
 commits, not `refreeze.sh` (children's specs still freeze there)
 
+- 2026-12-09: **D-238 — architecture first (PR #6), CEO-approved.** For an
+      app that opts in via `contracts.modules`: the TPM designs modules in the
+      standing ERD and the CEO approves the shape before the first freeze;
+      each module's exports are frozen and `module_gate` fails a coder task
+      whose file misses one, before its tests. D-60 sizing unchanged. Next:
+      a pilot on one new small UI app (CEO names the app and TPM seat, D-139),
+      compared with Everything M2.
 - 2026-12-09: **Smoke-check evidence; two freeze-gate fixes (PR #5).**
       `765cf77` (on #4): a failed smoke check now hands the coder retry and
       the EM what the check printed, not just the command. `e5867e4` (#5):

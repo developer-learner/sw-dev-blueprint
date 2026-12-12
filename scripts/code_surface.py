@@ -19,6 +19,14 @@ earlier wiring from `app.js`. The coder had only its brief and its own file.
 
 Read-only and best-effort: an unparseable file yields nothing (the prompt
 simply lacks the hint), never an error that blocks a task.
+
+A third view is evidence for a gate, not a hint (D-238):
+
+  exports <file>     the exact names a JavaScript or Python module exports,
+                     one per line ("default" for a default export, "*" for
+                     an unresolved star re-export). Exit 3 when the file cannot be read
+                     or parsed, so the module gate can say so instead of
+                     reporting every contracted name missing.
 """
 
 from __future__ import annotations
@@ -137,9 +145,176 @@ def surface(kind: str, path: Path) -> list[str]:
     return []
 
 
+# --- D-238: exact exported names, for the module gate --------------------
+# The views above are hints for a prompt; this one is evidence for a gate,
+# so it reports what it cannot read (None) instead of an empty list, and
+# names a star re-export "*" rather than guessing what it carries.
+
+# Consume literals and comments together so comment delimiters inside a
+# string cannot hide code and example exports in prose cannot satisfy a pin.
+_JS_NON_CODE = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""",
+    re.DOTALL,
+)
+_JS_EXPORT_DECL = re.compile(
+    r"(?:^|(?<=[;}]))\s*export\s+(?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)",
+    re.MULTILINE)
+_JS_EXPORT_VARS = re.compile(r"(?:^|(?<=[;}]))\s*export\s+(?:const|let|var)\s+([^;\n]*)",
+                             re.MULTILINE)
+_JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]*)\}", re.DOTALL)
+_JS_EXPORT_DEFAULT = re.compile(r"(?:^|(?<=[;}]))\s*export\s+default\b", re.MULTILINE)
+_JS_EXPORT_STAR = re.compile(r"(?:^|(?<=[;}]))\s*export\s*\*\s*from\b", re.MULTILINE)
+
+
+def _js_declarator_names(decls: str) -> list[str]:
+    """`a = 1, b = f(x, y)` -> [a, b]: split on commas outside brackets."""
+    names, depth, start = [], 0, 0
+    for i, ch in enumerate(decls + ","):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            m = re.match(r"\s*([A-Za-z_$][\w$]*)", decls[start:i])
+            if m:
+                names.append(m.group(1))
+            start = i + 1
+    return names
+
+
+def js_export_names(text: str) -> list[str]:
+    text = _JS_NON_CODE.sub(lambda m: "\n" * m[0].count("\n") or " ", text)
+    names = set(_JS_EXPORT_DECL.findall(text))
+    for decls in _JS_EXPORT_VARS.findall(text):
+        names.update(_js_declarator_names(decls))
+    for body in _JS_EXPORT_LIST.findall(text):
+        for item in body.split(","):
+            parts = item.split()
+            if parts:
+                names.add(parts[-1])          # `a as b` exports b
+    if _JS_EXPORT_DEFAULT.search(text):
+        names.add("default")
+    if _JS_EXPORT_STAR.search(text):
+        names.add("*")
+    return sorted(names)
+
+
+def _py_bound_names(stmts: list[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for node in stmts:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                names.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            if isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.If):
+            if isinstance(node.test, ast.Constant):
+                names |= _py_bound_names(node.body if node.test.value else node.orelse)
+            else:
+                names |= _py_bound_names(node.body) & _py_bound_names(node.orelse)
+        elif isinstance(node, ast.Try):
+            provided = _py_bound_names(node.body) | _py_bound_names(node.orelse)
+            for handler in node.handlers:
+                provided &= _py_bound_names(handler.body)
+            names |= provided | _py_bound_names(node.finalbody)
+        elif isinstance(node, ast.Delete):
+            names.difference_update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
+def py_export_names(text: str) -> list[str] | None:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    bound = _py_bound_names(tree.body)
+    for node in reversed(tree.body):
+        if (isinstance(node, (ast.Assign, ast.AnnAssign))
+                and any(isinstance(t, ast.Name) and t.id == "__all__"
+                        for t in (node.targets if isinstance(node, ast.Assign) else [node.target]))):
+            try:
+                declared = ast.literal_eval(node.value)
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(declared, (list, tuple)) or not all(
+                    isinstance(n, str) for n in declared):
+                return None
+            # __all__ restricts visibility. It does not create a binding.
+            return sorted(bound.intersection(declared))
+    return sorted(n for n in bound if not n.startswith("_"))
+
+
+def _js_file_exports(path: Path, text: str, visiting: set[Path]) -> dict[str, Path]:
+    """Follow local export-star edges without evaluating any app code."""
+    direct = dict.fromkeys(js_export_names(text), path)
+    if "*" not in direct:
+        return direct
+    del direct["*"]
+    # Keep offsets so a real declaration can be paired with its quoted
+    # target without interpreting a comment or example string as code.
+    masked = _JS_NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    inherited: dict[str, Path] = {}
+    ambiguous: set[str] = set()
+    for match in _JS_EXPORT_STAR.finditer(masked):
+        target = re.match(r"""\s*(["'])(\.{1,2}/[^'"\n]+)\1""", text[match.end():])
+        if not target:
+            direct["*"] = path
+            continue
+        try:
+            child = (path.parent / target[2]).resolve()
+            if (not child.is_relative_to(Path.cwd()) or child.suffix not in JS_SUFFIXES
+                    or not child.is_file()):
+                direct["*"] = path
+                continue
+            if child in visiting:
+                continue
+            names = _js_file_exports(child, child.read_text(), visiting | {child})
+        except (OSError, UnicodeError, RuntimeError, ValueError):
+            direct["*"] = path
+            continue
+        # ES modules omit default and conflicting star names. An explicit
+        # local export always wins, even if stars also export that name.
+        for name, origin in names.items():
+            if name == "default":
+                continue
+            if name != "*" and inherited.setdefault(name, origin) != origin:
+                ambiguous.add(name)
+            inherited[name] = origin
+    return {n: src for n, src in inherited.items() if n not in ambiguous} | direct
+
+
+def export_names(path: Path) -> list[str] | None:
+    """The names a module exports, or None when it cannot be read."""
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if path.suffix == ".py":
+        return py_export_names(text)
+    if path.suffix in JS_SUFFIXES:
+        return sorted(_js_file_exports(path, text, {path.resolve()}))
+    return None
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "exports":
+        names = export_names(Path(argv[1]))
+        if names is None:
+            print(f"code_surface: cannot read the exports of {argv[1]}",
+                  file=sys.stderr)
+            return 3
+        print("\n".join(names))
+        return 0
     if len(argv) != 2 or argv[0] not in ("interface", "keep"):
-        print("usage: code_surface.py <interface|keep> <file>", file=sys.stderr)
+        print("usage: code_surface.py <interface|keep|exports> <file>",
+              file=sys.stderr)
         return 2
     print("\n".join(surface(argv[0], Path(argv[1]))))
     return 0

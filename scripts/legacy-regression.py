@@ -25,6 +25,7 @@ as a verdict. metrics-report.py counts the regressions into metrics.tsv.
 
 from __future__ import annotations
 
+from collections import Counter
 import argparse
 import hashlib
 import json
@@ -103,6 +104,12 @@ def build_record(root: Path, report: Path, pytest_rc: int, spec: str) -> dict:
     try:
         data = json.loads(report.read_text())
         tests = data["tests"]
+        collectors = data.get("collectors", [])
+        if (not isinstance(tests, list) or not isinstance(collectors, list)
+                or any(not isinstance(t, dict) or not isinstance(t.get("nodeid"), str)
+                       or not isinstance(t.get("outcome"), str) for t in tests)
+                or any(not isinstance(c, dict) for c in collectors)):
+            raise ValueError("invalid records")
     except (OSError, ValueError, KeyError, TypeError):
         rec["run_problem"] = f"no readable pytest report (pytest exit {pytest_rc})"
         return rec
@@ -124,11 +131,27 @@ def build_record(root: Path, report: Path, pytest_rc: int, spec: str) -> dict:
     rec["known_failing_seen"] = sorted(failing & known)
     if not tests and not failing:
         rec["run_problem"] = f"pytest collected no tests (exit {pytest_rc})"
+        return rec
+    summary = data.get("summary")
+    counts = Counter(t["outcome"] for t in tests)
+    ids = {t["nodeid"] for t in tests}
+    files = {node.split("::", 1)[0] for node in ids}
+    pinned = {p for p in pin["files"] if is_test_file(p)}
+    outcomes = {"passed", "failed", "error", "skipped", "xfailed", "xpassed"}
+    if (pytest_rc not in (0, 1) or data.get("exitcode") != pytest_rc
+            or (pytest_rc == 0) != (not failing)
+            or not isinstance(summary, dict) or summary.get("total") != len(tests)
+            or counts.keys() - outcomes or len(ids) != len(tests)
+            or any(counts[k] != summary.get(k, 0) for k in outcomes)
+            or any(c.get("outcome") == "failed" for c in collectors)):
+        rec["run_problem"] = f"incomplete or inconsistent pytest report (exit {pytest_rc})"
+    elif pinned - files or set(pin.get("nodeids", [])) - ids:
+        rec["run_problem"] = "missing pinned legacy coverage"
     return rec
 
 
 def summary(rec: dict) -> str:
-    if rec["run_problem"]:
+    if rec["run_problem"] and not rec["regressions"]:
         head = f"Existing tests: NOT RUN — {rec['run_problem']}"
     elif rec["regressions"]:
         shown = ", ".join(rec["regressions"][:5])
@@ -138,6 +161,8 @@ def summary(rec: dict) -> str:
     else:
         head = (f"Existing tests: no regressions — {rec['passed']} passed, "
                 f"{rec['skipped']} skipped, {len(rec['known_failing_seen'])} known failing")
+    if rec["regressions"] and rec["run_problem"]:
+        head += f" (incomplete run: {rec['run_problem']})"
     if rec["changed_files"]:
         head += f"; {len(rec['changed_files'])} pinned test file(s) changed since adoption"
     return head

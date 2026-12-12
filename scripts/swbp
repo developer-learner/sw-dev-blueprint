@@ -21,7 +21,7 @@ die() { echo "swbp: $*" >&2; exit 1; }
 
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
-  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status" >&2
+  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
   exit 2
@@ -37,7 +37,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|guard|commit) ;;
+  orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|commit) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -121,6 +121,7 @@ fi
 [ -f "$ROOT/scripts/swbp" ] \
   || die "builder ref $SHA predates swbp (D-186 stage B) — pin a newer ref"
 case "$CMD" in
+  readiness) SCRIPT="$ROOT/scripts/readiness.py" ;;
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
@@ -133,6 +134,13 @@ prev="$(cat "$APP/.pipeline-state/plane-sha" 2>/dev/null || true)"
 if [ -n "$prev" ] && [ "$prev" != "$SHA" ] \
    && [ -n "$(ls -A "$APP/.pipeline-state/tasks" 2>/dev/null || true)" ]; then
   die "mid-milestone plane adoption forbidden (D-168): state recorded $prev, requested $SHA — finish the milestone on $prev, adopt afterwards"
+fi
+
+# D-247: inspection never installs or rewrites host hooks.
+if [ "$CMD" = readiness ]; then
+  cd "$APP"
+  export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
+  exec python3 "$SCRIPT" show "$@"
 fi
 
 if [ -f "$APP/.swbp" ]; then

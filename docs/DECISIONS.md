@@ -21,6 +21,177 @@
 
 ## Decisions
 
+## D-248 — 2026-12-12 — Preserve module behaviour across milestones
+
+An unchanged export name can hide a change from strings to records. Extend
+the D-238 pilot with TPM-authored promises and independently named producer
+and consumer tests. Store them by owner outside the active export inventory
+so a smaller milestone retains the obligations. Validate references at
+freeze and run their frozen families when the plan touches either side.
+Tests supply the evidence. The builder cannot infer compatibility from prose
+or detect undeclared callers. Existing apps can adopt this incrementally.
+
+## D-247 — 2026-12-12 — Record readiness separately from engineering success
+
+The CEO requested implementation of the candidate readiness proposal.
+Observe the initial frozen verdict and its actual scope before flake triage.
+Bind the result to the committed inputs and publish readiness only after
+successful finalization. The conductor checks the latest record on the host.
+Supplemental checks are named in the frozen spec. Legacy anomalies require
+engineering review. No change to D-112 success, retries or D-212 advisory
+status. This is an engineering record under the trusted-host model.
+See docs/TESTING.md for commands, invalidation and limits.
+
+## D-246 — 2026-12-12 — Follow native bridges and server launches in the scoped verdict
+
+Follow asset references through imported Python helpers and Uvicorn
+module targets through the local import graph. If a native source lacks
+a reachable reference, a header changes, or a recognized server target
+cannot be resolved, use the existing D-191 full-run fallback. Tests in
+a shared fixture subtree may all run. This trades time for coverage.
+This covers the observed SoundRoom, Testchat and Everything paths.
+It does not model every subprocess, runtime import or build system.
+
+## D-245 — 2026-12-12 — Bind completed tasks to the output that passed
+
+Record an output hash alongside the live plan fingerprint. Verify the
+same bytes before and after acceptance and again at ledger recording.
+For a changed or unstamped live output, run the task checks first, without
+a model call, prefetch or model commit. Use the existing failure path
+if the repair fails. A missing output cannot supply evidence.
+Restore the matching hash from durable history. The ledger format and
+the final mapped or full test verdict are unchanged.
+
+## D-244 — 2026-12-12 — Report only observed pre-implementation failures
+
+Compare the selected IDs, runner status, report counts and test phases before
+claiming a red run. Treat incomplete runs as inconclusive under D-75. An
+ordinary call failure establishes execution, not why the assertion failed.
+M35 may use early passes only for the corresponding file, resolved from
+the contract or the current ERD delta. Conflicting owners supply no exemption.
+Keep the unsafe or unreadable report halt and the no-edit exception.
+
+## D-242 — 2026-12-12 — Engineering owns readiness for product review
+
+The conductor selects `--full-suite` for acceptance candidates and checks
+for a clean result on the revision being demonstrated. This handoff
+procedure preserves scoped engineering runs (D-112) and existing exit
+codes. Keep detailed diagnostics with engineering. The CEO evaluates
+the running app and resolves business tradeoffs.
+
+## D-241 — 2026-12-12 — Verify promised names before accepting a module
+
+The CEO delegated the D-238 wildcard decision to engineering. An unresolved
+JavaScript star cannot stand in for a required export. Return the missing
+names to the normal repair loop. An unrelated star is harmless when every
+promised name is accounted for. Extra names retain their warning.
+
+## D-240 — 2026-12-10 — Verify individual test cases before recording retirement
+
+A successful pytest collection supplies exact case IDs. When suite collection
+fails or returns too few IDs, retry edited files with previously collected
+parameter cases individually in the sandbox. If collection still fails and
+only a bare family is visible, record its missing individual cases as
+unconfirmed. Keep the same conservative task invalidation and freeze handling
+for these cases until there is evidence. A completed collection that loses
+a case, or removal of the file, still records retirement.
+
+## D-239 — 2026-12-10 — Run shared-setup siblings in the milestone verdict
+
+**Status:** APPROVED by the CEO 2026-12-10 (reopened deferred backlog fixes).
+
+A shared fixture or import edit can affect every case in a file. A case
+already present under the same ID whose function is unchanged runs in the
+final verdict without requiring an additional owner. New cases, edited
+functions and files lacking comparable source retain conservative ownership.
+Earlier deltas keep their original behavior. Separate the two sets at freeze
+time so a missing owner can never be used as evidence that a test is unchanged.
+
+## D-238 — 2026-12-09 — Architecture first: an app's modules are designed, frozen, and checked at their own step
+
+**Status:** APPROVED by the CEO 2026-12-09 (after review of PR #6). Light version of `docs/proposals/architecture-first-2026-12-06.md`
+(items 1, 5 and 6), run as option A of
+`docs/proposals/architecture-first-pilot-2026-12-06.md`.
+
+**Decision:** For a new app (or a milestone that adds a module), the TPM
+designs the architecture before the spec, the CEO approves its shape, and the
+pipeline checks each module's interface at the task that builds it.
+
+1. **Designed in the standing ERD.** `ERD.md` gains two sections:
+   `## Modules`, a table with one row per module (file, its job in plain
+   words, the data it owns, what it offers other modules, what it depends
+   on), and `## In plain words`, a short summary for the CEO. Modules follow
+   the product's real concerns (a data store, a backup, each screen, the
+   wiring), never the coder's limits. About 5–8 for a small app. It covers
+   ownership and interfaces only, not screen layout, so it stays stable
+   while the design iterates.
+2. **CEO checkpoint: approve the shape.** The TPM shows the plain-words
+   summary before the first freeze. This is a conversation step in the TPM
+   seat, not a gate: the freeze still auto-applies on green preflights
+   (D-121).
+3. **Frozen interfaces.** `contracts.modules` maps each module file to the
+   names it offers (`{"src/static/store.js": {"exports": ["listTasks",
+   "moveDayToPast"]}}`). Every key must be in `contracts.files` (the D-179
+   membership check); it merges by key with a `remove.modules` tombstone
+   (D-228). Changing it is an explicit refreeze, as for the prototype
+   (D-235).
+4. **Checked at the producing task.** After a coder task, before its mapped
+   tests, `orchestrate.sh` extracts the file's exported names with
+   `code_surface.py` (D-236) and fails the attempt if a contracted name is
+   missing, naming it ("store.js does not export moveDayToPast, which the
+   architecture promises"). That evidence reaches the retry (D-232) and the
+   catch ledger as `module-contract`. Extra exports are a warning, not a
+   failure. Languages first: JavaScript and Python.
+5. **One test module per behavioural module.** The TPM pins at least one
+   standalone test to each module with behaviour, so a broken module fails
+   at its own step. End-to-end browser tests stay the final gate.
+6. **Opt-in for the pilot.** All of this applies only when
+   `contracts.modules` is present. Whether it becomes the default for new
+   apps is decided after the pilot.
+
+**Sizing (D-60 stays law).** One task per file and the coder sizing profile
+are unchanged. When a designed module is too big for one D-60 task, the TPM
+does not split the module: it builds the module across successive milestones,
+each adding to the file through an edit-mode brief (already allowed, D-133),
+and records the conflict in `## Modules`. Each recorded conflict is evidence
+for the coder benchmark (`docs/proposals/capable-local-models-2026-12-06.md`,
+B5), not a reason to cut the module.
+
+**Pilot.** One new small UI app (about 3 screens and a data store), with the
+CEO naming the app and the TPM seat (D-139). Compared with Everything M2:
+freezes to `[success]` (about 40), coder attempts per task (68 task commits;
+T11 took 7), TPM round-trips, post-success fixes, and the CEO's verdict
+against the prototype.
+
+**Alternatives considered:** (a) Several ordered tasks on one file ("cut
+tasks, not modules", option B of the pilot plan). Deferred: it changes the
+plan gate, the lane gate, fingerprints and the completion ledger; do it only
+if the pilot shows modules routinely too big for one task. (b) A separate
+`ARCHITECTURE.md` artifact. Rejected: the standing ERD already owns
+architecture and the file inventory. (c) Exact interface matching (extra
+exports fail). Rejected for now: it would fail on harmless helpers; a
+warning shows them. (d) A separate architecture milestone. Rejected: it is
+one step with one checkpoint inside the first milestone.
+
+**Reason:** Everything M2 was split into 15 files to fit the coder where its
+natural shape is about 6, and most build stops happened at the seams: a wrong
+export, a function the store did not provide, mismatched `data-action` values,
+a drop event read in the wrong shape. Each was an interface fact. Fixing
+interfaces at design time and checking them at the step that produces them
+stops those failures where they start, instead of as dozens of browser-test
+failures at the last task.
+
+**Do not suggest:** Deriving the module split from the coder's limits;
+splitting a module only to fit D-60 sizing; failing a task on extra exports;
+letting the coder or EM edit `contracts.modules`; making the CEO checkpoint
+a gate.
+
+**Build, once approved (about 2–3 days):** TPM-ROLE.md (the architecture
+step, the two ERD sections, the sizing rule); `contracts.schema.json`,
+`contracts-merge.py` and the D-179 check (`modules`); `code_surface.py`
+(export names); `orchestrate.sh` (the module gate and its catch); selftests
+for each, shown failing first; a CEO-PLAYBOOK note for the checkpoint.
+
 ## D-237 — 2026-12-06 — A live CEO dashboard per app
 
 **Status:** APPROVED by the CEO 2026-12-06 (in session: "a new dashboard that
@@ -714,7 +885,7 @@ as the canonical build context; un-guarding the sandbox files in
 
 **Evidence:** Six new tests (lane-scoped delta, whole-lane fallback, task-file must be lane `.py`, `.gate-paths` parse incl. refusals, nested-rootdir frame pointer); seven planted defects all killed; full suite green.
 
-**Do not suggest:** re-adding a fixed `src/` anywhere in the gate path (check-spec-delta's D-120 route/schema file pin still expects `src/` and is untouched: no adopted app freezes routes yet).
+**Do not suggest:** re-adding a fixed `src/` anywhere in the gate path (D-120 also uses the configured build lane as of 2026-12-10).
 
 ## D-212 — 2026-10-08 — Existing-suite regression evidence at milestone success (report-only)
 
@@ -2330,6 +2501,11 @@ Rule 3 sign-off given after review of PR #5).
 **Do not suggest:** Re-adding a y/N prompt or hash-bound `--approve` to refreeze.sh (die-on-use is the removal's regression guard); treating `--diff` as an approval gate (it is a preview only); moving the human gate into orchestrate.sh (the CEO ruling applies to the diff, wherever it is shown).
 
 ## D-120 — 2026-08-06 — The EM's contracts context is the milestone slice: pinned entries for in-scope files, trimmed at plan time
+
+**Amendment (2026-12-10):** The owning Python file for a new or changed route, schema, or error must be inside the project's configured build directory. The default remains `src/`. The freeze rejects out-of-lane and noncanonical paths.
+
+**Status:** APPROVED by the CEO 2026-12-10 (configured-layout fix).
+
 
 > **Superseded in part by D-135 (2026-08-12):** the one-line `out_of_scope` index described below — and defended in this entry's *Do not suggest* — was removed; out-of-inventory pins are now hard-cut. The pin gate and the always-ship-unpinned carry remain fully in force.
 

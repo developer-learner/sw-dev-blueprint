@@ -14,7 +14,8 @@
 # land and discard also bring home the run's telemetry (D-207): exactly two
 # named files, .catch-ledger.json (which gates caught the local model) and
 # .measurement/metrics.tsv, each validated and MERGED into the host copy —
-# never anything else, and only where the project's .gitignore covers them.
+# only where the project's .gitignore covers them. On land D-247 also
+# imports a bounded readiness record tied to the landed tip.
 # Telemetry is evidence, not code: a telemetry problem warns, never blocks.
 #
 # start snapshots the CURRENT BRANCH's committed HEAD. Uncommitted or ignored
@@ -125,6 +126,18 @@ PYMETRICS
   rm -rf "$tdir"
 }
 
+# Candidate evidence never returns on discard or a rejected landing.
+pull_readiness() {
+  local ws="$1" tip="$2" tmp rel=.measurement/readiness.json
+  git -C "$PROJECT" check-ignore -q "$rel" || return 0
+  vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel") && test ! -L $(q "$ws/.measurement")" 2>/dev/null || return 0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/swbp-ready.XXXXXX")" || return 1
+  if ! vm_get "$ws/$rel" "$tmp" || ! (cd "$PROJECT" && python3 "$HERE/readiness.py" import-vm "$tmp" "$tip"); then
+    echo "vm-sync: warning — invalid or unavailable candidate evidence" >&2
+  fi
+  rm -f "$tmp"
+}
+
 valid_run() {
   case "$1" in ""|*[!A-Za-z0-9._-]*|.*) die "invalid run id: $1" ;; esac
   [ -f "$RECORDS/$1" ] || die "no host record of run $1 for $NAME"
@@ -200,6 +213,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     count="$(vm_sh "git -C $(q "$WS") rev-list --count $(q "$BASE")..swbp-run")" \
       || die "could not read the run's history in the VM"
     if [ "$count" = "0" ]; then
+      pull_readiness "$WS" "$BASE" || echo "vm-sync: readiness unavailable" >&2
       echo "vm-sync: run $RUN has no new commits — nothing to land"
       exit 0
     fi
@@ -211,6 +225,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     python3 "$HERE/vm_land.py" --repo "$PROJECT" --bundle "$TMP/out.bundle" \
       --base "$BASE" --branch "$BRANCH" --run "$RUN"
     tip="$(git -C "$PROJECT" rev-parse "refs/heads/$BRANCH")"
+    pull_readiness "$WS" "$tip" || echo "vm-sync: readiness unavailable" >&2
     sed -i.bak "s/^state=.*/state=landed $tip/" "$RECORDS/$RUN" && rm -f "$RECORDS/$RUN.bak"
     ;;
 
