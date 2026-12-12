@@ -67,29 +67,14 @@ to it — the project holds no pipeline code (D-186).
    against what you requested; if it isn't what you asked for, tell the TPM
    before the outbox is installed. Your real quality
    gate comes at step 5, not here.
-4. **Build.** The conductor runs `SANDBOX=1 scripts/orchestrate.sh` and
-   reports. The pipeline plans (EM), builds (coder), tests, retries, and
-   escalates internally.
-   - **Exit 0** — the milestone's mapped tests AND every test that
-     depends on a file it changed pass (D-112/D-188): a
-     measurement, not an opinion. The full frozen suite is an optional
-     regression check, not the completion criterion. This means "built as
-     specified" — NOT yet "milestone done" (D-44).
-   - **Exit 2** — it's stuck and has written a briefing. Tell the TPM:
-     *"read .pipeline-state/escalations/BATCH.md and fix the spec."*
-     Then step 3 again (install its delta), and the conductor reruns
-     orchestrate. Only affected work re-runs; finished tasks stay finished.
-5. **Try it — the milestone gate (D-44).** Ask the conductor to run the
-   app and give you the URL (or command output). Use it the way a real
-   user would; check it does what you meant, not what the spec said. This
-   is YOUR test suite — outcomes, not code. A milestone closes only when
-   both are true: the delta's mapped verdict green (D-112) AND you've accepted the prototype.
-   If it passes tests but isn't what you meant, that's not a bug — the
-   spec is wrong: back to the TPM (step 2) for the next delta.
-   - **"WITH ACCEPTED FLAKE" means not a clean run (D-220).** A test failed
-     once and passed when re-run, so the pipeline let the milestone through
-     and says so. Treat it as a known risk, not a pass: ask the conductor
-     which test, and if it matters to you, have the TPM fix or replace it.
+4. **Build and verify.** Engineering runs focused checks during development
+   and checks the complete app before handing it to you. A failed or
+   unreliable check stays with engineering. You get a short update on
+   what is affected, who is fixing it and any product decision needed.
+5. **Try the app.** The conductor gives you a link or launch steps and
+   a short task to try. Use it as you normally would. Tell the TPM what
+   worked and what fell short. The milestone closes when the checked
+   version delivers the outcome you wanted and you accept it (D-44).
    - **Record the hand-fix ledger at close-out (D-82).** Have the
      conductor count the live-fix commits made after `[success]`
      (`git log --oneline --grep='live-fix' <success-commit>..HEAD`) and

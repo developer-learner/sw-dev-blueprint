@@ -21,6 +21,14 @@
 
 ## Decisions
 
+## D-242 — 2026-12-12 — Engineering owns readiness for product review
+
+The conductor selects `--full-suite` for acceptance candidates and checks
+for a clean result on the revision being demonstrated. This handoff
+procedure preserves scoped engineering runs (D-112) and existing exit
+codes. Keep detailed diagnostics with engineering. The CEO evaluates
+the running app and resolves business tradeoffs.
+
 ## D-241 — 2026-12-12 — Verify promised names before accepting a module
 
 The CEO delegated the D-238 wildcard decision to engineering. An unresolved

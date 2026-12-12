@@ -28,11 +28,16 @@ No app milestone is scheduled.
 **Local follow-up (2026-12-12, through c73248a).** Regression selection now
 covers relative imports, configured roots and indirect browser fixtures.
 Module checks cover Python bindings, local JavaScript star exports and
-restored or no-edit modules. Unresolved stars retain the existing warning.
+restored or no-edit modules. D-241 below supersedes the earlier wildcard warning.
 All 46 focused checks passed. The restricted full run passed 918 of 943.
 All 25 failures also reproduced at babafe2 in the same environment. No new
 failures were observed. The original missed regression now fails on the
 broken example and passes after repair. No live app or remote CI run.
+
+**D-241 and D-242 follow-up.** Missing promised exports now trigger repair
+even with an unresolved wildcard. All 47 focused tests passed. The conductor
+checks the full suite before offering product acceptance. App work remains
+parked until the CEO names a product. No live app was run.
 
 **Prior verification (babafe2).** The operator ran the full suite on the Mac on December 12.
 All 934 checks passed in 165.02 seconds. Plan and unsigned metadata tests now
