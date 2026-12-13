@@ -2770,14 +2770,7 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids, extra_nodes=(
 
 
 def preview_synthesis_pins(root, contracts_path, erd, *files):
-    """Freeze-time advisory (D-224): print the node-ids this freeze puts in
-    synthesis scope that `--synthesize-plan` could not place on a task — no
-    ownership pin, or a pin whose owner is outside the inventory. Warnings
-    only: D-134's pin gate stays the hard freeze decision. `contracts_path` is
-    the merged contracts (or the standing ones when none are staged), so
-    carried test_mapping pins and the current inventory both count. Scope is
-    THIS freeze's changed tests only: earlier freezes of the same milestone
-    were previewed when they froze."""
+    """Advisory only. Include earlier unresolved freezes in the comparison."""
     from refreeze_delta import compute_test_delta, static_nodeids, verdict_only_tests
 
     root = Path(root)
@@ -2791,9 +2784,28 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     delta = {"changed_files": contracts.get("changed_files", []),
              "changed_tests": changed, "changed_tests_granularity": "function"}
     body = Path(erd).read_text() if Path(erd).is_file() else ""
-    ownership = synthesis_ownership([delta], contracts, [(None, body)], current)
+    version = int(VERSION.read_text()) if VERSION.exists() else 0
+    preview_ownership(delta, contracts, current, version, body)
+
+
+def preview_ownership(delta, contracts, current, version, body, runtime_only=False):
+    ledger = Path(".pipeline-completions.json")
+    baseline = 0
+    if ledger.exists():
+        baseline = max(map(int, load_json(ledger, "completion ledger")["specs"]), default=0)
+    paths = [APPROVED / f"DELTA-v{i}.json" for i in range(baseline + 1, version + 1)]
+    paths = [p for p in paths if p.is_file()]
+    history = active_erd_delta_texts(paths) if paths else []
+    ownership = synthesis_ownership([delta], contracts, history + [(None, body)], current)
     inventory = set(contracts.get("files", []))
+    if paths:
+        inventory.update(active_inventory_files(paths, contracts))
+    if runtime_only:
+        from refreeze_delta import static_nodeids
+        static = {_id_family(n) for n in static_nodeids(Path("."))}
     for n, owner in ownership.items():
+        if runtime_only and _id_family(n) in static:
+            continue
         if owner not in inventory:
             reason = f"owner {owner} outside this freeze's inventory" if owner else "no ownership pin"
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
@@ -3576,6 +3588,14 @@ def main(argv):
         errors = _boundary_errors(contracts, NODEIDS.read_text().splitlines())
         if errors:
             fail(errors)
+        return
+    if argv[:1] == ["--preview-collected-pins"]:
+        version = int(argv[1])
+        delta = load_json(APPROVED / f"DELTA-v{version}.json", "frozen delta")
+        contracts = load_json(CONTRACTS, "contracts")
+        snapshot = APPROVED / f"ERD-DELTA-v{version}.md"
+        preview_ownership(delta, contracts, set(NODEIDS.read_text().splitlines()),
+                          version - 1, snapshot.read_text() if snapshot.exists() else "", True)
         return
     if argv[:1] == ["--preview-synthesis-pins"]:
         preview_synthesis_pins(*argv[1:])

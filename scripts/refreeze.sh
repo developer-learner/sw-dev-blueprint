@@ -906,6 +906,8 @@ rm -f "$COLLECTED_FILES" "$TMP/refreeze-old-nodeids" "$TMP/refreeze-changed-file
 # D-248: check carried references too, including a tests-only removal.
 if [ -f "$APPROVED/contracts.json" ]; then
   python3 "$PLANE_DIR/scripts/validate-plan.py" --check-boundaries
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-collected-pins "$NEW" \
+    || echo "WARNING: could not preview runtime test ownership" >&2
 fi
 
 # --- D-75: red-before-green check on the delta (warn-only) -------------------

@@ -462,3 +462,25 @@ def test_critical_mutations_validate_and_carry(tmp_path):
     for bad in (dict(item, file="../app"), dict(item, replace=item["find"]), dict(item, find="")):
         assert VP._boundary_errors(dict(BASE, critical_mutations=[bad]), [node])
     assert json.loads(_merge(tmp_path, initial, dict(BASE, erd_version=2)).stdout)["critical_mutations"] == [item]
+
+
+def test_preview_prior_owner_runtime_and_success_boundary(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    VP.APPROVED.mkdir(parents=True)
+    node = "tests/test_cart.py::test_generated"
+    delta = dict(changed_tests=[node], changed_tests_granularity="function")
+    (VP.APPROVED / "DELTA-v1.json").write_text(json.dumps({"inventory_files": ["src/old.py"]}))
+    (VP.APPROVED / "ERD-DELTA-v1.md").write_text(
+        f"## Test-to-file mapping\n* `{node}` -> `src/old.py`\n")
+    VP.preview_ownership(delta, BASE, {node}, 1, "")
+    assert not capsys.readouterr().err
+    Path(".pipeline-completions.json").write_text('{"specs":{"1":{}}}')
+    (VP.APPROVED / "DELTA-v2.json").write_text(json.dumps(delta))
+    VP.CONTRACTS.write_text(json.dumps(BASE))
+    VP.NODEIDS.write_text(node)
+    VP.main(["--preview-collected-pins", "2"])
+    assert node in capsys.readouterr().err
+    Path("tests").mkdir()
+    Path("tests/test_cart.py").write_text("def test_generated(): pass\n")
+    VP.main(["--preview-collected-pins", "2"])
+    assert not capsys.readouterr().err
