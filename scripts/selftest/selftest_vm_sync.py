@@ -583,3 +583,45 @@ def test_vm_land_rejects_mismatched_assessment_feature_without_overwriting(env, 
     assert r_imp.returncode != 0
     assert "does not match milestone spec" in r_imp.stderr
     assert json.loads(v1_path.read_text()) == v1_original
+
+
+def test_vm_land_handles_interrupted_run_and_earlier_spec_history(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host)
+
+    # Scenario 1: interrupted full-suite run (non-0/1 verdict/runner) followed by a passing run.
+    run1, ws1 = start(host, e)
+    k_int = ready.run(ws1, "begin", "full")
+    ready.run(ws1, "observe", k_int, "3", "130")
+    ready.finish(ws1, ready.observe(ws1, scope="full", outcome="passed", rc=0))
+    assert ready.status(ws1) == "ready"
+    r1 = vm_sync(e, "land", str(host), run1)
+    assert r1.returncode == 0, (r1.stdout, r1.stderr)
+    assert ready.status(host) == "ready"
+    hist1 = [json.loads(line) for line in (host / ".measurement/readiness-history.jsonl").read_text().splitlines() if line.strip()]
+    assert any(h["verdict"] == 3 and h["runner"] == 130 and h["clean"] is False for h in hist1)
+    assert any(h["verdict"] == 0 and h["runner"] == 0 and h["clean"] is True for h in hist1)
+
+    # Scenario 2: failed run on v3 followed by corrective spec v4 and passing run.
+    run2, ws2 = start(host, e)
+    ready.observe(ws2, scope="full", outcome="failed", rc=1)
+    (ws2 / "scripts/.approved/VERSION").write_text("4\n")
+    ready.commit(ws2, "[refreeze v4] corrective spec")
+    k_v4 = ready.observe(ws2, scope="full", outcome="passed", rc=0)
+    with (ws2 / "tasks/CURRENT.md").open("a") as log:
+        log.write("bookkeeping v4\n")
+    ready.commit(ws2, "[success] spec v4 (plane aaaaaaaaaaaa)")
+    ready.run(ws2, "finish", k_v4, "1", "0", "-")
+    assert ready.status(ws2) == "ready"
+    # Also simulate a truncated/corrupt line in VM history; it must not block current readiness.
+    with (ws2 / ".measurement/readiness-history.jsonl").open("a") as fh:
+        fh.write("{truncated\n")
+
+    r2 = vm_sync(e, "land", str(host), run2)
+    assert r2.returncode == 0, (r2.stdout, r2.stderr)
+    assert ready.status(host) == "ready"
+    hist2 = [json.loads(line) for line in (host / ".measurement/readiness-history.jsonl").read_text().splitlines() if line.strip()]
+    assert any(h["spec"] == "3" and h["verdict"] == 1 for h in hist2)
+    assert any(h["spec"] == "4" and h["verdict"] == 0 and h["clean"] is True for h in hist2)

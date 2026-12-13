@@ -438,13 +438,13 @@ incomplete legacy run requires fresh verification.
 The ignored `.measurement/readiness.json` stores one checksummed record, and
 `.measurement/readiness-history.jsonl` retains full/fallback verdict history
 across runs for milestone effectiveness reporting. On land, `vm-sync` transfers
-`readiness.json`, merges `.measurement/readiness-history.jsonl` for the landed
-spec so host recalculation preserves failed-candidate history, transfers the
-corresponding `.measurement/legacy-v<N>.json` report (verified against its
-digest and spec version), and transfers `.measurement/assessment-v<N>.json`
-(verified against both the landed tip's `milestone_sha` and its actual spec
-version), while clearing supplemental host results and any VM-side legacy
-disposition. When inputs change after a
+`readiness.json`, merges valid entries from `.measurement/readiness-history.jsonl`
+(preserving earlier specs and interrupted runs without blocking current
+readiness transfer), transfers the corresponding `.measurement/legacy-v<N>.json`
+report (verified against its digest and spec version), and transfers
+`.measurement/assessment-v<N>.json` (verified against both the landed tip's
+`milestone_sha` and its actual spec version), while clearing supplemental host
+results and any VM-side legacy disposition. When inputs change after a
 verified build, `readiness` reports `stale` along with the changed files,
 still-valid evidence (including actual mutation detection counts), and what
 needs rerunning. Keep `.measurement/` ignored. The identity covers the pinned

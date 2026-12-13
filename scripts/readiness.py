@@ -523,6 +523,83 @@ def show(argv):
 ERRORS = (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError, IndexError)
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_valid_history_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    spec = entry.get("spec")
+    if spec is not None and not (isinstance(spec, str) and spec.isdigit()):
+        return False
+    return (
+        entry.get("version") == 1
+        and entry.get("scope") in ("full", "fallback")
+        and entry.get("phase") in ("observed", "final")
+        and isinstance(entry.get("tested"), str)
+        and bool(SHA.fullmatch(entry["tested"]))
+        and _is_int(entry.get("at"))
+        and _is_int(entry.get("verdict"))
+        and _is_int(entry.get("runner"))
+        and isinstance(entry.get("clean"), bool)
+    )
+
+
+def _merge_vm_history(hsrc):
+    if hsrc.is_symlink() or not hsrc.is_file() or hsrc.stat().st_size > 1048576:
+        print("readiness: warning — ignored invalid VM readiness history file", file=sys.stderr)
+        return
+    if HISTORY_FILE.is_symlink():
+        print("readiness: warning — host readiness history is a symlink; skipped merge", file=sys.stderr)
+        return
+    incoming = []
+    skipped = 0
+    for line in hsrc.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if _is_valid_history_entry(entry):
+            incoming.append(entry)
+        else:
+            skipped += 1
+    if skipped:
+        print(f"readiness: warning — skipped {skipped} malformed VM history entry(ies)", file=sys.stderr)
+    if not incoming:
+        return
+    existing = []
+    seen = set()
+    if HISTORY_FILE.is_file():
+        for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                key = (entry.get("tested"), entry.get("scope"), entry.get("at"))
+                if key not in seen:
+                    seen.add(key)
+                    existing.append(entry)
+    for entry in incoming:
+        key = (entry.get("tested"), entry.get("scope"), entry.get("at"))
+        if key not in seen:
+            seen.add(key)
+            existing.append(entry)
+    FILE.parent.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=FILE.parent, encoding="utf-8", delete=False) as out:
+        for entry in existing:
+            out.write(json.dumps(entry, sort_keys=True) + "\n")
+    os.replace(out.name, HISTORY_FILE)
+
+
 def main(action, *args):
     require(not FILE.parent.is_symlink(), "Invalid evidence directory")
     if action == "show":
@@ -559,63 +636,16 @@ def main(action, *args):
             with tempfile.NamedTemporaryFile(mode="wb", dir=ldst.parent, delete=False) as out:
                 out.write(raw)
             os.replace(out.name, ldst)
-        if ns.history is not None:
-            hsrc = Path(ns.history)
-            require(not hsrc.is_symlink() and hsrc.is_file() and hsrc.stat().st_size <= 1048576,
-                    "Invalid VM readiness history")
-            require(not HISTORY_FILE.is_symlink(), "Invalid host readiness history")
-            spec_str = str((data.get("identity") or {}).get("spec") or "")
-            incoming = []
-            for line in hsrc.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                entry = json.loads(line)
-                require(
-                    isinstance(entry, dict)
-                    and entry.get("version") == 1
-                    and entry.get("scope") in ("full", "fallback")
-                    and entry.get("phase") in ("observed", "final")
-                    and isinstance(entry.get("tested"), str)
-                    and SHA.fullmatch(entry["tested"])
-                    and isinstance(entry.get("at"), int)
-                    and entry.get("verdict") in (0, 1)
-                    and entry.get("runner") in (0, 1)
-                    and isinstance(entry.get("clean"), bool)
-                    and (not spec_str or str(entry.get("spec")) == spec_str),
-                    "Invalid VM readiness history entry",
-                )
-                incoming.append(entry)
-            existing = []
-            seen = set()
-            if HISTORY_FILE.is_file():
-                for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(entry, dict):
-                        key = (entry.get("tested"), entry.get("scope"), entry.get("at"))
-                        if key not in seen:
-                            seen.add(key)
-                            existing.append(entry)
-            for entry in incoming:
-                key = (entry.get("tested"), entry.get("scope"), entry.get("at"))
-                if key not in seen:
-                    seen.add(key)
-                    existing.append(entry)
-            FILE.parent.mkdir(exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", dir=FILE.parent, encoding="utf-8", delete=False) as out:
-                for entry in existing:
-                    out.write(json.dumps(entry, sort_keys=True) + "\n")
-            os.replace(out.name, HISTORY_FILE)
         # A VM cannot assert host checks or a host engineering disposition.
         data["host"] = {}
         data.pop("review", None)
-        return save(data)
+        save(data)
+        if ns.history is not None:
+            try:
+                _merge_vm_history(Path(ns.history))
+            except ERRORS as exc:
+                print(f"readiness: warning — could not merge VM readiness history: {exc}", file=sys.stderr)
+        return None
     data = load()
     require(data["key"] == args[0], "Superseded verification")
     if action == "observe":
