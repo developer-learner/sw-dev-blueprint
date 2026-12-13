@@ -25,19 +25,12 @@
 
 ## Up Next
 
-> Reviewed 2026-12-10. The remaining items need observations from a real milestone. No app run is scheduled.
+> Reviewed 2026-12-13. No additional app milestone is needed for the two observations below.
 
-### Confirm D-213..D-217 in a real milestone run
-**Priority:** P2
-**Why:** the coder-message layout (D-216) is proven by repeated trials, and the build-lane, rootdir, dependent-skip and budget fixes by rich-adoption v1 / selftests only; a Vortex or Testchat milestone that edits a large existing file is the first real check (first-attempt edit rate, `post_success_fixes`, catch ledger).
-**Rough size:** rides the next milestone
-**Depends on:** a feature to run (none queued in any app 2026-10-09) and the seated Flash Next server being up
+- D-213 through D-217 field check closed. Testchat attachments exercised large existing files, including T7 on app.js. Both runs recorded eight post-success fixes at v139 and zero on the next two freezes. This is field evidence for ordinary app work. Unusual build lanes and failure paths still rely on selftests.
+- Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
-### Silent-halt live-fire (moved from TODO.md §6)
-**Priority:** P3
-**Why:** a double coder failure should reach the caps-exhausted escalation end to end; observe and report on the next real orchestrate run that produces one.
-**Rough size:** rides the next milestone
-**Depends on:** a run that naturally hits it
+## Watchlist
 
 ### D-224 preview limits
 **Priority:** P3
