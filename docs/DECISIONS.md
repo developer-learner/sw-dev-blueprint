@@ -21,6 +21,28 @@
 
 ## Decisions
 
+## D-253 — 2026-12-13 — Harden readiness evidence, participant integration scope and milestone assessment
+
+Isolate each critical mutation phase (baseline, probe, restore) in its own
+fresh clone and `.cache` directory, requiring the restored implementation to
+pass again before reporting `detected`. Bind `--review-legacy` to the verified
+candidate (`tested` or `finalized`), the legacy report SHA-256 digest and a
+mandatory `--disposition` reason. Transfer both `.measurement/legacy-v<N>.json`
+and `.measurement/assessment-v<N>.json` during `vm-sync land`, verifying their
+association with the landed tip while stripping any VM-side host checks or
+dispositions.
+
+Extend `contracts.integration_tests` with optional `participants` so changing
+any participating module triggers the integration test in the milestone verdict.
+Report changed files, still-valid evidence (with actual mutation detection
+counts) and required reruns when readiness becomes stale. Persist full/fallback
+verdict history in `.measurement/readiness-history.jsonl` and generate a
+7-metric milestone effectiveness assessment (`metrics-report.py`) that requires
+positive acceptance evidence for first-attempt coder success, separates EM
+response validity from intervention resolution, reads checksummed readiness
+records, and reports unavailable measurements as unknown (`null`) rather than
+zero.
+
 ## D-252 — 2026-12-13 — Keep freeze ownership warnings in milestone scope
 
 Use the last successful spec as the boundary for earlier ownership and

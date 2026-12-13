@@ -582,8 +582,38 @@ def _boundary_errors(contracts, nodeids=None):
         if not isinstance(cases, dict) or not cases:
             errors.append(f"{where} requires named feature interactions")
             continue
-        for feature, pins in cases.items():
-            if (not feature.strip() or not isinstance(pins, list) or not pins
+        for feature, entry in cases.items():
+            if not feature.strip():
+                errors.append(f"{where}.{feature} requires a non-blank feature name")
+                continue
+            if isinstance(entry, dict):
+                if set(entry) != {"tests", "participants"}:
+                    errors.append(f"{where}.{feature} object form requires exactly 'tests' and 'participants'")
+                    continue
+                pins = entry.get("tests")
+                participants = entry.get("participants")
+                if (not isinstance(participants, list) or not participants
+                        or any(not isinstance(p, str) for p in participants)
+                        or len(set(participants)) != len(participants)):
+                    errors.append(f"{where}.{feature}.participants requires unique file paths")
+                    continue
+                bad_participant = False
+                for p in participants:
+                    try:
+                        validate_source_path(p)
+                        if p not in contracts.get("files", []) and not Path(p).is_file():
+                            raise ValueError(f"{p} absent from inventory and source tree")
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{where}.{feature}.participants: {exc}")
+                        bad_participant = True
+                if bad_participant:
+                    continue
+            elif isinstance(entry, list):
+                pins = entry
+            else:
+                errors.append(f"{where}.{feature} requires unique bare test families")
+                continue
+            if (not isinstance(pins, list) or not pins
                     or any(not isinstance(n, str) or not re.fullmatch(r"\S+::[^\[\s]+", n)
                            or _id_family(n) != n for n in pins) or len(set(pins)) != len(pins)):
                 errors.append(f"{where}.{feature} requires unique bare test families")
@@ -1164,9 +1194,11 @@ def validate():
     by_file = {t["file"]: t for t in tasks}
     for owner, cases in contracts.get("integration_tests", {}).items():
         if owner in by_file:
-            for pins in cases.values():
-                for pin in pins:
-                    family_map[pin] = owner
+            for entry in cases.values():
+                pins = entry.get("tests", []) if isinstance(entry, dict) else entry
+                if isinstance(pins, list):
+                    for pin in pins:
+                        family_map[pin] = owner
     if family_map:
         for t in tasks:
             moves = {}
@@ -2225,8 +2257,13 @@ def verdict_only_ids(nodeids):
                 fail(errors)
             touched = {task["file"] for task in load_json(PLAN, "plan")["tasks"]}
             for owner, cases in contracts.get("integration_tests", {}).items():
-                if owner in touched:
-                    for pins in cases.values():
+                for entry in cases.values():
+                    pins = entry.get("tests", []) if isinstance(entry, dict) else entry
+                    participants = entry.get("participants", []) if isinstance(entry, dict) else []
+                    if isinstance(pins, list) and (
+                        owner in touched
+                        or (isinstance(participants, list) and touched.intersection(participants))
+                    ):
                         families.update(pins)
             for owner, spec in contracts.get("module_boundaries", {}).items():
                 if owner in touched or touched.intersection(spec["consumers"]):
@@ -2762,10 +2799,12 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids, extra_nodes=(
         pins.update(_parse_mapping_pins(body))
     owners = _family_mapping(pins)
     for owner, cases in contracts.get("integration_tests", {}).items():
-        for tests in cases.values():
-            for family in tests:
-                if owners.setdefault(family, owner) != owner:
-                    fail([f"conflicting integration test ownership for {family}"])
+        for entry in cases.values():
+            tests = entry.get("tests", []) if isinstance(entry, dict) else entry
+            if isinstance(tests, list):
+                for family in tests:
+                    if owners.setdefault(family, owner) != owner:
+                        fail([f"conflicting integration test ownership for {family}"])
     return {n: owners.get(_id_family(n)) for n in sorted(runnable.union(extra_nodes))}
 
 

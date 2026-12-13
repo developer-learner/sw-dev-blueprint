@@ -430,15 +430,28 @@ with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).
 Use the ID from the frozen `host_checks` list. This records a human report,
 never executes a command from the spec. On new legacy failures, skips or
 modified pinned files, inspect the legacy report and document the disposition.
-Use `-- --review-legacy <full-commit-sha>` with an ancestor documenting that
-review. An incomplete legacy run requires fresh verification.
+Use `-- --review-legacy <full-commit-sha> --disposition "<reason>"` where
+`<full-commit-sha>` matches the verified candidate (`tested` or `finalized`);
+the review binds to that candidate and the legacy report's SHA-256 digest. An
+incomplete legacy run requires fresh verification.
 
-The ignored `.measurement/readiness.json` stores one checksummed record.
-The VM transfers it on land, clearing supplemental host results. Keep the
-directory ignored. The identity covers the pinned builder, tracked files
-and modes except tasks/CURRENT.md and the two pipeline ledgers, frozen
-manifest, and sandbox recipe tag. It does not attest to ignored data, live
-services, the image binary or the honesty of host reports. Engineering milestone exit codes remain unchanged.
+The ignored `.measurement/readiness.json` stores one checksummed record, and
+`.measurement/readiness-history.jsonl` retains full/fallback verdict history
+across runs for milestone effectiveness reporting. On land, `vm-sync` transfers
+`readiness.json`, merges `.measurement/readiness-history.jsonl` for the landed
+spec so host recalculation preserves failed-candidate history, transfers the
+corresponding `.measurement/legacy-v<N>.json` report (verified against its
+digest and spec version), and transfers `.measurement/assessment-v<N>.json`
+(verified against both the landed tip's `milestone_sha` and its actual spec
+version), while clearing supplemental host results and any VM-side legacy
+disposition. When inputs change after a
+verified build, `readiness` reports `stale` along with the changed files,
+still-valid evidence (including actual mutation detection counts), and what
+needs rerunning. Keep `.measurement/` ignored. The identity covers the pinned
+builder, tracked files and modes except `tasks/CURRENT.md` and the two pipeline
+ledgers, frozen manifest, and sandbox recipe tag. It does not attest to ignored
+data, live services, the image binary or the honesty of host reports.
+Engineering milestone exit codes remain unchanged.
 
 ### Protected app pushes and critical tests (D-251)
 
@@ -460,15 +473,17 @@ The TPM lists critical test cases in the frozen contracts. For example,
 ```
 
 Each entry selects one exact collected test ID and one unique source
-substring in the build lane. A clean full verdict automatically runs that
-test alone in an isolated clone of the tested commit, then repeats it with
-the one edit. Both calls use the project's sandbox. The baseline must pass.
-Only an assertion failure in the named test file counts as detection.
-A survivor, stale anchor, missing case, runner error or inconclusive result
-blocks readiness. See `--json` under `evidence.mutations` in declaration
-order. Refresh outdated probes via refreeze. Omission carries the prior list.
-Explicit `[]` clears it. Existing apps without declarations have no probes.
-The separate D-161 exploratory TSV tool remains advisory.
+substring in the build lane. A clean full verdict automatically runs three
+independent sandboxed phases in fresh isolated clones (with separate writable
+`.cache` directories) of the tested commit: baseline, mutated probe, and
+restored original. The baseline must pass, the mutated probe must fail with an
+assertion in the named test file, and restoring the original implementation
+must pass again. A survivor, stale anchor, missing case, restore failure,
+runner error or inconclusive result blocks readiness. See `--json` under
+`evidence.mutations` in declaration order. Refresh outdated probes via
+refreeze. Omission carries the prior list. Explicit `[]` clears it. Existing
+apps without declarations have no probes. The separate D-161 exploratory TSV
+tool remains advisory.
 
 ### Ownership preview (D-252)
 

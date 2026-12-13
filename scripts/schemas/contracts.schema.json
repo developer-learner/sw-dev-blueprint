@@ -238,13 +238,32 @@
   },
   "integration_tests": {
    "type": "object",
-   "description": "Owner file to named feature interactions and bare frozen test families. Replace by owner.",
+   "description": "Owner file to named feature interactions and bare frozen test families (with optional participating modules). Replace by owner.",
    "additionalProperties": {
     "type": "object", "minProperties": 1,
     "propertyNames": {"pattern": "\\S"},
     "additionalProperties": {
-     "type": "array", "uniqueItems": true, "minItems": 1,
-     "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+     "oneOf": [
+      {
+       "type": "array", "uniqueItems": true, "minItems": 1,
+       "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": ["tests", "participants"],
+       "properties": {
+        "tests": {
+         "type": "array", "uniqueItems": true, "minItems": 1,
+         "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+        },
+        "participants": {
+         "type": "array", "uniqueItems": true, "minItems": 1,
+         "items": {"type": "string", "minLength": 1}
+        }
+       }
+      }
+     ]
     }
    }
   },

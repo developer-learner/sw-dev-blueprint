@@ -434,10 +434,43 @@ def test_shared_path_coverage(tmp_path, monkeypatch):
     assert json.loads(carried.stdout)["integration_tests"] == pins
 
 
+def test_integration_participants_trigger_verdict_and_validate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "")
+    VP.APPROVED.mkdir(parents=True)
+    VP.PLAN.parent.mkdir()
+    owner = "src/a.js"
+    participant = "src/b.js"
+    family = "tests/test_chat.py::test_docs_web"
+    pins = {owner: {"documents with search": {"tests": [family], "participants": [participant]}}}
+    contracts = dict(BASE, files=["src/a.js", "src/b.js", "src/c.js"], integration_tests=pins)
+    nodes = [family + "[ok]", family + "[empty]"]
+    assert not VP._boundary_errors(contracts, nodes)
+    VP.CONTRACTS.write_text(json.dumps(contracts))
+    # Touching only the participant (not the owner) still triggers the integration tests.
+    VP.PLAN.write_text(json.dumps({"tasks": [{"file": participant}]}))
+    assert VP.verdict_only_ids(nodes) == set(nodes)
+    # Touching an unrelated file does not trigger them.
+    VP.PLAN.write_text(json.dumps({"tasks": [{"file": "src/c.js"}]}))
+    assert VP.verdict_only_ids(nodes) == set()
+    # Invalid participant shapes fail boundary validation.
+    for bad_entry in (
+        {"tests": [family], "participants": []},
+        {"tests": [family], "participants": [participant, participant]},
+        {"tests": [family], "participants": ["src/missing.js"]},
+        {"tests": [family], "participants": ["src/../bad.js"]},
+        {"tests": [family], "participants": [participant], "extra": 1},
+    ):
+        bad_contracts = dict(BASE, integration_tests={owner: {"search": bad_entry}})
+        assert VP._boundary_errors(bad_contracts, nodes), bad_entry
+
+
 def test_integration_owner_reaches_freeze_and_synthesis(tmp_path):
     family = "tests/test_chat.py::test_docs_with_search"
     owner = "src/a.js"
-    contracts = dict(BASE, integration_tests={owner: {"search": [family]}})
+    contracts = dict(BASE, integration_tests={
+        owner: {"search": {"tests": [family], "participants": ["src/b.js"]}}
+    })
     merged = tmp_path / "contracts.json"
     merged.write_text(json.dumps(contracts))
     old, new = tmp_path / "old", tmp_path / "new"
