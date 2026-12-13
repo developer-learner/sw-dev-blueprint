@@ -12,6 +12,7 @@
 
 | Date | Mistake | Guard Added |
 |------|---------|-------------|
+| 2026-12-13 | Testchat task checks missed interactions and rejected output blocked earlier work on refreeze. | D-249 adds declared integration coverage, candidate host checks, guarded restoration and acceptance rechecks. |
 | 2026-12-12 | An export could keep its name while its return shape broke callers. | D-248 records compatibility and runs producer and consumer checks together. |
 | 2026-12-12 | Scoped success and partial legacy reports could leave product readiness unclear. | D-247 captures the first verdict, validates coverage and checks the candidate after landing. |
 | 2026-12-12 | Native bridge and server-launch tests could disappear from scoped runs. | D-246 drives the verdict with real import and fixture chains, including uncertain targets. |
