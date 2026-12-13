@@ -222,6 +222,18 @@
    },
    "description": "D-235: source file (from the files array) -> the frozen prototype files (scripts/.approved/prototype/...) it must match. The shell pastes them into that file's coder prompt as the CEO-approved reference. Merges by key across freezes (D-228)."
   },
+  "integration_tests": {
+   "type": "object",
+   "description": "Owner file to named feature interactions and bare frozen test families. Replace by owner.",
+   "additionalProperties": {
+    "type": "object", "minProperties": 1,
+    "propertyNames": {"pattern": "\\S"},
+    "additionalProperties": {
+     "type": "array", "uniqueItems": true, "minItems": 1,
+     "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+    }
+   }
+  },
   "module_boundaries": {
    "type": "object",
    "description": "D-248 standing module owner paths, compatibility promises and test families per consumer. Replace by owner or retire via remove.module_boundaries.",

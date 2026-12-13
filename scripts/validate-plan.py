@@ -551,6 +551,36 @@ def _boundary_errors(contracts, nodeids=None):
         return ["contracts.module_boundaries must map owner files to promises"]
     errors = []
     frozen = None if nodeids is None else {_id_family(n) for n in nodeids}
+    shared = contracts.get("integration_tests", {})
+    if not isinstance(shared, dict):
+        return ["contracts.integration_tests must map owner files to feature interactions"]
+    mapping = contracts.get("test_mapping", {})
+    owners = {}
+    for owner, cases in shared.items():
+        where = f"contracts.integration_tests[{owner}]"
+        try:
+            validate_source_path(owner)
+            if owner not in contracts.get("files", []) and not Path(owner).is_file():
+                raise ValueError("owner absent from inventory and source tree")
+        except (ValueError, OSError) as exc:
+            errors.append(f"{where}: {exc}")
+        if not isinstance(cases, dict) or not cases:
+            errors.append(f"{where} requires named feature interactions")
+            continue
+        for feature, pins in cases.items():
+            if (not feature.strip() or not isinstance(pins, list) or not pins
+                    or any(not isinstance(n, str) or not re.fullmatch(r"\S+::[^\[\s]+", n)
+                           or _id_family(n) != n for n in pins) or len(set(pins)) != len(pins)):
+                errors.append(f"{where}.{feature} requires unique bare test families")
+                continue
+            for pin in pins:
+                if owners.setdefault(pin, owner) != owner:
+                    errors.append(f"{where}.{feature}: conflicting behavior owners for {pin}")
+                if frozen is not None and pin not in frozen:
+                    errors.append(f"{where}.{feature}: missing frozen test {pin}")
+                if isinstance(mapping, dict) and any(_id_family(n) == pin and path != owner
+                                                     for n, path in mapping.items()):
+                    errors.append(f"{where}.{feature}: map {pin} to its behavior owner {owner}")
     prose = {"responsibility", "owns", "compatibility", "failure"}
     for owner, spec in boundaries.items():
         where = f"contracts.module_boundaries[{owner}]"
@@ -1117,7 +1147,12 @@ def validate():
     family_map = _family_mapping(mapping)
     AUTO_PLACED.clear()
     by_file = {t["file"]: t for t in tasks}
-    if mapping:
+    for owner, cases in contracts.get("integration_tests", {}).items():
+        if owner in by_file:
+            for pins in cases.values():
+                for pin in pins:
+                    family_map[pin] = owner
+    if family_map:
         for t in tasks:
             moves = {}
             keep = []
@@ -2169,12 +2204,16 @@ def verdict_only_ids(nodeids):
                 for node in load_json(path, "active milestone delta").get("verdict_only_tests", [])}
     if CONTRACTS.exists():
         contracts = load_json(CONTRACTS, "contracts")
-        if contracts.get("module_boundaries"):
+        if contracts.get("module_boundaries") or contracts.get("integration_tests"):
             errors = _boundary_errors(contracts, nodeids)
             if errors:
                 fail(errors)
             touched = {task["file"] for task in load_json(PLAN, "plan")["tasks"]}
-            for owner, spec in contracts["module_boundaries"].items():
+            for owner, cases in contracts.get("integration_tests", {}).items():
+                if owner in touched:
+                    for pins in cases.values():
+                        families.update(pins)
+            for owner, spec in contracts.get("module_boundaries", {}).items():
                 if owner in touched or touched.intersection(spec["consumers"]):
                     families.update(spec["producer_tests"])
                     for tests in spec["consumers"].values():
