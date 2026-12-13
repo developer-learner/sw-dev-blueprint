@@ -545,7 +545,13 @@ def cmd_pin_gate(argv: list[str]) -> int:
         c = json.load(open(args.test_mapping))
         mapping = c.get("test_mapping", {})
         if isinstance(mapping, dict):
-            test_mapping = mapping
+            test_mapping = dict(mapping)
+        # D-249 declarations pin changed tests even before the full
+        # boundary validator checks the collected node IDs.
+        for owner, cases in c.get("integration_tests", {}).items():
+            for tests in cases.values():
+                for family in tests:
+                    test_mapping.setdefault(family, owner)
     erd = ""
     if args.erd_delta and Path(args.erd_delta).is_file():
         erd = Path(args.erd_delta).read_text()

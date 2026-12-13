@@ -2740,13 +2740,18 @@ def runnable_milestone_ids(deltas, contracts, current_ids):
     return runnable
 
 
-def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+def synthesis_ownership(deltas, contracts, erd_texts, current_ids, extra_nodes=()):
     runnable = runnable_milestone_ids(deltas, contracts, current_ids)
     pins = dict(contracts.get("test_mapping") or {})
     for _, body in erd_texts:
         pins.update(_parse_mapping_pins(body))
     owners = _family_mapping(pins)
-    return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
+    for owner, cases in contracts.get("integration_tests", {}).items():
+        for tests in cases.values():
+            for family in tests:
+                if owners.setdefault(family, owner) != owner:
+                    fail([f"conflicting integration test ownership for {family}"])
+    return {n: owners.get(_id_family(n)) for n in sorted(runnable.union(extra_nodes))}
 
 
 def preview_synthesis_pins(root, contracts_path, erd, *files):
@@ -2856,7 +2861,24 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     ids = [briefs[f][0] for f in files]
     if len(set(ids)) != len(ids):
         ids = [f"T{i}" for i in range(1, len(files) + 1)]
-    task_ids = {f: ids[i] for i, f in enumerate(files)}
+    task_ids = dict(zip(files, ids))
+    if repair_inputs:
+        prior = _load_plan_lenient(repair_inputs[0])
+        scope = load_json(Path(repair_inputs[1]), "subtree scope")
+        previous = {t["file"]: t for t in prior["tasks"]}
+        reserved = {t["id"] for t in prior["tasks"]}
+        if len(previous) != len(prior["tasks"]) or len(reserved) != len(previous):
+            fail(["ambiguous prior plan: repeated task id or file"])
+        # Local brief labels describe the new DAG. Resolve its edges by file
+        # before emitting persistent ids, including when a new file takes T1.
+        used = reserved | {task_ids[f] for f in files if f not in previous}
+        fresh = (f"T{i}" for i in range(1, len(used) + len(files) + 1)
+                 if f"T{i}" not in used)
+        for file in files:
+            if file in previous:
+                task_ids[file] = previous[file]["id"]
+            elif task_ids[file] in reserved:
+                task_ids[file] = next(fresh)
 
     edges = {}
     for _, body in erd_texts:
@@ -2909,9 +2931,6 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         })
     version = 1
     if repair_inputs:
-        prior = _load_plan_lenient(repair_inputs[0])
-        scope = load_json(Path(repair_inputs[1]), "subtree scope")
-        previous = {t["file"]: t for t in prior["tasks"]}
         carried_files = {t["file"] for t in scope["carried"]}
         if previous.keys() - set(files):
             fail(["repair synthesis cannot preserve a task outside the inventory"])
@@ -2933,7 +2952,20 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         required = runnable_milestone_ids(
             [{"changed_tests": scope["map_nodeids"], "changed_tests_granularity": "function"}],
             {}, current_ids)
-        missing = required - {n for t in tasks for n in t["tests"]}
+        # Keep runnable cases on their prior owner unless this freeze
+        # explicitly repins them. Never infer an owner for a new test.
+        prior_owners = {n: t["file"] for t in prior["tasks"] for n in t["tests"]}
+        current_owners = synthesis_ownership(deltas, contracts, erd_texts, current_ids, required)
+        assigned = {n for t in tasks for n in t["tests"]}
+        for task in tasks:
+            if task["file"] in carried_files:
+                continue
+            for node in sorted(required - assigned):
+                if (current_owners[node] or prior_owners.get(node)) == task["file"]:
+                    task["tests"].append(node)
+                    assigned.add(node)
+            task["tests"].sort()
+        missing = required - assigned
         if missing:
             fail([f"repair synthesis would drop carried tests: {sorted(missing)}"])
         version = prior["version"] + 1
@@ -3028,9 +3060,22 @@ def cmd_subtree_scope(prior_path, delta_paths):
         changed_tests |= set(slice_ids)
         if d.get("changed_contract_ids"):
             contract_changed = True
+    # A new predecessor can move an acceptance-only task into the affected
+    # subtree. Resolve the frozen graph by path, never by its local T labels.
+    locked = set(contracts.get("no_edit_files", []))
+    new_owners = set(inventory) - prior_files
+    if new_owners and locked & prior_files:
+        for path in delta_paths:
+            version = _delta_version(Path(path))
+            snapshot = APPROVED / f"ERD-DELTA-v{version}.md"
+            if snapshot.is_file():
+                body = snapshot.read_text()
+                edges = _parse_delta_dag(body, _parse_brief_blocks(body))
+                moved = [f for f in locked & prior_files if new_owners.intersection(edges.get(f, []))]
+                hit |= _hit_task_ids(tasks, {"changed_files": moved})
     reemit = [{"file": t["file"], "keep_id": t["id"]}
               for t in tasks if t["id"] in hit]
-    new_files = sorted(set(inventory) - prior_files)
+    new_files = sorted(new_owners)
     # Node-ids the EM must (re)map: the deltas' still-current changed tests,
     # plus everything previously mapped to a task being re-emitted. Any
     # changed id that was previously mapped belongs to a hit task by

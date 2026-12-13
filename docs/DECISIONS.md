@@ -21,6 +21,25 @@
 
 ## Decisions
 
+## D-250 — 2026-12-13 — Preserve task identity across repair plans
+
+Testchat freezes ea21488 (v142) and 7d97a69 (v141) reordered local brief
+labels. Both previously sent deterministic repairs back to the EM. Resolve
+dependencies by file and reserve the prior plan's task IDs before assigning
+IDs to new files. When a locked file gains a new prerequisite, refresh its
+plan and dependents while preserving the edit restriction. Carried tasks
+still require agreement with the prior plan.
+
+An integration declaration counts as a pin at freeze and synthesis. Explicit
+ownership takes precedence over prior placement for re-emitted tests. Only
+an exact runnable test from the prior plan may fall back to that placement.
+Unknown ownership, contradictory carried work and invalid graphs still
+require intervention. The ordinary final validator remains in force.
+
+Both archived repairs passed validation without model calls. They retained
+all five and six prior task identities respectively, and all 14 and nine
+still-collected prior tests. These checks cover planning only.
+
 ## D-249 — 2026-12-13 — Shared behavior and corrective builds
 
 Testchat exposed a gap between passing one-file tests and preserving

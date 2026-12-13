@@ -432,3 +432,22 @@ def test_shared_path_coverage(tmp_path, monkeypatch):
     assert VP.verdict_only_ids(nodes)==set(nodes)
     carried = _merge(tmp_path, initial, dict(BASE, erd_version=2))
     assert json.loads(carried.stdout)["integration_tests"] == pins
+
+
+def test_integration_owner_reaches_freeze_and_synthesis(tmp_path):
+    family = "tests/test_chat.py::test_docs_with_search"
+    owner = "src/a.js"
+    contracts = dict(BASE, integration_tests={owner: {"search": [family]}})
+    merged = tmp_path / "contracts.json"
+    merged.write_text(json.dumps(contracts))
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    (new / "tests").mkdir(parents=True)
+    (new / "tests/test_chat.py").write_text("def test_docs_with_search():\n    assert True\n")
+    result = subprocess.run([sys.executable, str(SCRIPTS / "refreeze_delta.py"), "pin-gate",
+                             "--old-root", str(old), "--new-root", str(new),
+                             "--test-mapping", str(merged)], text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    delta = {"changed_tests": [family], "changed_tests_granularity": "function"}
+    case = family + "[web]"
+    assert VP.synthesis_ownership([delta], contracts, [], {case}) == {case: owner}
