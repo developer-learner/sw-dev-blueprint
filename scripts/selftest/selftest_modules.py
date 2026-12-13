@@ -411,3 +411,24 @@ def test_boundary_context_follows_consumer_without_route_pins(tmp_path):
     assert context("src/b.js")["module_boundaries"]["src/a.js"] == BOUNDARY
     assert context("src/c.js")["module_boundaries"] == {}
     assert context("", "--index")["by_file"]["src/b.js"]["module_boundaries"] == [{"owner": "src/a.js"}]
+
+
+def test_shared_path_coverage(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "")
+    VP.APPROVED.mkdir(parents=True)
+    VP.PLAN.parent.mkdir()
+    owner = "src/a.js"
+    family = "tests/test_chat.py::test_docs_web"
+    pins = {owner: {"documents with search": [family]}}
+    initial = dict(BASE, integration_tests=pins)
+    nodes = [family+"[ok]", family+"[empty]"]
+    assert not VP._boundary_errors(initial, nodes)
+    assert VP._boundary_errors(initial, [])
+    assert VP._boundary_errors(dict(initial, test_mapping={family: "src/b.js"}), nodes)
+    assert VP._boundary_errors(dict(BASE, integration_tests={owner: {"search": []}}), nodes)
+    VP.CONTRACTS.write_text(json.dumps(initial))
+    VP.PLAN.write_text(json.dumps({"tasks": [{"file": owner}]}))
+    assert VP.verdict_only_ids(nodes)==set(nodes)
+    carried = _merge(tmp_path, initial, dict(BASE, erd_version=2))
+    assert json.loads(carried.stdout)["integration_tests"] == pins

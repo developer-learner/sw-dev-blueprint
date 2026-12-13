@@ -170,6 +170,17 @@ def evaluate(data, args):
     checks = json.loads((SPEC / "contracts.json").read_text()).get("host_checks", [])
     require(isinstance(checks, list) and all(isinstance(name, str) for name in checks),
             "Invalid host checks")
+    extra = data.get("required_host", [])
+    require(isinstance(extra, list) and all(isinstance(n, str) and
+            re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n) for n in extra), "Invalid additional checks")
+    checks = checks + extra
+    if args.require_host is not None:
+        name = args.require_host
+        require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name), "Invalid host check ID")
+        if name not in checks:
+            data["required_host"] = extra + [name]
+            checks.append(name)
+            save(data)
     if args.host:
         name, outcome = args.host
         require(name in checks and outcome in ("pass", "fail"), "Unknown host check or result")
@@ -196,6 +207,7 @@ def show(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--require-host", metavar="CHECK")
     group.add_argument("--host", nargs=2, metavar=("CHECK", "pass|fail"))
     group.add_argument("--review-legacy", metavar="COMMIT")
     args = parser.parse_args(argv)
@@ -205,12 +217,16 @@ def show(argv):
         data = load()
         status, reason = evaluate(data, args)
     except ERRORS as exc:
-        if args.host or args.review_legacy:
+        if args.host or args.review_legacy or args.require_host is not None:
             raise
         status, reason = "incomplete", str(exc) if type(exc) is ValueError else "No valid evidence"
-    if args.host or args.review_legacy:
+    if args.host or args.review_legacy or args.require_host is not None:
         stored = load()
-        if args.host:
+        if args.require_host is not None:
+            frozen = json.loads((SPEC / "contracts.json").read_text()).get("host_checks", [])
+            require(args.require_host in stored.get("required_host", []) + frozen,
+                    "Host requirements need a finalized full run")
+        elif args.host:
             name, outcome = args.host
             require(stored["host"].get(name, {}).get("result") == outcome,
                     "Host evidence requires a finalized full run")
@@ -218,13 +234,13 @@ def show(argv):
             require(stored.get("review") == args.review_legacy, "Review was not recorded")
     result = dict(status=status, reason=reason, current=current, tested=data.get("tested"),
                   scope=data.get("scope"), finalized=data.get("finalized"))
-    if (args.host or args.review_legacy) and status in ("stale", "full-run-needed"):
+    if (args.host or args.review_legacy or args.require_host is not None) and status in ("stale", "full-run-needed"):
         raise ValueError("Run full verification for this candidate first")
     if args.json:
         result["evidence"] = {k: data[k] for k in (
             "identity", "validated_plan", "at", "environment", "runner", "verdict",
             "expected", "executed", "missing", "unexpected", "skipped", "failed",
-            "attempts", "flake", "legacy", "host", "review") if k in data}
+            "attempts", "flake", "legacy", "host", "required_host", "review") if k in data}
         print(json.dumps(result))
     else:
         print(f"{status} — {reason}")

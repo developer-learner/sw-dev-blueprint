@@ -185,3 +185,23 @@ def test_newer_success_without_receipt_cannot_inherit_ready(app):
     (app / "tasks/CURRENT.md").write_text("another run")
     commit(app, "[success] spec v3 (plane aaaaaaaaaaaa)")
     assert status(app) != "ready"
+
+
+def test_late_host_requirement_is_additive_and_bound_to_candidate(app):
+    finish(app, observe(app))
+    assert status(app) == "ready"
+    run(app, "show", "--require-host", "browser")
+    assert status(app) == "incomplete"
+    run(app, "show", "--host", "browser", "pass")
+    assert status(app) == "ready"
+    run(app, "show", "--require-host", "mobile")
+    assert status(app) == "incomplete"
+    run(app, "show", "--host", "mobile", "fail")
+    assert status(app) == "investigate"
+    run(app, "show", "--require-host", "mobile")
+    assert status(app) == "investigate"
+    (app / "app.py").write_text("x = 3")
+    commit(app, "changed")
+    assert status(app) == "stale"
+    assert subprocess.run([sys.executable, str(TOOL), "show", "--require-host", "browser"],
+                          cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE}).returncode

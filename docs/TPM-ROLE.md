@@ -181,6 +181,35 @@ This is what moved up the ladder and why the role exists at frontier tier:
     smaller milestones. Retire it explicitly via `remove.module_boundaries`.
     Keep export names in `modules` for active files. Existing specs remain
     valid without the new field.
+  - For each shared path list the existing features it crosses. Declare
+    an observable integration test per interaction under the behavioral
+    owner. Include cross-request and cross-event-loop contention when the
+    runtime supports it. Test both a successful combination and isolation
+    between users or conversations where relevant.
+
+    ```json
+    {
+      "integration_tests": {
+        "src/api/chat.py": {
+          "documents with web search": ["tests/test_chat.py::test_documents_with_search"],
+          "concurrent uploads": ["tests/test_chat.py::test_limit_across_loops"]
+        }
+      }
+    }
+    ```
+
+    Use bare test families. These pins survive narrow freezes and are
+    selected for the verdict when the owner participates. Retire a whole
+    owner via `remove.integration_tests`. A mapped test belongs to the file
+    implementing the behavior. Keep truly cross-file checks in the final
+    verdict when the prerequisites do not exist at that task. The validator
+    cannot discover a feature interaction the TPM omitted.
+  - For repairs give the coder the exact affected interface, inputs,
+    outputs, required fields and behavior to preserve. Use a separate
+    unique, non-overlapping anchor for each edit when a verified source
+    excerpt is available. Preserve unrelated handlers. Verify the failure
+    and the proposed edits on an isolated copy before handing off an exact
+    repair. Keep source inspection within the assigned role.
   - Pin at least one standalone test to each module with behaviour, so a
     broken module fails at its own step; end-to-end tests stay the final
     gate.

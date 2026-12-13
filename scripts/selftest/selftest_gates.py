@@ -11928,7 +11928,7 @@ def test_record_requires_output_accepted_at_task_pass(tmp_path, mode):
     assert not (tmp_path / ".pipeline-completions.json").exists()
 
 
-@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp"])
+@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp", "refreeze"])
 def test_done_file_rechecked_without_coding(repo, mode):
     """Drive the actual DAG loop through acceptance. Fail if a coder, commit
     or prefetch is requested. Only a smoke check detects the bad repair."""
@@ -11949,6 +11949,10 @@ def test_done_file_rechecked_without_coding(repo, mode):
     (state / "T1.status").write_text("done\n")
     if mode != "missing_stamp":
         (state / "T1.sha256").write_text(hashlib.sha256(b"A = 1\n").hexdigest())
+    if mode == "refreeze":
+        (state / "T1.recheck").write_text(r.stdout)
+        (state / "T1.status").write_text("pending")
+        (state / "T1.sha256").write_text(hashlib.sha256(b"A = 2\n").hexdigest())
     _init_git(repo)
     source = (SCRIPTS / "orchestrate.sh").read_text()
     loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
@@ -11983,10 +11987,77 @@ done
                        env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "MODE": mode})
     assert r.stdout.count("smoke test -s src/a.py") == 1, (r.stdout, r.stderr)
     assert "mapped" in r.stdout and "module" in r.stdout
-    if mode in ("valid", "missing_stamp"):
+    if mode in ("valid", "missing_stamp", "refreeze"):
         assert r.returncode == 0, r.stderr
         assert _run_completion(repo, "record").returncode == 0
     elif mode == "smoke":
         assert r.returncode == 4 and "weak repair" in r.stdout
     else:
         assert r.returncode == 5 and "changed" in r.stderr
+
+
+def test_reuse_only_matching_accepted_task(tmp_path):
+    _completion_fixture(tmp_path)
+    assert _run_completion(tmp_path, "reusable").stdout.split() == ["T1", "T2"]
+    (tmp_path/"src/a.py").write_text("changed")
+    (tmp_path/".pipeline-state/tasks/T2.fp").write_text("stale")
+    assert _run_completion(tmp_path, "reusable").stdout == ""
+
+
+def test_rejected_output_requires_provenance_and_clean_tree(tmp_path):
+    _completion_fixture(tmp_path)
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.invalid")
+    git("add", "src", "tasks")
+    git("commit", "--no-gpg-sign", "-qm", "initial")
+    state = tmp_path/".pipeline-state/tasks"
+    (state/"T2.lintbase").write_text(git("rev-parse", "HEAD"))
+    path = tmp_path/"src/b.py"
+    path.write_text("bad")
+    git("commit", "--no-gpg-sign", "-qam", "[task T2] attempt 1", "-m",
+        "Swbp-Role: coder\nSwbp-Task: T2")
+    (state/"T2.lasthash").write_text(hashlib.sha256(b"bad").hexdigest())
+    def restore():
+        return subprocess.run([sys.executable, str(COMPLETION_LEDGER), "restore-rejected",
+                               "--output", "T2"], cwd=tmp_path, capture_output=True)
+    assert restore().returncode
+    (state/"T2.status").write_text("escalated")
+    path.write_text("human")
+    assert restore().returncode and path.read_text()=="human"
+    path.write_text("bad")
+    stamp = state/"T2.sha256"
+    digest = stamp.read_text()
+    stamp.write_text("different accepted revision")
+    assert restore().returncode and path.read_text() == "bad"
+    stamp.write_text(digest)
+    assert restore().returncode == 0
+    assert path.read_text()=="B = 2\n"
+
+
+@pytest.mark.parametrize("gate,message,expected", [
+    ("test-verdict", "AssertionError: 422", "escalated"),
+    ("test-verdict", "timeout", "review"),
+    ("lint-changed", "F821", "escalated"),
+    ("mypy", "invalid type", "escalated"),
+])
+def test_repeated_diagnosis_route(gate, message, expected):
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    start = source.index("  # Repeated deterministic failures")
+    section = source[start:source.index('  case "$DIAG_VERDICT" in', start)]
+    code = """
+set -eu
+id=T1 DIAG_FILE=diagnosis.json DIAG_VERDICT=transient_or_environmental
+fail_sig=x previous_sig=x previous_evidence="$evidence"
+package_escalation() { test "$1" = repeated-failure; }
+set_tstat() { echo "$2"; }
+for i in 1; do
+""" + section + """
+echo review
+done
+"""
+    r = subprocess.run(["bash", "-c", code], env={**os.environ, "task_catch":gate,
+                       "evidence":message}, text=True, capture_output=True, check=True)
+    assert r.stdout.strip() == expected

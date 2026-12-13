@@ -1016,6 +1016,7 @@ SPEC_ADVANCED=0
 if [ "$FROZEN_V" != "$LAST_V" ]; then
   SPEC_ADVANCED=1
   echo "frozen spec advanced v$LAST_V -> v$FROZEN_V"
+  rm -f "$STATE_DIR"/diagnosis-*.json
   rm -rf "$ESC_DIR"; mkdir -p "$ESC_DIR"   # bundles answered by this delta are consumed
 fi
 
@@ -1396,6 +1397,7 @@ prefetch_launch() {
     [ "$slots" -gt 0 ] || break
     [ "$cand" = "$next" ] && continue
     [ "$(tstat "$cand")" = "pending" ] || continue
+    [ ! -f "$TASK_STATE/$cand.recheck" ] || continue
     [ "$(counter "$cand" strikes)" = "0" ] || continue
     [ -d "$PREFETCH_DIR/$cand" ] && continue
     deps_ok=1
@@ -2633,6 +2635,9 @@ if isinstance(d, dict):
       fi
     fi
   done
+  if [ "$id" != DRIFT ] && declare -F package_escalation >/dev/null; then
+    package_escalation "invalid-diagnosis" "$id" "$evidence. EM validation: $verrs" "-"
+  fi
   FAULT_ROLE="em"
   die "EM diagnosis for $id still invalid after one retry — halting (Rule 4): $verrs"
 }
@@ -2641,6 +2646,11 @@ if isinstance(d, dict):
 package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
   local kind="$1" id="$2" evidence="$3" diag="$4"
   local dir="$ESC_DIR/$id"
+  if [ "$kind" = caps-exhausted ] && [ "$diag" = "-" ] &&
+     [ -f "${STATE_DIR:-.pipeline-state}/diagnosis-$id.json" ] &&
+     [ ! -L "${STATE_DIR:-.pipeline-state}/diagnosis-$id.json" ]; then
+    diag="${STATE_DIR:-.pipeline-state}/diagnosis-$id.json"
+  fi
   mkdir -p "$dir"
   # The bundle ships to the external web-chat TPM: copy the report WITHOUT
   # following symlinks (a sandbox-planted link would read a read-only mount
@@ -2669,9 +2679,7 @@ print(json.dumps(t, indent=2))"
     echo
     if [ "$diag" = "-" ]; then
       echo "### EM diagnosis"
-      echo "(none — $kind was detected mechanically; no EM consult was"
-      echo "involved because the recorded evidence already identifies the"
-      echo "frozen-spec defect.)"
+      echo "(no EM consult attached for $kind. Determine ownership from the evidence.)"
     else
       echo "### EM diagnosis (schema-validated)"
       echo '```json'
@@ -2872,6 +2880,10 @@ reset_active_delta_tasks() {
   if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     echo "=== Resetting active delta scope (baseline v$DELTA_BASELINE_V, frozen v$FROZEN_V) ==="
     for id in $ACTIVE_AFFECTED; do
+      rm -f "$TASK_STATE/$id.recheck"
+      if grep -Fxq -- "$id" <<< "${RECHECK_TASKS:-}"; then
+        cp "$TASK_STATE/$id.fp" "$TASK_STATE/$id.recheck"
+      fi
       echo "  reset: $id"
       set_tstat "$id" pending
       rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
@@ -2913,7 +2925,13 @@ fi
 # also caught by the fingerprint pass below; this catches the remaining case:
 # unchanged entries whose mapped TEST CONTENT changed in the delta.
 if [ "$SPEC_ADVANCED" = "1" ]; then
+  RECHECK_TASKS=""
+  if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
+    RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
+      --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+  fi
   reset_active_delta_tasks
+  RECHECK_TASKS=""
 fi
 write_state spec_version "$FROZEN_V"
 
@@ -2997,8 +3015,17 @@ while :; do
   done <<< "$mapped_out"
   smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
   strikes=$(counter "$id" strikes)
+  if [ -f "$TASK_STATE/$id.recheck" ]; then
+    fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
+    if [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] && [ -f "$file" ] &&
+       [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ]; then
+      recheck=1
+    fi
+    rm -f "$TASK_STATE/$id.recheck"
+  fi
   if [ "$recheck" = 1 ]; then
-    echo "--- Rechecking $id -> $file (output changed or missing stamp) ---"
+    echo "--- Rechecking $id -> $file against current acceptance ---"
+    attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
   else
     # D-210: attempt numbers are monotonic per task (logs, archive, evidence
@@ -3014,7 +3041,7 @@ while :; do
     # reuse it across strikes, so a later strike's diff cannot smuggle an earlier
     # strike's new violation past the gate as "unchanged". An empty capture
     # (greenfield, no commits yet) reads as NONE at the gate → whole-file lint.
-    if [ "$strikes" = "0" ]; then
+    if [ "$strikes" = "0" ] && [ ! -f "$TASK_STATE/$id.lintbase" ]; then
       git rev-parse HEAD > "$TASK_STATE/$id.lintbase" 2>/dev/null || : > "$TASK_STATE/$id.lintbase"
     fi
 
@@ -3161,6 +3188,8 @@ while :; do
   else
     fail_sig="${task_catch:-other}:$(printf '%s' "$evidence" | head -c 300)"
   fi
+  previous_evidence=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
+  previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
   strikes=$(counter "$id" strikes)
   [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && continue   # plain retry with failure appended
@@ -3195,6 +3224,16 @@ while :; do
     continue
   fi
   consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')"
+  # Repeated deterministic failures still need an actionable diagnosis.
+  if [ "$DIAG_VERDICT" = transient_or_environmental ] && [ "$previous_sig" = "$fail_sig" ] &&
+     [ -n "$previous_evidence" ] && [ "$previous_evidence" = "$evidence" ]; then
+    case "$task_catch:$evidence" in
+      lint-changed:*|mypy:*|test-verdict:*AssertionError*)
+        package_escalation "repeated-failure" "$id" "$evidence" "$DIAG_FILE"
+        set_tstat "$id" escalated
+        continue ;;
+    esac
+  fi
   case "$DIAG_VERDICT" in
     brief_wrong)
       # D-234: the brief to revise may be an EARLIER task's (brief_task).

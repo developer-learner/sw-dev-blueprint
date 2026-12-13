@@ -21,6 +21,36 @@
 
 ## Decisions
 
+## D-249 — 2026-12-13 — Shared behavior and corrective builds
+
+Testchat exposed a gap between passing one-file tests and preserving
+documents during web search. The TPM names feature interactions under
+`contracts.integration_tests`. The gate validates frozen families, enforces
+consistent ownership and includes them in the verdict for participating
+owners. Declaring coverage is still a design responsibility.
+
+A finalized full candidate can gain a local host check through
+`swbp readiness --app APP -- --require-host browser`. It stays incomplete
+until the operator records `--host browser pass` after verification.
+This is additive and scoped to the readiness record. Use frozen
+`host_checks` for a standing requirement across builds and machines.
+
+Before a corrective freeze, inspect rejected downstream edits. Run
+`swbp restore-rejected --app APP -- T7` in the run checkout to restore
+an existing file before writing anchors against its prior contents.
+It verifies the escalated task, pre-task revision, unchanged rejection
+digest and coder history, then records a separate restoration commit.
+Restoration is explicit because some repairs intentionally target the
+rejected bytes. New files and intervening human edits need separate review.
+Matching accepted tasks rerun acceptance without another coder call.
+Changed fingerprints or outputs still require normal processing.
+
+Qwen4 stays in both seats by operator selection. Keep model names in local
+configuration. After EM consultation, repeated identical lint, mypy or
+assertion evidence paired with a transient verdict goes to the TPM.
+Other environmental verdicts retain operator review. Invalid diagnoses
+retain their halt with evidence packaged for triage.
+
 ## D-248 — 2026-12-12 — Preserve module behaviour across milestones
 
 An unchanged export name can hide a change from strings to records. Extend

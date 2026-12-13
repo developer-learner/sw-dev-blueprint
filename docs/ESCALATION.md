@@ -28,7 +28,8 @@ validator before it can run.
 | consult | task fails twice | EM writes schema-bound diagnosis (verdict+reason only — the shell stamps `task_id`); an invalid reply earns one retry carrying the validator's errors (D-71) | 1 retry, then halt |
 | `brief_wrong` | EM verdict | revised brief, strikes reset; with `brief_task` (D-234) the revised brief is an EARLIER task's (or any task's, after a drift consult) and that task is reopened, no refreeze | `MAX_BRIEF_REVISIONS` (default 1) per task |
 | `decomposition_wrong` | EM verdict | EM re-emits plan, re-validated | `MAX_PLAN_REVISIONS` (2) |
-| `transient_or_environmental` | EM verdict backed by positive external/resource/non-reproduction evidence | **operator-review halt**; evidence preserved; no automatic retry, re-probe, plan change, or TPM escalation (D-169) | explicit operator re-run after inspection/repair |
+| Repeated deterministic failure | Same failure signature and identical lint, mypy or assertion evidence twice, with a transient EM verdict | Package both the failure and EM diagnosis for TPM review (D-249) | No blind retry |
+| `transient_or_environmental` | Other EM verdicts backed by positive external/resource/non-reproduction evidence | **operator-review halt**; evidence preserved; no automatic retry, re-probe, plan change, or TPM escalation (D-169) | explicit operator re-run after inspection/repair |
 | spec defect (D-79) | plan budget exhausted AND the D-78 satisfiability audit of the frozen spec fails | **batched TPM bundle** — no further EM strikes, no model swaps | human round-trip |
 | `contract_or_test_wrong` / caps exhausted / spec drift | EM verdict or shell signal | **batched TPM bundle** | human round-trip |
 | PRD ambiguous | TPM (in chat) | CEO decides | human |
@@ -72,7 +73,7 @@ aggregates them into a single copy-pasteable file:
 Each bundle contains, self-contained (the TPM has no repo access):
 
 1. **Header** — kind (`spec-wrong` | `caps-exhausted` | `spec-drift` |
-   `spec-defect`), task id (`DRIFT` and `SPEC-DEFECT` are run-level, not
+   `spec-defect` | `repeated-failure` | `invalid-diagnosis`), task id (`DRIFT` and `SPEC-DEFECT` are run-level, not
    task-level), frozen spec version.
 2. **Task entry** — the full `plan.json` entry, verbatim JSON (task-level
    bundles only).
@@ -137,3 +138,16 @@ dependents) is reset and re-run (D-31).
 - Bundles are runtime diagnostics (`.pipeline-state/` is gitignored); the
   durable record of the round-trip is the freeze commit (`refreeze vN`
   message tag, written by `scripts/refreeze.sh`).
+
+
+## Corrective freeze after a rejected downstream task
+
+Check whether later failed edits interfere with earlier tests. To restore
+a rejected existing file in the run checkout before preparing new anchors,
+use `scripts/swbp restore-rejected --app APP -- T7` with its actual task ID.
+This requires an escalated task with the exact rejected bytes, a clean
+tracked tree, and only commits from that task since the saved baseline.
+It refuses to discard intervening work, delete new files or roll back past
+a later acceptance. Failed attempts remain in Git. Reuse unchanged task
+entries for finished work so the new freeze reruns their checks without a
+model call. A changed task fingerprint requires fresh processing.

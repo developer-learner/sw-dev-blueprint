@@ -411,6 +411,12 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
 
 ## Checking a candidate for product review (D-247)
 
+To add a check discovered after a clean full build, run
+`scripts/swbp readiness --app <app> -- --require-host browser`.
+This adds a local requirement to that verification record without changing
+the frozen spec. A new build or VM import replaces the record. Declare
+standing requirements in `contracts.host_checks` for future builds.
+
 Run `scripts/swbp readiness --app <app>` before offering the build. Use
 `-- --json` for automation and check that `status` equals `ready`. The
 command exit code indicates whether the query ran. Only the result indicates
