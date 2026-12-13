@@ -97,6 +97,18 @@ if [ -f "$TMPTREE/.swbp" ]; then
   app_ok=1
   ( cd "$TMPTREE" && bash "$PLANE_ROOT/scripts/phase-gate.sh" manifest HEAD ) >&2 || app_ok=0
   ( cd "$TMPTREE" && python3 "$PLANE_ROOT/scripts/check-app-guard.py" --rev "$guard_spec" ) >&2 || app_ok=0
+  # D-251: evidence lives in the original checkout. Require its exact tip.
+  if [ "$(git rev-parse HEAD)" != "$PUSH_SHA" ]; then
+    echo "release-gate: check out the proposed app revision and verify readiness first" >&2
+    app_ok=0
+  else
+    pin=$(sed -n 's/^ref=//p' "$TMPTREE/.swbp")
+    if [ -f "$PLANE_ROOT/.swbp-plane-stamped" ] && [ "${PLANE_ROOT##*/}" != "$pin" ]; then
+      echo "release-gate: stale builder hook" >&2
+      app_ok=0
+    fi
+    SWBP_PLANE_SHA="$pin" python3 "$PLANE_ROOT/scripts/readiness.py" show --require-ready >&2 || app_ok=0
+  fi
   # The app's own tool versions win (vortex keeps mypy only in its venv).
   [ -d "$PUSH_REPO/.venv/bin" ] && PATH="$PUSH_REPO/.venv/bin:$PATH"
   if [ -d "$TMPTREE/src" ]; then

@@ -130,17 +130,28 @@ def test_mismatched_coverage_and_damaged_record(app):
 
 def test_legacy_evidence_is_current_and_requires_review(app):
     (app / "legacy-pin.json").write_text('{"files":{"tests/test_old.py":"hash"}}')
-    rev = commit(app, "review legacy behavior")
+    unrelated_rev = commit(app, "review legacy behavior")
     finish(app, observe(app))
     assert status(app) == "incomplete"
     key = observe(app)
     path = ".measurement/legacy-v3.json"
-    (app / path).write_text(json.dumps({"spec_version":"3", "regressions":["a"],
-        "run_problem":"", "skipped":0, "changed_files":[], "known_failing_seen":[]}))
+    (app / path).write_text(json.dumps({"spec_version": "3", "regressions": ["a"],
+        "run_problem": "", "skipped": 0, "changed_files": [], "known_failing_seen": []}))
     finish(app, key, legacy=path)
     assert status(app) == "review-needed"
-    run(app, "show", "--review-legacy", rev)
+    finalized = git(app, "rev-parse", "HEAD")
+    # Unrelated historical commit or missing disposition must be rejected.
+    run(app, "show", "--review-legacy", unrelated_rev, "--disposition", "stale ref", rc=1)
+    run(app, "show", "--review-legacy", finalized, rc=1)
+    assert status(app) == "review-needed"
+    run(app, "show", "--review-legacy", finalized, "--disposition", "Verified regression is unrelated")
     assert status(app) == "ready"
+    info = json.loads(run(app, "show", "--json"))
+    assert info["evidence"]["review"]["candidate"] == finalized
+    assert info["evidence"]["review"]["report_sha256"] == info["evidence"]["legacy_report"]["sha256"]
+    # Tampering with or deleting the legacy report invalidates readiness.
+    (app / path).write_text("tampered")
+    assert status(app) == "investigate"
 
 
 @pytest.mark.parametrize("fail", [0, 1])
@@ -205,3 +216,151 @@ def test_late_host_requirement_is_additive_and_bound_to_candidate(app):
     assert status(app) == "stale"
     assert subprocess.run([sys.executable, str(TOOL), "show", "--require-host", "browser"],
                           cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE}).returncode
+
+
+def test_strict_readiness_requires_current_ready_candidate(app):
+    run(app, "show", "--require-ready", rc=1)
+    finish(app, observe(app))
+    assert run(app, "show", "--require-ready").startswith("ready")
+    (app / "app.py").write_text("x = 2")
+    run(app, "show", "--require-ready", rc=1)
+
+
+@pytest.mark.parametrize("replacement,expected", [
+    ("2", "detected"), ("1 + 0", "survived"), ("1/0", "inconclusive"),
+    ("(", "runner-error")])
+def test_critical_probe_isolated(app, tmp_path_factory, replacement, expected):
+    # Only this fixed selftest fixture runs via a local sandbox stand-in.
+    import shutil
+    plane = tmp_path_factory.mktemp("probe") / "scripts"
+    plane.mkdir()
+    for name in ("readiness.py", "source_paths.py", "test-verdict.py"):
+        shutil.copy(SCRIPTS / name, plane)
+    shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
+    stub = plane / "sandbox-run.sh"
+    stub.write_text('#!/bin/sh\nshift 8\nexec python3 -B -m pytest "$@"\n')
+    stub.chmod(0o755)
+    (app / "src").mkdir()
+    (app / "tests").mkdir()
+    (app / "src/item.py").write_text("def x(): return 1\n")
+    (app / "tests/test_app.py").write_text("from src.item import x\ndef test_item():\n    assert x() == 1\n")
+    spec = app / "scripts/.approved/contracts.json"
+    spec.write_text(json.dumps({"critical_mutations": [
+        {"file": "src/item.py", "test": NODE, "find": "1", "replace": replacement}]}))
+    commit(app, "critical check")
+    observe(app, node=NODE, scope="scoped")
+    # Reuse the synthetic initial report with an exact, passing full verdict.
+    key = run(app, "begin", "full")
+    r = subprocess.run([sys.executable, str(plane / "readiness.py"), "observe", key, "0", "0"],
+                       cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE},
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and expected in r.stderr, r.stderr
+    finish(app, key)
+    assert status(app) == ("ready" if expected == "detected" else "investigate")
+    assert (app / "src/item.py").read_text() == "def x(): return 1\n"
+
+
+@pytest.mark.parametrize("fail_restore", [False, True])
+def test_mutation_isolation_and_restore_check(app, tmp_path_factory, fail_restore):
+    import shutil
+    plane = tmp_path_factory.mktemp("iso") / "scripts"
+    plane.mkdir()
+    for name in ("readiness.py", "source_paths.py", "test-verdict.py"):
+        shutil.copy(SCRIPTS / name, plane)
+    shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
+    stub = plane / "sandbox-run.sh"
+    # Fail if .cache/poison already exists (catches shared cache across phases);
+    # optionally fail on restore.json to simulate a broken restore.
+    stub.write_text(
+        '#!/bin/sh\n'
+        'shift 8\n'
+        'if [ -e .cache/poison ]; then exit 2; fi\n'
+        'touch .cache/poison\n'
+        f'if [ "{1 if fail_restore else 0}" = "1" ] && echo "$*" | grep -q "restore.json"; then echo "def test_item(): assert False" > tests/test_app.py; fi\n'
+        'exec python3 -B -m pytest "$@"\n'
+    )
+    stub.chmod(0o755)
+    (app / "src").mkdir()
+    (app / "tests").mkdir()
+    (app / "src/item.py").write_text("def x(): return 1\n")
+    (app / "tests/test_app.py").write_text("from src.item import x\ndef test_item():\n    assert x() == 1\n")
+    (app / "scripts/.approved/contracts.json").write_text(json.dumps({"critical_mutations": [
+        {"file": "src/item.py", "test": NODE, "find": "1", "replace": "2"}]}))
+    commit(app, "mutation iso")
+    observe(app, node=NODE, scope="scoped")
+    key = run(app, "begin", "full")
+    r = subprocess.run([sys.executable, str(plane / "readiness.py"), "observe", key, "0", "0"],
+                       cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE},
+                       capture_output=True, text=True)
+    expected = "restore-failed" if fail_restore else "detected"
+    assert r.returncode == 0 and expected in r.stderr, r.stderr
+    finish(app, key)
+    assert status(app) == ("investigate" if fail_restore else "ready")
+
+
+def test_stale_explains_changed_files_and_valid_evidence(app):
+    finish(app, observe(app))
+    assert status(app) == "ready"
+    (app / ".github/workflows").mkdir(parents=True)
+    (app / ".github/workflows/ci.yml").write_text("name: ci\n")
+    (app / "docs").mkdir()
+    (app / "docs/README.md").write_text("docs\n")
+    (app / "tasks/backlog.md").write_text("item\n")
+    commit(app, "ci and docs only")
+    out = json.loads(run(app, "show", "--json"))
+    assert out["status"] == "stale"
+    st = out["staleness"]
+    assert set(st["changed_files"]) == {".github/workflows/ci.yml", "docs/README.md", "tasks/backlog.md"}
+    assert set(st["categories"]) == {"ci_config", "docs", "backlog"}
+    assert any("Runtime source, tests, and spec are unchanged" in s for s in st["still_valid"])
+    assert st["needs_rerun"]
+    human = run(app, "show")
+    assert "Changed:" in human and "Still valid:" in human and "Needs rerun:" in human
+
+
+def test_stale_reports_actual_survived_mutation_outcomes(app, tmp_path_factory):
+    import shutil
+    plane = tmp_path_factory.mktemp("mutstale") / "scripts"
+    plane.mkdir()
+    for name in ("readiness.py", "source_paths.py", "test-verdict.py"):
+        shutil.copy(SCRIPTS / name, plane)
+    shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
+    stub = plane / "sandbox-run.sh"
+    stub.write_text('#!/bin/sh\nshift 8\nexec python3 -B -m pytest "$@"\n')
+    stub.chmod(0o755)
+    (app / "src").mkdir()
+    (app / "tests").mkdir()
+    (app / "src/item.py").write_text("def x(): return 1\n")
+    (app / "tests/test_app.py").write_text("from src.item import x\ndef test_item():\n    assert x() == 1\n")
+    (app / "scripts/.approved/contracts.json").write_text(json.dumps({"critical_mutations": [
+        {"file": "src/item.py", "test": NODE, "find": "1", "replace": "1 + 0"}]}))
+    commit(app, "survived mutation setup")
+    observe(app, node=NODE, scope="scoped")
+    key = run(app, "begin", "full")
+    r = subprocess.run([sys.executable, str(plane / "readiness.py"), "observe", key, "0", "0"],
+                       cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE},
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "survived" in r.stderr, r.stderr
+    finish(app, key)
+    assert status(app) == "investigate"
+    # Subsequent docs edit makes readiness stale; stale output must not claim 1/1 detected.
+    (app / "docs").mkdir(exist_ok=True)
+    (app / "docs/note.md").write_text("note\n")
+    commit(app, "docs tweak")
+    out = json.loads(run(app, "show", "--json"))
+    assert out["status"] == "stale"
+    st = out["staleness"]
+    assert st["mutation_summary"] == {"total": 1, "detected": 0, "outcomes": ["survived"]}
+    assert not any("1/1 detected" in s for s in st["still_valid"])
+    assert any("0/1 detected" in s and "survived" in s for s in st["needs_rerun"])
+
+
+def test_readiness_history_preserves_failed_full_candidate(app):
+    observe(app, scope="full", outcome="failed", rc=1)
+    finish(app, observe(app, scope="full", outcome="passed", rc=0))
+    hist = app / ".measurement/readiness-history.jsonl"
+    assert hist.is_file()
+    entries = [json.loads(line) for line in hist.read_text().splitlines() if line.strip()]
+    assert len(entries) == 2
+    assert entries[0]["verdict"] == 1 and entries[0]["clean"] is False
+    assert entries[1]["verdict"] == 0 and entries[1]["clean"] is True

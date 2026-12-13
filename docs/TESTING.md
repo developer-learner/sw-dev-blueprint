@@ -417,10 +417,9 @@ This adds a local requirement to that verification record without changing
 the frozen spec. A new build or VM import replaces the record. Declare
 standing requirements in `contracts.host_checks` for future builds.
 
-Run `scripts/swbp readiness --app <app>` before offering the build. Use
-`-- --json` for automation and check that `status` equals `ready`. The
-command exit code indicates whether the query ran. Only the result indicates
-readiness. A scoped run reports `full-run-needed` even if many tests ran.
+Run `scripts/swbp readiness --app <app> -- --require-ready` before offering
+the build. Stop on nonzero exit. Add `--json` for automation. Without
+`--require-ready`, the exit code only indicates whether inspection ran. A scoped run reports `full-run-needed` even if many tests ran.
 Both an explicit full run and D-191 fallback can qualify. Starting a later
 verdict replaces the previous receipt. A failed initial verdict stays visible
 even if triage accepts a flake. A missing or interrupted record, an unmatched
@@ -431,16 +430,69 @@ with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).
 Use the ID from the frozen `host_checks` list. This records a human report,
 never executes a command from the spec. On new legacy failures, skips or
 modified pinned files, inspect the legacy report and document the disposition.
-Use `-- --review-legacy <full-commit-sha>` with an ancestor documenting that
-review. An incomplete legacy run requires fresh verification.
+Use `-- --review-legacy <full-commit-sha> --disposition "<reason>"` where
+`<full-commit-sha>` matches the verified candidate (`tested` or `finalized`);
+the review binds to that candidate and the legacy report's SHA-256 digest. An
+incomplete legacy run requires fresh verification.
 
-The ignored `.measurement/readiness.json` stores one checksummed record.
-The VM transfers it on land, clearing supplemental host results. Keep the
-directory ignored. The identity covers the pinned builder, tracked files
-and modes except tasks/CURRENT.md and the two pipeline ledgers, frozen
-manifest, and sandbox recipe tag. It does not attest to ignored data, live
-services, the image binary or the honesty of host reports. No readiness
-result changes the milestone exit code or authorizes publication.
+The ignored `.measurement/readiness.json` stores one checksummed record, and
+`.measurement/readiness-history.jsonl` retains full/fallback verdict history
+across runs for milestone effectiveness reporting. On land, `vm-sync` transfers
+`readiness.json`, merges valid entries from `.measurement/readiness-history.jsonl`
+(preserving earlier specs and interrupted runs without blocking current
+readiness transfer), transfers the corresponding `.measurement/legacy-v<N>.json`
+report (verified against its digest and spec version), and transfers
+`.measurement/assessment-v<N>.json` (verified against both the landed tip's
+`milestone_sha` and its actual spec version), while clearing supplemental host
+results and any VM-side legacy disposition. When inputs change after a
+verified build, `readiness` reports `stale` along with the changed files,
+still-valid evidence (including actual mutation detection counts), and what
+needs rerunning. Keep `.measurement/` ignored. The identity covers the pinned
+builder, tracked files and modes except `tasks/CURRENT.md` and the two pipeline
+ledgers, frozen manifest, and sandbox recipe tag. It does not attest to ignored
+data, live services, the image binary or the honesty of host reports.
+Engineering milestone exit codes remain unchanged.
+
+### Protected app pushes and critical tests (D-251)
+
+The local app pre-push hook requires the protected branch candidate to
+equal the checked-out HEAD and pass the strict readiness command along
+with existing guard and static checks. Keep engineering work on feature
+branches. A server-side merge, a bypassed hook or an external distribution
+system falls outside this local check. Run the strict command on the host
+with the current receipt before handing over a build.
+
+The TPM lists critical test cases in the frozen contracts. For example,
+
+```json
+{
+  "critical_mutations": [
+    {"file":"src/cart.py", "find":"return subtotal + tax", "replace":"return subtotal", "test":"tests/test_cart.py::test_tax_in_total"}
+  ]
+}
+```
+
+Each entry selects one exact collected test ID and one unique source
+substring in the build lane. A clean full verdict automatically runs three
+independent sandboxed phases in fresh isolated clones (with separate writable
+`.cache` directories) of the tested commit: baseline, mutated probe, and
+restored original. The baseline must pass, the mutated probe must fail with an
+assertion in the named test file, and restoring the original implementation
+must pass again. A survivor, stale anchor, missing case, restore failure,
+runner error or inconclusive result blocks readiness. See `--json` under
+`evidence.mutations` in declaration order. Refresh outdated probes via
+refreeze. Omission carries the prior list. Explicit `[]` clears it. Existing
+apps without declarations have no probes. The separate D-161 exploratory TSV
+tool remains advisory.
+
+### Ownership preview (D-252)
+
+The static diff reads ownership pins and inventory from earlier freezes
+since the last successful spec and overlays the incoming declaration.
+When apply collects runtime-generated families, Blueprint additionally
+checks their ownership before the freeze completes. A static-only preview
+cannot discover generated tests. Failed sandbox collection retains the
+existing static fallback. Both ownership checks are advisory.
 
 ## Module compatibility (D-248)
 

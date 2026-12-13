@@ -128,12 +128,90 @@ PYMETRICS
 
 # Candidate evidence never returns on discard or a rejected landing.
 pull_readiness() {
-  local ws="$1" tip="$2" tmp rel=.measurement/readiness.json
+  local ws="$1" tip="$2" tmp tmp_legacy="" tmp_history="" legacy_rel="" rel=.measurement/readiness.json hist_rel=.measurement/readiness-history.jsonl
+  local -a import_args
   git -C "$PROJECT" check-ignore -q "$rel" || return 0
   vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel") && test ! -L $(q "$ws/.measurement")" 2>/dev/null || return 0
   tmp="$(mktemp "${TMPDIR:-/tmp}/swbp-ready.XXXXXX")" || return 1
-  if ! vm_get "$ws/$rel" "$tmp" || ! (cd "$PROJECT" && python3 "$HERE/readiness.py" import-vm "$tmp" "$tip"); then
+  if ! vm_get "$ws/$rel" "$tmp"; then
     echo "vm-sync: warning — invalid or unavailable candidate evidence" >&2
+    rm -f "$tmp"
+    return 0
+  fi
+  legacy_rel="$(python3 - "$tmp" <<'PYLEG' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+rec = json.loads(Path(sys.argv[1]).read_text()).get("record", {})
+if rec.get("legacy") in ("clean", "review"):
+    lr = rec.get("legacy_report")
+    if isinstance(lr, dict) and isinstance(lr.get("path"), str):
+        print(lr["path"])
+PYLEG
+)"
+  if [ -n "$legacy_rel" ]; then
+    if [[ "$legacy_rel" =~ ^\.measurement/legacy-v[0-9]+\.json$ ]] \
+       && git -C "$PROJECT" check-ignore -q "$legacy_rel" \
+       && vm_sh "test -f $(q "$ws/$legacy_rel") && test ! -L $(q "$ws/$legacy_rel") && test ! -L $(q "$ws/.measurement")" 2>/dev/null; then
+      tmp_legacy="$(mktemp "${TMPDIR:-/tmp}/swbp-legacy.XXXXXX")" || { rm -f "$tmp"; return 1; }
+      if ! vm_get "$ws/$legacy_rel" "$tmp_legacy"; then
+        rm -f "$tmp_legacy"
+        tmp_legacy=""
+      fi
+    fi
+  fi
+  if git -C "$PROJECT" check-ignore -q "$hist_rel" \
+     && vm_sh "test -f $(q "$ws/$hist_rel") && test ! -L $(q "$ws/$hist_rel") && test ! -L $(q "$ws/.measurement")" 2>/dev/null; then
+    tmp_history="$(mktemp "${TMPDIR:-/tmp}/swbp-hist.XXXXXX")" || { rm -f "$tmp" "$tmp_legacy"; return 1; }
+    if ! vm_get "$ws/$hist_rel" "$tmp_history"; then
+      rm -f "$tmp_history"
+      tmp_history=""
+    fi
+  fi
+  import_args=("$tmp" "$tip")
+  if [ -n "$tmp_legacy" ]; then
+    import_args+=(--legacy "$tmp_legacy")
+  fi
+  if [ -n "$tmp_history" ]; then
+    import_args+=(--history "$tmp_history")
+  fi
+  if ! (cd "$PROJECT" && python3 "$HERE/readiness.py" import-vm "${import_args[@]}"); then
+    echo "vm-sync: warning — invalid or unavailable candidate evidence" >&2
+  fi
+  rm -f "$tmp" "$tmp_legacy" "$tmp_history"
+}
+
+# Milestone effectiveness assessment never returns on discard or rejected landing.
+pull_assessment() {
+  local ws="$1" tip="$2" tmp="" rel="" subj="" spec=""
+  subj="$(git -C "$PROJECT" log -1 --format=%s "$tip" 2>/dev/null || true)"
+  if [[ "$subj" =~ ^\[success\]\ spec\ v([0-9]+) ]]; then
+    spec="${BASH_REMATCH[1]}"
+  elif [ -f "$PROJECT/.measurement/readiness.json" ] && [ ! -L "$PROJECT/.measurement/readiness.json" ]; then
+    spec="$(python3 - "$PROJECT/.measurement/readiness.json" <<'PYSPEC' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+rec = json.loads(Path(sys.argv[1]).read_text()).get("record", {})
+s = (rec.get("identity") or {}).get("spec")
+if isinstance(s, str) and s.isdigit():
+    print(s)
+PYSPEC
+)"
+  fi
+  if [ -n "$spec" ]; then
+    rel=".measurement/assessment-v${spec}.json"
+  else
+    rel=".measurement/assessment.json"
+  fi
+  git -C "$PROJECT" check-ignore -q "$rel" || return 0
+  vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel") && test ! -L $(q "$ws/.measurement")" 2>/dev/null || return 0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/swbp-assess.XXXXXX")" || return 1
+  if ! vm_get "$ws/$rel" "$tmp"; then
+    echo "vm-sync: warning — invalid or unavailable milestone assessment" >&2
+    rm -f "$tmp"
+    return 0
+  fi
+  if ! (cd "$PROJECT" && python3 "$HERE/metrics-report.py" --root "$PROJECT" --import-vm "$tmp" "$tip"); then
+    echo "vm-sync: warning — invalid or unavailable milestone assessment" >&2
   fi
   rm -f "$tmp"
 }
@@ -214,6 +292,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
       || die "could not read the run's history in the VM"
     if [ "$count" = "0" ]; then
       pull_readiness "$WS" "$BASE" || echo "vm-sync: readiness unavailable" >&2
+      pull_assessment "$WS" "$BASE" || echo "vm-sync: assessment unavailable" >&2
       echo "vm-sync: run $RUN has no new commits — nothing to land"
       exit 0
     fi
@@ -226,6 +305,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
       --base "$BASE" --branch "$BRANCH" --run "$RUN"
     tip="$(git -C "$PROJECT" rev-parse "refs/heads/$BRANCH")"
     pull_readiness "$WS" "$tip" || echo "vm-sync: readiness unavailable" >&2
+    pull_assessment "$WS" "$tip" || echo "vm-sync: assessment unavailable" >&2
     sed -i.bak "s/^state=.*/state=landed $tip/" "$RECORDS/$RUN" && rm -f "$RECORDS/$RUN.bak"
     ;;
 

@@ -10,6 +10,20 @@
   "entry_points"
  ],
  "properties": {
+  "critical_mutations": {
+   "type": "array", "uniqueItems": true,
+   "description": "Each exact test must detect its one-line defect on the verified full candidate.",
+   "items": {
+    "type": "object", "additionalProperties": false,
+    "required": ["file", "find", "replace", "test"],
+    "properties": {
+     "file": {"type": "string", "minLength": 1},
+     "find": {"type": "string", "minLength": 1},
+     "replace": {"type": "string"},
+     "test": {"type": "string", "minLength": 1}
+    }
+   }
+  },
   "host_checks": {
    "type": "array",
    "uniqueItems": true,
@@ -224,13 +238,32 @@
   },
   "integration_tests": {
    "type": "object",
-   "description": "Owner file to named feature interactions and bare frozen test families. Replace by owner.",
+   "description": "Owner file to named feature interactions and bare frozen test families (with optional participating modules). Replace by owner.",
    "additionalProperties": {
     "type": "object", "minProperties": 1,
     "propertyNames": {"pattern": "\\S"},
     "additionalProperties": {
-     "type": "array", "uniqueItems": true, "minItems": 1,
-     "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+     "oneOf": [
+      {
+       "type": "array", "uniqueItems": true, "minItems": 1,
+       "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+      },
+      {
+       "type": "object",
+       "additionalProperties": false,
+       "required": ["tests", "participants"],
+       "properties": {
+        "tests": {
+         "type": "array", "uniqueItems": true, "minItems": 1,
+         "items": {"type": "string", "pattern": "^\\S+::[^\\[\\s]+$"}
+        },
+        "participants": {
+         "type": "array", "uniqueItems": true, "minItems": 1,
+         "items": {"type": "string", "minLength": 1}
+        }
+       }
+      }
+     ]
     }
    }
   },

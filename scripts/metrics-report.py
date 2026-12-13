@@ -39,10 +39,13 @@ in orchestrate.sh). Invoke from the project root (or pass --root).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 COLS = [
@@ -233,19 +236,47 @@ def first_match(root: Path, rev_range: str, pattern: str, last: bool) -> str:
     return shas[0] if last else shas[-1]
 
 
+def hand_commit_details(root: Path, rev_range: str) -> list[dict[str, str]]:
+    """Non-merge commits in rev_range that change the build lane and were not
+    made by a pipeline role (D-211). Returns sha, subject, and role."""
+    if not rev_range:
+        return []
+    out = sh(root, "git", "log", "--no-merges",
+             "--format=%h%x1f%s%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)",
+             rev_range, "--", *build_paths(root))
+    commits: list[dict[str, str]] = []
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) < 2:
+            continue
+        sha = parts[0].strip()
+        subject = parts[1].strip()
+        role = parts[2].strip().lower() if len(parts) > 2 else ""
+        if role not in PIPELINE_ROLES:
+            commits.append({
+                "sha": sha,
+                "subject": subject,
+                "role": role or "untagged",
+            })
+    return commits
+
+
 def hand_commits(root: Path, rev_range: str) -> int:
     """Non-merge commits in rev_range that change the build lane and were not
     made by a pipeline role (D-211). Role comes from the D-174 trailer; a
     commit without one was made by hand."""
-    out = sh(root, "git", "log", "--no-merges",
-             "--format=%H%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)",
-             rev_range, "--", *build_paths(root))
-    count = 0
-    for line in out.splitlines():
-        role = line.split("\x1f", 1)[1].strip().lower() if "\x1f" in line else ""
-        if role not in PIPELINE_ROLES:
-            count += 1
-    return count
+    return len(hand_commit_details(root, rev_range))
+
+
+def milestone_window(root: Path, milestone: str) -> tuple[str, str]:
+    """Return (prev_success_sha, first_refreeze_sha) for `milestone`."""
+    if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
+        return "", ""
+    prev = first_match(root, f"{milestone}^", r"^\[success\] spec v", last=True) \
+        if sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^") else ""
+    window = f"{prev}..{milestone}" if prev else milestone
+    start = first_match(root, window, r"^\[refreeze v", last=False)
+    return prev, start
 
 
 def intervention_counts(root: Path, milestone: str) -> tuple[str, str]:
@@ -253,10 +284,7 @@ def intervention_counts(root: Path, milestone: str) -> tuple[str, str]:
     `milestone` (D-211)."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
         return "0", ""
-    prev = first_match(root, f"{milestone}^", r"^\[success\] spec v", last=True) \
-        if sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^") else ""
-    window = f"{prev}..{milestone}" if prev else milestone
-    start = first_match(root, window, r"^\[refreeze v", last=False)
+    prev, start = milestone_window(root, milestone)
     if not start:
         return "0", ("0" if prev else "")
     edits = hand_commits(root, f"{start}..{milestone}")
@@ -277,6 +305,533 @@ def legacy_regressions(meas_dir: Path, feature: str) -> str:
         return str(len(data["regressions"]))
     except (OSError, ValueError, KeyError, TypeError):
         return ""
+
+
+RE_CODER_ARCHIVE = re.compile(r"^(\d+)\.([^.]+)\.(\d+)\.(\d+)\.(?:raw|meta|log|prompt)$")
+RE_TASK_COMMIT = re.compile(r"^\[task ([^\]]+)\] attempt (\d+)")
+RE_SUCCESS_SUBJECT = re.compile(r"^\[success\] spec v(\d+)")
+RE_PHASE = re.compile(r"phase=([^\s]+)")
+RE_TASK_FIELD = re.compile(r"task=([^\s]+)")
+RE_FULL_SHA = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _accepted_tasks_for_spec(
+    root: Path, milestone: str, start: str, spec: int | None
+) -> tuple[set[str], bool]:
+    """Return (accepted_task_ids, milestone_succeeded) from durable acceptance evidence."""
+    accepted: set[str] = set()
+    ledger_path = root / ".pipeline-completions.json"
+    if spec is not None and ledger_path.is_file():
+        try:
+            ledger = json.loads(ledger_path.read_text())
+            if isinstance(ledger, dict) and ledger.get("schema_version") == 1:
+                specs = ledger.get("specs")
+                if isinstance(specs, dict):
+                    run = specs.get(str(spec))
+                    if isinstance(run, dict) and isinstance(run.get("tasks"), dict):
+                        accepted.update(str(k) for k in run["tasks"].keys())
+        except (OSError, ValueError, TypeError):
+            pass
+
+    milestone_succeeded = False
+    if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
+        subject = sh(root, "git", "log", "-1", "--format=%s", milestone)
+        if RE_SUCCESS_SUBJECT.match(subject):
+            milestone_succeeded = True
+            rev_range = f"{start}..{milestone}" if start else milestone
+            subjects = sh(root, "git", "log", "--no-merges", "--format=%s", rev_range)
+            for subj in subjects.splitlines():
+                m = RE_TASK_COMMIT.match(subj.strip())
+                if m:
+                    accepted.add(m.group(1))
+
+    return accepted, milestone_succeeded
+
+
+def first_attempt_coder_stats(
+    root: Path,
+    milestone: str,
+    start: str,
+    spec: int | None,
+    accepted_tasks: set[str],
+) -> dict[str, object]:
+    """Track first-attempt coder success, requiring positive acceptance evidence."""
+    attempts_by_task: dict[str, set[tuple[int, int]]] = {}
+    archive = root / ".coder-archive"
+    if archive.is_dir() and spec is not None:
+        spec_str = str(spec)
+        for entry in sorted(archive.iterdir()):
+            m = RE_CODER_ARCHIVE.match(entry.name)
+            if m and m.group(1) == spec_str:
+                task_id = m.group(2)
+                rev = int(m.group(3))
+                attempt = int(m.group(4))
+                attempts_by_task.setdefault(task_id, set()).add((rev, attempt))
+
+    if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
+        rev_range = f"{start}..{milestone}" if start else milestone
+        subjects = sh(root, "git", "log", "--no-merges", "--format=%s", rev_range)
+        for subj in subjects.splitlines():
+            m = RE_TASK_COMMIT.match(subj.strip())
+            if m:
+                task_id = m.group(1)
+                attempt = int(m.group(2))
+                attempts_by_task.setdefault(task_id, set()).add((0, attempt))
+
+    tasks_total = len(attempts_by_task)
+    accepted_count = sum(1 for tid in attempts_by_task if tid in accepted_tasks)
+    unaccepted_count = tasks_total - accepted_count
+    first_passed = sum(
+        1 for tid, pairs in attempts_by_task.items()
+        if tid in accepted_tasks and pairs == {(0, 1)}
+    )
+    rate = round(first_passed / tasks_total, 4) if tasks_total else None
+    return {
+        "tasks_total": tasks_total,
+        "accepted_tasks": accepted_count,
+        "unaccepted_tasks": unaccepted_count,
+        "first_attempt_passed": first_passed,
+        "rate": rate,
+    }
+
+
+def em_intervention_stats(
+    archive: Path,
+    spec: int | None,
+    accepted_tasks: set[str],
+    milestone_succeeded: bool,
+    tpm_corrective_count: int,
+) -> dict[str, object]:
+    """Distinguish EM response validity from whether the intervention resolved the issue."""
+    plan_calls = {
+        "total": 0,
+        "response_valid": 0,
+        "response_invalid": 0,
+        "resolved": 0,
+        "unresolved": 0,
+        "unknown": 0,
+    }
+    diagnosis_calls = {
+        "total": 0,
+        "response_valid": 0,
+        "response_invalid": 0,
+        "resolved": 0,
+        "unresolved": 0,
+        "escalated": 0,
+        "unknown": 0,
+    }
+    stats: dict[str, object] = {
+        "total": 0,
+        "response_valid": 0,
+        "response_invalid": 0,
+        "resolved": 0,
+        "unresolved": 0,
+        "escalated": 0,
+        "unknown": 0,
+        "plan_calls": plan_calls,
+        "diagnosis_calls": diagnosis_calls,
+        "verdicts": {},
+        "drift_diagnoses": 0,
+    }
+    if not archive.is_dir():
+        return stats
+
+    entries: list[tuple[bool, dict[str, str]]] = []
+    for d in sorted(archive.iterdir()):
+        if not d.is_dir():
+            continue
+        meta = d / "meta.txt"
+        if not meta.is_file():
+            continue
+        fields: dict[str, str] = {}
+        for line in meta.read_text().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                fields[k.strip()] = v.strip()
+        if spec is not None and fields.get("spec_version") != str(spec):
+            continue
+        is_diag = ("diagnosis" in fields.get("out", "")) or bool(fields.get("verdict"))
+        entries.append((is_diag, fields))
+
+    verdicts: dict[str, int] = {}
+    for idx, (is_diag, fields) in enumerate(entries):
+        outcome = fields.get("outcome", "ok")
+        plan_gate = fields.get("plan_gate", "")
+        validation = fields.get("validation", "")
+        verdict = fields.get("verdict", "")
+        task_id = fields.get("task_id", "")
+
+        stats["total"] = int(stats["total"]) + 1  # type: ignore[arg-type]
+        if verdict:
+            verdicts[verdict] = verdicts.get(verdict, 0) + 1
+        if task_id == "DRIFT":
+            stats["drift_diagnoses"] = int(stats["drift_diagnoses"]) + 1  # type: ignore[arg-type]
+
+        if not is_diag:
+            plan_calls["total"] += 1
+            valid = (
+                outcome == "ok"
+                and plan_gate != "rejected"
+                and validation != "schema_invalid"
+            )
+            if valid:
+                stats["response_valid"] = int(stats["response_valid"]) + 1  # type: ignore[arg-type]
+                plan_calls["response_valid"] += 1
+                if plan_gate == "ok":
+                    stats["resolved"] = int(stats["resolved"]) + 1  # type: ignore[arg-type]
+                    plan_calls["resolved"] += 1
+                elif plan_gate == "":
+                    stats["unknown"] = int(stats["unknown"]) + 1  # type: ignore[arg-type]
+                    plan_calls["unknown"] += 1
+                else:
+                    stats["unresolved"] = int(stats["unresolved"]) + 1  # type: ignore[arg-type]
+                    plan_calls["unresolved"] += 1
+            else:
+                stats["response_invalid"] = int(stats["response_invalid"]) + 1  # type: ignore[arg-type]
+                plan_calls["response_invalid"] += 1
+                stats["unresolved"] = int(stats["unresolved"]) + 1  # type: ignore[arg-type]
+                plan_calls["unresolved"] += 1
+            continue
+
+        diagnosis_calls["total"] += 1
+        valid = outcome == "ok" and validation != "schema_invalid" and bool(verdict)
+        if not valid:
+            stats["response_invalid"] = int(stats["response_invalid"]) + 1  # type: ignore[arg-type]
+            diagnosis_calls["response_invalid"] += 1
+            stats["unresolved"] = int(stats["unresolved"]) + 1  # type: ignore[arg-type]
+            diagnosis_calls["unresolved"] += 1
+            continue
+
+        stats["response_valid"] = int(stats["response_valid"]) + 1  # type: ignore[arg-type]
+        diagnosis_calls["response_valid"] += 1
+        later = entries[idx + 1:]
+        if verdict in ("contract_or_test_wrong", "transient_or_environmental"):
+            stats["escalated"] = int(stats["escalated"]) + 1  # type: ignore[arg-type]
+            diagnosis_calls["escalated"] += 1
+        elif verdict == "brief_wrong":
+            repeated = any(
+                l_diag and l_fields.get("task_id", "") == task_id
+                for l_diag, l_fields in later
+            )
+            if repeated or tpm_corrective_count > 0:
+                status_key = "unresolved"
+            elif task_id and task_id != "DRIFT":
+                if task_id in accepted_tasks:
+                    status_key = "resolved"
+                elif not milestone_succeeded:
+                    status_key = "unresolved"
+                else:
+                    status_key = "unknown"
+            else:
+                status_key = "resolved" if milestone_succeeded else "unresolved"
+            stats[status_key] = int(stats[status_key]) + 1  # type: ignore[arg-type]
+            diagnosis_calls[status_key] += 1
+        elif verdict == "decomposition_wrong":
+            later_plan_ok = any(
+                not l_diag and l_fields.get("plan_gate") == "ok"
+                for l_diag, l_fields in later
+            )
+            repeated = any(
+                l_diag and l_fields.get("verdict") == "decomposition_wrong"
+                for l_diag, l_fields in later
+            )
+            if later_plan_ok and not repeated and milestone_succeeded and tpm_corrective_count == 0:
+                status_key = "resolved"
+            elif repeated or tpm_corrective_count > 0 or not milestone_succeeded:
+                status_key = "unresolved"
+            else:
+                status_key = "unknown"
+            stats[status_key] = int(stats[status_key]) + 1  # type: ignore[arg-type]
+            diagnosis_calls[status_key] += 1
+        else:
+            stats["unknown"] = int(stats["unknown"]) + 1  # type: ignore[arg-type]
+            diagnosis_calls["unknown"] += 1
+
+    stats["verdicts"] = verdicts
+    return stats
+
+
+def tpm_corrective_stats(root: Path, milestone: str, prev: str) -> dict[str, object]:
+    """Count TPM corrective refreezes after the initial refreeze of the milestone."""
+    if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
+        return {"count": 0, "refreezes_in_milestone": 0, "corrective_commits": []}
+    window = f"{prev}..{milestone}" if prev else milestone
+    out = sh(
+        root, "git", "log", "--reverse", "--no-merges",
+        "--format=%h%x1f%s", "-E", r"--grep=^\[refreeze v", window,
+    )
+    commits: list[dict[str, str]] = []
+    for line in out.splitlines():
+        if "\x1f" not in line:
+            continue
+        sha, subj = line.split("\x1f", 1)
+        commits.append({"sha": sha.strip(), "subject": subj.strip()})
+    corrective = commits[1:] if len(commits) > 1 else []
+    return {
+        "count": len(corrective),
+        "refreezes_in_milestone": len(commits),
+        "corrective_commits": corrective,
+    }
+
+
+def verdict_drift_counter_runs(path: Path, spec: int | None) -> int:
+    """Count non-zero exit rows at verdict (phase=<none>/verdict, task=<none>)."""
+    if not path.is_file():
+        return 0
+    count = 0
+    for line in path.read_text().splitlines():
+        if "exit rc=" not in line:
+            continue
+        rc = RE_RC.search(line)
+        m_spec = RE_SPEC.search(line)
+        if not rc or rc.group(1) == "0":
+            continue
+        if spec is not None and (not m_spec or int(m_spec.group(1)) != spec):
+            continue
+        m_phase = RE_PHASE.search(line)
+        m_task = RE_TASK_FIELD.search(line)
+        phase = m_phase.group(1) if m_phase else ""
+        task = m_task.group(1) if m_task else ""
+        if phase in ("", "<none>", "verdict") and task in ("", "<none>"):
+            count += 1
+    return count
+
+
+def _load_readiness_records(meas_dir: Path) -> list[dict[str, object]]:
+    """Load verified readiness records from readiness.json and readiness-history.jsonl."""
+    records: list[dict[str, object]] = []
+    seen: set[tuple[str, str, int | None]] = set()
+
+    def _add(rec: dict[str, object]) -> None:
+        key = (str(rec.get("tested", "")), str(rec.get("scope", "")), rec.get("at") if isinstance(rec.get("at"), int) else None)
+        if key not in seen:
+            seen.add(key)
+            records.append(rec)
+
+    hist_path = meas_dir / "readiness-history.jsonl"
+    if hist_path.is_file() and not hist_path.is_symlink():
+        try:
+            for line in hist_path.read_text().splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                entry = json.loads(line)
+                if isinstance(entry, dict) and entry.get("version") == 1:
+                    _add(entry)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    readiness_path = meas_dir / "readiness.json"
+    if readiness_path.is_file() and not readiness_path.is_symlink():
+        try:
+            envelope = json.loads(readiness_path.read_text())
+            if isinstance(envelope, dict) and isinstance(envelope.get("record"), dict):
+                rec = envelope["record"]
+                expected = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+                if rec.get("version") == 1 and envelope.get("checksum") == expected:
+                    norm = dict(rec)
+                    ident = rec.get("identity")
+                    if isinstance(ident, dict) and "spec" not in norm:
+                        norm["spec"] = ident.get("spec")
+                    _add(norm)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    return records
+
+
+def full_suite_regression_stats(meas_dir: Path, feature: str, spec: int | None) -> dict[str, object]:
+    """Regressions detected by the pinned legacy suite or full-scope readiness runs.
+
+    Unavailable measurements are reported as None (unknown), never 0.
+    """
+    legacy_list: list[str] | None = None
+    legacy_problem: str | None = None
+    if feature:
+        rec = meas_dir / f"legacy-v{feature}.json"
+        if rec.is_file():
+            try:
+                data = json.loads(rec.read_text())
+                if data.get("run_problem"):
+                    legacy_problem = str(data["run_problem"])
+                elif isinstance(data.get("regressions"), list):
+                    legacy_list = [str(x) for x in data["regressions"]]
+                else:
+                    legacy_problem = "invalid legacy record"
+            except (OSError, ValueError, TypeError):
+                legacy_problem = "unreadable legacy record"
+
+    full_runs = 0
+    full_failed = 0
+    for r in _load_readiness_records(meas_dir):
+        if r.get("scope") not in ("full", "fallback"):
+            continue
+        if r.get("phase") not in ("observed", "final"):
+            continue
+        r_spec = r.get("spec")
+        if spec is not None and (r_spec is None or str(r_spec) != str(spec)):
+            continue
+        full_runs += 1
+        if r.get("verdict") != 0 or r.get("clean") is False:
+            full_failed += 1
+
+    full_failed_val: int | None = full_failed if full_runs > 0 else None
+    if legacy_problem is not None:
+        total_count: int | None = None
+    elif legacy_list is None and full_failed_val is None:
+        total_count = None
+    else:
+        total_count = (len(legacy_list) if legacy_list is not None else 0) + (full_failed_val or 0)
+
+    return {
+        "count": total_count,
+        "legacy_regressions": legacy_list,
+        "legacy_run_problem": legacy_problem,
+        "full_scope_runs_observed": full_runs,
+        "full_scope_failed_candidates": full_failed_val,
+    }
+
+
+def compute_assessment(
+    root: Path, milestone: str, feature_override: str
+) -> dict[str, object]:
+    """Compute the 7-metric milestone effectiveness assessment."""
+    meas_dir = root / ".measurement"
+    archive = root / ".em-archive"
+    full_sha = sh(root, "git", "rev-parse", milestone) if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone) else ""
+    short, date, feature = resolve_milestone(root, milestone, feature_override)
+    feature = re.sub(r"^[vV]", "", feature.strip())
+    spec = int(feature) if feature else None
+    prev, start = milestone_window(root, milestone)
+
+    accepted_tasks, milestone_succeeded = _accepted_tasks_for_spec(root, milestone, start, spec)
+    coder = first_attempt_coder_stats(root, milestone, start, spec, accepted_tasks)
+    tpm = tpm_corrective_stats(root, milestone, prev)
+    tpm_count = int(tpm["count"])  # type: ignore[arg-type]
+    em = em_intervention_stats(archive, spec, accepted_tasks, milestone_succeeded, tpm_count)
+    flakes = flake_count(root / ".pipeline-flakes.json", feature)
+    verdict_drift_runs = verdict_drift_counter_runs(meas_dir / "counters", spec)
+    full_suite = full_suite_regression_stats(meas_dir, feature, spec)
+
+    drift_count = max(int(em["drift_diagnoses"]), verdict_drift_runs)  # type: ignore[arg-type]
+    legacy_reg_list = full_suite["legacy_regressions"]
+    legacy_reg_count: int | None = len(legacy_reg_list) if isinstance(legacy_reg_list, list) else None
+    if full_suite["legacy_run_problem"] is not None:
+        escaped_total: int | None = None
+    else:
+        escaped_total = drift_count + (legacy_reg_count or 0) + flakes
+
+    manual_commits = hand_commit_details(root, f"{start}..{milestone}") if start else []
+    reopened_commits = hand_commit_details(root, f"{prev}..{start}^") if (prev and start) else None
+
+    return {
+        "milestone": short,
+        "milestone_sha": full_sha,
+        "date": date,
+        "feature": f"v{feature}" if feature else "",
+        "first_attempt_coder_success": coder,
+        "em_interventions": {
+            "total": em["total"],
+            "response_valid": em["response_valid"],
+            "response_invalid": em["response_invalid"],
+            "resolved": em["resolved"],
+            "unresolved": em["unresolved"],
+            "escalated": em["escalated"],
+            "unknown": em["unknown"],
+            "plan_calls": em["plan_calls"],
+            "diagnosis_calls": em["diagnosis_calls"],
+            "verdicts": em["verdicts"],
+        },
+        "tpm_corrective_briefs": tpm,
+        "escaped_task_defects": {
+            "total": escaped_total,
+            "drift_diagnoses": em["drift_diagnoses"],
+            "verdict_drift_runs": verdict_drift_runs,
+            "accepted_verdict_flakes": flakes,
+            "legacy_regressions": legacy_reg_count,
+        },
+        "full_suite_only_regressions": full_suite,
+        "manual_interventions": {
+            "count": len(manual_commits),
+            "commits": manual_commits,
+        },
+        "reopened_defects": (
+            {"count": len(reopened_commits), "commits": reopened_commits}
+            if reopened_commits is not None
+            else None
+        ),
+    }
+
+
+def write_assessment(meas_dir: Path, assessment: dict[str, object]) -> Path:
+    meas_dir.mkdir(parents=True, exist_ok=True)
+    gi = meas_dir / ".gitignore"
+    if not gi.exists():
+        gi.write_text("*\n")
+    feature = str(assessment.get("feature") or "")
+    name = f"assessment-{feature}.json" if feature else "assessment.json"
+    out = meas_dir / name
+    with tempfile.NamedTemporaryFile(mode="w", dir=meas_dir, delete=False) as handle:
+        json.dump(assessment, handle, indent=2)
+        handle.write("\n")
+    os.replace(handle.name, out)
+    return out
+
+
+def _expected_feature_for_tip(root: Path, tip_sha: str) -> str:
+    """Resolve the authoritative milestone feature version (`v<N>` or ``) for `tip_sha`."""
+    resolved = sh(root, "git", "rev-parse", "--verify", "--quiet", f"{tip_sha}^{{commit}}")
+    if resolved != tip_sha:
+        raise ValueError("landed tip SHA not found in repository")
+    _, _, subj_feature = resolve_milestone(root, tip_sha, "")
+    if subj_feature:
+        return f"v{subj_feature}"
+    readiness_path = root / ".measurement" / "readiness.json"
+    if readiness_path.is_file() and not readiness_path.is_symlink():
+        try:
+            envelope = json.loads(readiness_path.read_text())
+            rec = envelope.get("record") if isinstance(envelope, dict) else None
+            if isinstance(rec, dict) and rec.get("version") == 1:
+                expected = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+                if envelope.get("checksum") == expected and rec.get("finalized", rec.get("tested")) == tip_sha:
+                    spec = (rec.get("identity") or {}).get("spec")
+                    if isinstance(spec, str) and spec.isdigit():
+                        return f"v{spec}"
+        except (OSError, ValueError, TypeError):
+            pass
+    ver = sh(root, "git", "show", f"{tip_sha}:scripts/.approved/VERSION")
+    if ver.isdigit():
+        return f"v{ver}"
+    return ""
+
+
+def import_vm_assessment(root: Path, src_path: Path, tip_sha: str) -> Path:
+    """Validate and atomically import a VM-generated milestone assessment JSON."""
+    if not RE_FULL_SHA.fullmatch(tip_sha):
+        raise ValueError("invalid tip SHA")
+    if src_path.is_symlink() or not src_path.is_file() or src_path.stat().st_size > 1048576:
+        raise ValueError("assessment file missing, symlinked, or over 1 MiB")
+    data = json.loads(src_path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("assessment root is not an object")
+    if data.get("milestone_sha") != tip_sha:
+        raise ValueError("assessment milestone_sha does not match landed tip")
+    feature = str(data.get("feature") or "")
+    if feature and not re.fullmatch(r"v\d+", feature):
+        raise ValueError(f"invalid assessment feature: {feature!r}")
+    expected_feature = _expected_feature_for_tip(root, tip_sha)
+    if feature != expected_feature:
+        raise ValueError(
+            f"assessment feature {feature!r} does not match milestone spec {expected_feature!r}"
+        )
+    meas_dir = root / ".measurement"
+    if meas_dir.is_symlink():
+        raise ValueError("invalid .measurement directory")
+    name = f"assessment-{feature}.json" if feature else "assessment.json"
+    target = meas_dir / name
+    if target.is_symlink():
+        raise ValueError("assessment target is a symlink")
+    return write_assessment(meas_dir, data)
 
 
 def compute(root: Path, milestone: str, feature_override: str) -> dict[str, str]:
@@ -391,7 +946,29 @@ def main(argv: list[str] | None = None) -> int:
         "--evidence", action="store_true",
         help="print the measured-evidence block without writing metrics.tsv",
     )
+    parser.add_argument(
+        "--assessment", action="store_true",
+        help="print the 7-metric milestone effectiveness assessment as JSON without writing files",
+    )
+    parser.add_argument(
+        "--import-vm", nargs=2, metavar=("FILE", "TIP"),
+        help="validate and import a VM-generated assessment JSON bound to TIP",
+    )
     args = parser.parse_args(argv)
+
+    if args.import_vm:
+        try:
+            imported = import_vm_assessment(args.root, Path(args.import_vm[0]), args.import_vm[1])
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"assessment: {exc}", file=sys.stderr)
+            return 1
+        print(f"assessment: imported {imported.relative_to(args.root)}")
+        return 0
+
+    if args.assessment:
+        assessment = compute_assessment(args.root, args.milestone, args.feature)
+        print(json.dumps(assessment, indent=2))
+        return 0
 
     row = compute(args.root, args.milestone, args.feature)
     if args.evidence:
@@ -405,6 +982,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"metrics.tsv: milestone {row['milestone']} feature "
               f"{row['feature'] or '(none)'} already recorded — skipped")
+    assessment = compute_assessment(args.root, args.milestone, args.feature)
+    assess_path = write_assessment(args.root / ".measurement", assessment)
+    print(f"assessment: wrote {assess_path.relative_to(args.root)}")
     return 0
 
 

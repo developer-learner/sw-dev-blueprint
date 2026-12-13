@@ -434,10 +434,43 @@ def test_shared_path_coverage(tmp_path, monkeypatch):
     assert json.loads(carried.stdout)["integration_tests"] == pins
 
 
+def test_integration_participants_trigger_verdict_and_validate(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "")
+    VP.APPROVED.mkdir(parents=True)
+    VP.PLAN.parent.mkdir()
+    owner = "src/a.js"
+    participant = "src/b.js"
+    family = "tests/test_chat.py::test_docs_web"
+    pins = {owner: {"documents with search": {"tests": [family], "participants": [participant]}}}
+    contracts = dict(BASE, files=["src/a.js", "src/b.js", "src/c.js"], integration_tests=pins)
+    nodes = [family + "[ok]", family + "[empty]"]
+    assert not VP._boundary_errors(contracts, nodes)
+    VP.CONTRACTS.write_text(json.dumps(contracts))
+    # Touching only the participant (not the owner) still triggers the integration tests.
+    VP.PLAN.write_text(json.dumps({"tasks": [{"file": participant}]}))
+    assert VP.verdict_only_ids(nodes) == set(nodes)
+    # Touching an unrelated file does not trigger them.
+    VP.PLAN.write_text(json.dumps({"tasks": [{"file": "src/c.js"}]}))
+    assert VP.verdict_only_ids(nodes) == set()
+    # Invalid participant shapes fail boundary validation.
+    for bad_entry in (
+        {"tests": [family], "participants": []},
+        {"tests": [family], "participants": [participant, participant]},
+        {"tests": [family], "participants": ["src/missing.js"]},
+        {"tests": [family], "participants": ["src/../bad.js"]},
+        {"tests": [family], "participants": [participant], "extra": 1},
+    ):
+        bad_contracts = dict(BASE, integration_tests={owner: {"search": bad_entry}})
+        assert VP._boundary_errors(bad_contracts, nodes), bad_entry
+
+
 def test_integration_owner_reaches_freeze_and_synthesis(tmp_path):
     family = "tests/test_chat.py::test_docs_with_search"
     owner = "src/a.js"
-    contracts = dict(BASE, integration_tests={owner: {"search": [family]}})
+    contracts = dict(BASE, integration_tests={
+        owner: {"search": {"tests": [family], "participants": ["src/b.js"]}}
+    })
     merged = tmp_path / "contracts.json"
     merged.write_text(json.dumps(contracts))
     old, new = tmp_path / "old", tmp_path / "new"
@@ -451,3 +484,36 @@ def test_integration_owner_reaches_freeze_and_synthesis(tmp_path):
     delta = {"changed_tests": [family], "changed_tests_granularity": "function"}
     case = family + "[web]"
     assert VP.synthesis_ownership([delta], contracts, [], {case}) == {case: owner}
+
+
+def test_critical_mutations_validate_and_carry(tmp_path):
+    node = "tests/test_cart.py::test_total"
+    item = {"file": "src/a.js", "test": node, "find": "total + tax", "replace": "total"}
+    initial = dict(BASE, critical_mutations=[item])
+    assert not VP._boundary_errors(initial, [node])
+    assert VP._boundary_errors(initial, [])
+    for bad in (dict(item, file="../app"), dict(item, replace=item["find"]), dict(item, find="")):
+        assert VP._boundary_errors(dict(BASE, critical_mutations=[bad]), [node])
+    assert json.loads(_merge(tmp_path, initial, dict(BASE, erd_version=2)).stdout)["critical_mutations"] == [item]
+
+
+def test_preview_prior_owner_runtime_and_success_boundary(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    VP.APPROVED.mkdir(parents=True)
+    node = "tests/test_cart.py::test_generated"
+    delta = dict(changed_tests=[node], changed_tests_granularity="function")
+    (VP.APPROVED / "DELTA-v1.json").write_text(json.dumps({"inventory_files": ["src/old.py"]}))
+    (VP.APPROVED / "ERD-DELTA-v1.md").write_text(
+        f"## Test-to-file mapping\n* `{node}` -> `src/old.py`\n")
+    VP.preview_ownership(delta, BASE, {node}, 1, "")
+    assert not capsys.readouterr().err
+    Path(".pipeline-completions.json").write_text('{"specs":{"1":{}}}')
+    (VP.APPROVED / "DELTA-v2.json").write_text(json.dumps(delta))
+    VP.CONTRACTS.write_text(json.dumps(BASE))
+    VP.NODEIDS.write_text(node)
+    VP.main(["--preview-collected-pins", "2"])
+    assert node in capsys.readouterr().err
+    Path("tests").mkdir()
+    Path("tests/test_cart.py").write_text("def test_generated(): pass\n")
+    VP.main(["--preview-collected-pins", "2"])
+    assert not capsys.readouterr().err

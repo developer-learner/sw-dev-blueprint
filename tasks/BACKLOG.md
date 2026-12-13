@@ -30,15 +30,6 @@
 - D-213 through D-217 field check closed. Testchat attachments exercised large existing files, including T7 on app.js. Both runs recorded eight post-success fixes at v139 and zero on the next two freezes. This is field evidence for ordinary app work. Unusual build lanes and failure paths still rely on selftests.
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
-## Watchlist
-
-### D-224 preview limits
-**Priority:** P3
-**Why:** the preview checks only THIS freeze's changed tests and reads pins from the staged ERD-DELTA plus contracts, not earlier ERD-DELTAs of the same milestone (possible false warning); ids come from static collection, so runtime-generated tests escape it. Revisit if either shows up in a run.
-**Rough size:** Small
-**Depends on:** a run that shows it
----
-
 ## Parked (CEO decisions)
 
 > Not queued. Each needs a CEO decision to un-park.
@@ -74,16 +65,19 @@
 **Depends on:** T7 M2b for the trusted signed layer; a concrete deterministic, fail-closed redaction policy
 **Design:** `tasks/fault-attribution-provenance-design.md`
 
-### Model trials (coder upgrade, EM skip)
-**Status:** PARKED — CEO 2026-10-08: "we dont need to try new coder or EM local llms for now".
-**Evidence so far:** 2026-10-09, rich v1 coder prompt, 6 trials each, same sampling: Qwen3.8-27B 8-bit (LM Studio, not seated) 6/6 full pass at 46–130 s/reply; seated Flash Next 5/6 at 2–9 s/reply. Too few trials to rank reliability; the speed gap is real.
+### Further model trials
+
+Qwen4 remains both EM and coder by operator choice on 2026-12-13.
+Testchat attachments ran with Qwen4 and Qwen3.8 27B 8-bit on separate
+branches. TPM-directed repairs changed the briefs across attempts, so
+the runs do not establish a general model ranking. No seat change or
+further experiment is queued.
 
 ---
 
 ## Icebox (someday/maybe)
 
-- EM-tier collapse experiment: M1–M4 showed EM is strong at decomposition, weak at diagnosis — test whether a frontier TPM emitting the plan directly (skipping EM) changes outcomes.
-- Coder model upgrade pass — see "Model trials" under Parked.
+- Skipping the EM by default remains a separate policy decision. Keep the existing deterministic planning path and EM fallback.
 
 ---
 
@@ -91,6 +85,8 @@
 
 | Task | Completed | Notes |
 |------|-----------|-------|
+| D-252 ownership preview | 2026-12-13 | Earlier active pins count. Runtime-only families receive an advisory after collection. |
+| D-251 critical mutations and product readiness | 2026-12-13 | Full verdict probes and strict product handoff with a protected app push check. |
 | `pin-gate` no longer passes having checked nothing | 2026-12-09 | Given no files, `refreeze_delta.py pin-gate` derives the changed test files from the staging dir exactly as `refreeze.sh` does, and always prints how many test functions and files it checked. Selftests shown failing first. |
 | D-134 pin gate reads the merged contracts | 2026-12-09 | `refreeze.sh` passes the merged contracts (or the standing file when nothing is staged) to the pin gate, so a modified test pinned only in the standing contracts is no longer reported unpinned. End-to-end selftest, both cases, shown failing first. |
 | Two `## Test-to-file mapping` parsers | 2026-12-09 (closed) | Already fixed: `refreeze_delta._erd_pins` accepts both the one-line and two-line row shapes (masterlist, 2026-12-05). Backlog entry was stale. |

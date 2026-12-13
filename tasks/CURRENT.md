@@ -19,7 +19,12 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-13.** D-249 merged in PR #9 at 82d0fbf. Qwen4 remains EM and
+**2026-12-13.** D-250 merged in PR #10 at 38ffa15. D-251 and D-252
+are implemented on `fix/blueprint-release-gates`. Host verification and
+release remain separate. Existing apps retain their builder pins. Qwen4
+remains in both seats. See docs/TESTING.md for the strict handoff command.
+
+**Earlier on 2026-12-13.** D-249 merged in PR #9 at 82d0fbf. Qwen4 remains EM and
 coder. Testchat attachments closed the outstanding live observation requests.
 D-250 on `fix/blueprint-repair-planning` addresses the repair failures
 reproduced from both archived freezes. Verification uses isolated copies of

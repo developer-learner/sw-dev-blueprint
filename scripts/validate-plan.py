@@ -546,6 +546,21 @@ def _host_check_errors(contracts):
 
 def _boundary_errors(contracts, nodeids=None):
     """Check the standing D-248 promises, including owners outside this delta."""
+    mutations = contracts.get("critical_mutations", [])
+    if not isinstance(mutations, list):
+        return ["contracts.critical_mutations must be an array"]
+    for i, m in enumerate(mutations):
+        try:
+            if (not isinstance(m, dict) or set(m) != {"file", "find", "replace", "test"}
+                    or any(not isinstance(v, str) or "\n" in v or "\r" in v or "\0" in v
+                           for v in m.values())
+                    or not m["find"] or m["find"] == m["replace"] or m in mutations[:i]
+                    or not m["test"].startswith("tests/") or "::" not in m["test"]
+                    or (nodeids is not None and m["test"] not in nodeids)):
+                raise ValueError("expected a unique one-line edit and exact frozen test ID")
+            validate_source_path(m["file"])
+        except (ValueError, OSError) as exc:
+            return [f"contracts.critical_mutations[{i}]: {exc}"]
     boundaries = contracts.get("module_boundaries", {})
     if not isinstance(boundaries, dict):
         return ["contracts.module_boundaries must map owner files to promises"]
@@ -567,8 +582,38 @@ def _boundary_errors(contracts, nodeids=None):
         if not isinstance(cases, dict) or not cases:
             errors.append(f"{where} requires named feature interactions")
             continue
-        for feature, pins in cases.items():
-            if (not feature.strip() or not isinstance(pins, list) or not pins
+        for feature, entry in cases.items():
+            if not feature.strip():
+                errors.append(f"{where}.{feature} requires a non-blank feature name")
+                continue
+            if isinstance(entry, dict):
+                if set(entry) != {"tests", "participants"}:
+                    errors.append(f"{where}.{feature} object form requires exactly 'tests' and 'participants'")
+                    continue
+                pins = entry.get("tests")
+                participants = entry.get("participants")
+                if (not isinstance(participants, list) or not participants
+                        or any(not isinstance(p, str) for p in participants)
+                        or len(set(participants)) != len(participants)):
+                    errors.append(f"{where}.{feature}.participants requires unique file paths")
+                    continue
+                bad_participant = False
+                for p in participants:
+                    try:
+                        validate_source_path(p)
+                        if p not in contracts.get("files", []) and not Path(p).is_file():
+                            raise ValueError(f"{p} absent from inventory and source tree")
+                    except (ValueError, OSError) as exc:
+                        errors.append(f"{where}.{feature}.participants: {exc}")
+                        bad_participant = True
+                if bad_participant:
+                    continue
+            elif isinstance(entry, list):
+                pins = entry
+            else:
+                errors.append(f"{where}.{feature} requires unique bare test families")
+                continue
+            if (not isinstance(pins, list) or not pins
                     or any(not isinstance(n, str) or not re.fullmatch(r"\S+::[^\[\s]+", n)
                            or _id_family(n) != n for n in pins) or len(set(pins)) != len(pins)):
                 errors.append(f"{where}.{feature} requires unique bare test families")
@@ -1149,9 +1194,11 @@ def validate():
     by_file = {t["file"]: t for t in tasks}
     for owner, cases in contracts.get("integration_tests", {}).items():
         if owner in by_file:
-            for pins in cases.values():
-                for pin in pins:
-                    family_map[pin] = owner
+            for entry in cases.values():
+                pins = entry.get("tests", []) if isinstance(entry, dict) else entry
+                if isinstance(pins, list):
+                    for pin in pins:
+                        family_map[pin] = owner
     if family_map:
         for t in tasks:
             moves = {}
@@ -2210,8 +2257,13 @@ def verdict_only_ids(nodeids):
                 fail(errors)
             touched = {task["file"] for task in load_json(PLAN, "plan")["tasks"]}
             for owner, cases in contracts.get("integration_tests", {}).items():
-                if owner in touched:
-                    for pins in cases.values():
+                for entry in cases.values():
+                    pins = entry.get("tests", []) if isinstance(entry, dict) else entry
+                    participants = entry.get("participants", []) if isinstance(entry, dict) else []
+                    if isinstance(pins, list) and (
+                        owner in touched
+                        or (isinstance(participants, list) and touched.intersection(participants))
+                    ):
                         families.update(pins)
             for owner, spec in contracts.get("module_boundaries", {}).items():
                 if owner in touched or touched.intersection(spec["consumers"]):
@@ -2747,22 +2799,17 @@ def synthesis_ownership(deltas, contracts, erd_texts, current_ids, extra_nodes=(
         pins.update(_parse_mapping_pins(body))
     owners = _family_mapping(pins)
     for owner, cases in contracts.get("integration_tests", {}).items():
-        for tests in cases.values():
-            for family in tests:
-                if owners.setdefault(family, owner) != owner:
-                    fail([f"conflicting integration test ownership for {family}"])
+        for entry in cases.values():
+            tests = entry.get("tests", []) if isinstance(entry, dict) else entry
+            if isinstance(tests, list):
+                for family in tests:
+                    if owners.setdefault(family, owner) != owner:
+                        fail([f"conflicting integration test ownership for {family}"])
     return {n: owners.get(_id_family(n)) for n in sorted(runnable.union(extra_nodes))}
 
 
 def preview_synthesis_pins(root, contracts_path, erd, *files):
-    """Freeze-time advisory (D-224): print the node-ids this freeze puts in
-    synthesis scope that `--synthesize-plan` could not place on a task — no
-    ownership pin, or a pin whose owner is outside the inventory. Warnings
-    only: D-134's pin gate stays the hard freeze decision. `contracts_path` is
-    the merged contracts (or the standing ones when none are staged), so
-    carried test_mapping pins and the current inventory both count. Scope is
-    THIS freeze's changed tests only: earlier freezes of the same milestone
-    were previewed when they froze."""
+    """Advisory only. Include earlier unresolved freezes in the comparison."""
     from refreeze_delta import compute_test_delta, static_nodeids, verdict_only_tests
 
     root = Path(root)
@@ -2776,9 +2823,28 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     delta = {"changed_files": contracts.get("changed_files", []),
              "changed_tests": changed, "changed_tests_granularity": "function"}
     body = Path(erd).read_text() if Path(erd).is_file() else ""
-    ownership = synthesis_ownership([delta], contracts, [(None, body)], current)
+    version = int(VERSION.read_text()) if VERSION.exists() else 0
+    preview_ownership(delta, contracts, current, version, body)
+
+
+def preview_ownership(delta, contracts, current, version, body, runtime_only=False):
+    ledger = Path(".pipeline-completions.json")
+    baseline = 0
+    if ledger.exists():
+        baseline = max(map(int, load_json(ledger, "completion ledger")["specs"]), default=0)
+    paths = [APPROVED / f"DELTA-v{i}.json" for i in range(baseline + 1, version + 1)]
+    paths = [p for p in paths if p.is_file()]
+    history = active_erd_delta_texts(paths) if paths else []
+    ownership = synthesis_ownership([delta], contracts, history + [(None, body)], current)
     inventory = set(contracts.get("files", []))
+    if paths:
+        inventory.update(active_inventory_files(paths, contracts))
+    if runtime_only:
+        from refreeze_delta import static_nodeids
+        static = {_id_family(n) for n in static_nodeids(Path("."))}
     for n, owner in ownership.items():
+        if runtime_only and _id_family(n) in static:
+            continue
         if owner not in inventory:
             reason = f"owner {owner} outside this freeze's inventory" if owner else "no ownership pin"
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
@@ -3561,6 +3627,14 @@ def main(argv):
         errors = _boundary_errors(contracts, NODEIDS.read_text().splitlines())
         if errors:
             fail(errors)
+        return
+    if argv[:1] == ["--preview-collected-pins"]:
+        version = int(argv[1])
+        delta = load_json(APPROVED / f"DELTA-v{version}.json", "frozen delta")
+        contracts = load_json(CONTRACTS, "contracts")
+        snapshot = APPROVED / f"ERD-DELTA-v{version}.md"
+        preview_ownership(delta, contracts, set(NODEIDS.read_text().splitlines()),
+                          version - 1, snapshot.read_text() if snapshot.exists() else "", True)
         return
     if argv[:1] == ["--preview-synthesis-pins"]:
         preview_synthesis_pins(*argv[1:])

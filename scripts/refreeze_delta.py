@@ -549,9 +549,11 @@ def cmd_pin_gate(argv: list[str]) -> int:
         # D-249 declarations pin changed tests even before the full
         # boundary validator checks the collected node IDs.
         for owner, cases in c.get("integration_tests", {}).items():
-            for tests in cases.values():
-                for family in tests:
-                    test_mapping.setdefault(family, owner)
+            for entry in cases.values():
+                tests = entry.get("tests", []) if isinstance(entry, dict) else entry
+                if isinstance(tests, list):
+                    for family in tests:
+                        test_mapping.setdefault(family, owner)
     erd = ""
     if args.erd_delta and Path(args.erd_delta).is_file():
         erd = Path(args.erd_delta).read_text()

@@ -305,5 +305,217 @@ def test_pinned_test_file_absent_from_report(tmp_path):
     assert rec["run_problem"] and "no regressions" not in line
 
 
+def test_milestone_effectiveness_assessment_tracks_all_seven_metrics(history):
+    import hashlib
+    root, v1 = history
+    commit(root, "reopen defect in v2 auth", None, "src/app.py")
+    commit(root, "[refreeze v3]", "tpm", "tests/test_c.py")
+    commit(root, "[task T3] attempt 1", "coder", "src/app.py")
+    commit(root, "[task T4] attempt 1", "coder", "src/other.py")
+    commit(root, "[task T4] attempt 2", "coder", "src/other.py")
+    commit(root, "[refreeze v4]", "tpm", "tests/test_c.py")
+    commit(root, "emergency hotfix for timeout", "human", "src/app.py")
+    commit(root, "[success] spec v4", "pipeline", "tasks/CURRENT.md")
+    tip_sha = git(root, "rev-parse", "HEAD")
+
+    (root / ".pipeline-completions.json").write_text(json.dumps({
+        "schema_version": 1,
+        "specs": {
+            "4": {
+                "tasks": {
+                    "T3": {"file": "src/app.py", "file_sha256": "a" * 64, "fingerprint": "b" * 64},
+                    "T4": {"file": "src/other.py", "file_sha256": "c" * 64, "fingerprint": "d" * 64},
+                }
+            }
+        },
+    }))
+
+    ca = root / ".coder-archive"
+    ca.mkdir()
+    # T3 accepted on attempt 1; T4 took 2 attempts; T5 archived only (unaccepted).
+    for name in ("4.T3.0.1.raw", "4.T4.0.1.raw", "4.T4.0.2.raw", "4.T5.0.1.raw", "4.T5.1.1.raw"):
+        (ca / name).write_text("x\n")
+
+    em = root / ".em-archive"
+    for folder, meta in (
+        ("2026-12-13_01_plan", "spec_version=4\nout=tasks/plan.json\noutcome=ok\nplan_gate=ok\n"),
+        ("2026-12-13_02_plan", "spec_version=4\nout=tasks/plan.json\noutcome=ok\nplan_gate=rejected\n"),
+        ("2026-12-13_03_diag", "spec_version=4\nout=tasks/diagnosis.json\noutcome=ok\nverdict=decomposition_wrong\ntask_id=DRIFT\n"),
+        ("2026-12-13_04_diag", "spec_version=4\nout=tasks/diagnosis.json\noutcome=invalid_json\ntask_id=T4\n"),
+        ("2026-12-13_05_other", "spec_version=3\nout=tasks/plan.json\noutcome=ok\nplan_gate=ok\n"),
+    ):
+        d = em / folder
+        d.mkdir(parents=True)
+        (d / "meta.txt").write_text(meta)
+
+    meas = root / ".measurement"
+    meas.mkdir(exist_ok=True)
+    (meas / "counters").write_text(
+        "2026-12-13T00:00:00Z\texit rc=1 phase=<none> task=<none> spec=4 elapsed=12s\n"
+        "2026-12-13T00:01:00Z\texit rc=0 phase=<none> task=<none> spec=4 elapsed=10s\n"
+    )
+    (meas / "legacy-v4.json").write_text(json.dumps({"regressions": ["tests/test_old.py::test_reg"]}))
+
+    # Real producer format: failed full run preserved in readiness-history.jsonl,
+    # followed by a later passing checksummed readiness.json.
+    (meas / "readiness-history.jsonl").write_text(
+        json.dumps({
+            "version": 1, "spec": "4", "scope": "full", "phase": "observed",
+            "tested": "1" * 40, "at": 100, "verdict": 1, "runner": 1, "clean": False,
+        }) + "\n"
+    )
+    passing_rec = {
+        "version": 1, "scope": "full", "phase": "final", "tested": "2" * 40,
+        "at": 200, "verdict": 0, "runner": 0, "clean": True,
+        "identity": {"spec": "4"},
+    }
+    checksum = hashlib.sha256(json.dumps(passing_rec, sort_keys=True).encode()).hexdigest()
+    (meas / "readiness.json").write_text(json.dumps({"checksum": checksum, "record": passing_rec}))
+
+    (root / ".pipeline-flakes.json").write_text(json.dumps({
+        "nodes": {"tests/test_b.py::test_flaky": [{"spec_version": 4}]}
+    }))
+
+    r_ro = subprocess.run(
+        [sys.executable, str(METRICS), "--root", str(root), "--assessment"],
+        capture_output=True, text=True,
+    )
+    assert r_ro.returncode == 0, r_ro.stderr
+    assert not (meas / "assessment-v4.json").exists()
+    data = json.loads(r_ro.stdout)
+
+    assert data["feature"] == "v4"
+    assert data["milestone_sha"] == tip_sha
+    assert data["first_attempt_coder_success"] == {
+        "tasks_total": 3,
+        "accepted_tasks": 2,
+        "unaccepted_tasks": 1,
+        "first_attempt_passed": 1,
+        "rate": round(1 / 3, 4),
+    }
+    assert data["em_interventions"]["total"] == 4
+    assert data["em_interventions"]["response_valid"] == 2
+    assert data["em_interventions"]["response_invalid"] == 2
+    # Plan 1 passed plan_gate=ok (resolved); Plan 2 rejected (unresolved);
+    # Diag 3 was decomposition_wrong with tpm_corrective_count=1 and no later plan (unresolved);
+    # Diag 4 was invalid_json (unresolved).
+    assert data["em_interventions"]["resolved"] == 1
+    assert data["em_interventions"]["unresolved"] == 3
+    assert data["em_interventions"]["plan_calls"] == {
+        "total": 2, "response_valid": 1, "response_invalid": 1,
+        "resolved": 1, "unresolved": 1, "unknown": 0,
+    }
+    assert data["em_interventions"]["diagnosis_calls"] == {
+        "total": 2, "response_valid": 1, "response_invalid": 1,
+        "resolved": 0, "unresolved": 2, "escalated": 0, "unknown": 0,
+    }
+    assert data["em_interventions"]["verdicts"] == {"decomposition_wrong": 1}
+    assert data["tpm_corrective_briefs"]["count"] == 1
+    assert data["tpm_corrective_briefs"]["refreezes_in_milestone"] == 2
+    assert data["tpm_corrective_briefs"]["corrective_commits"][0]["subject"] == "[refreeze v4]"
+    assert data["escaped_task_defects"]["total"] == 3
+    assert data["escaped_task_defects"]["drift_diagnoses"] == 1
+    assert data["escaped_task_defects"]["verdict_drift_runs"] == 1
+    assert data["escaped_task_defects"]["accepted_verdict_flakes"] == 1
+    assert data["escaped_task_defects"]["legacy_regressions"] == 1
+    assert data["full_suite_only_regressions"]["count"] == 2
+    assert data["full_suite_only_regressions"]["legacy_regressions"] == ["tests/test_old.py::test_reg"]
+    assert data["full_suite_only_regressions"]["full_scope_runs_observed"] == 2
+    assert data["full_suite_only_regressions"]["full_scope_failed_candidates"] == 1
+    assert data["manual_interventions"]["count"] == 1
+    assert data["manual_interventions"]["commits"][0]["subject"] == "emergency hotfix for timeout"
+    assert data["reopened_defects"]["count"] == 1
+    assert data["reopened_defects"]["commits"][0]["subject"] == "reopen defect in v2 auth"
+
+    r_write = subprocess.run(
+        [sys.executable, str(METRICS), "--root", str(root)],
+        capture_output=True, text=True,
+    )
+    assert r_write.returncode == 0, r_write.stderr
+    written = meas / "assessment-v4.json"
+    assert written.is_file()
+    assert json.loads(written.read_text()) == data
+
+    r_v1 = subprocess.run(
+        [sys.executable, str(METRICS), "--root", str(root), "--milestone", v1, "--assessment"],
+        capture_output=True, text=True,
+    )
+    assert r_v1.returncode == 0, r_v1.stderr
+    assert json.loads(r_v1.stdout)["reopened_defects"] is None
+
+
+def test_assessment_coder_success_requires_acceptance_evidence(tmp_path):
+    """An archived coder attempt without acceptance evidence must never count as passed."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, "[refreeze v1]", "tpm", "tests/test_a.py")
+    ca = tmp_path / ".coder-archive"
+    ca.mkdir()
+    (ca / "1.T1.0.1.raw").write_text("failed attempt\n")
+    r = subprocess.run(
+        [sys.executable, str(METRICS), "--root", str(tmp_path), "--feature", "v1", "--assessment"],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    data = json.loads(r.stdout)
+    assert data["first_attempt_coder_success"] == {
+        "tasks_total": 1,
+        "accepted_tasks": 0,
+        "unaccepted_tasks": 1,
+        "first_attempt_passed": 0,
+        "rate": 0.0,
+    }
+
+
+def test_assessment_em_validity_vs_resolution_and_unknown_metrics(tmp_path):
+    """Distinguish valid EM JSON from resolved interventions; report unavailable metrics as None."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    commit(tmp_path, "[refreeze v1]", "tpm", "tests/test_a.py")
+    commit(tmp_path, "[task T1] attempt 2", "coder", "src/a.py")
+    commit(tmp_path, "[success] spec v1", "pipeline", "tasks/CURRENT.md")
+
+    (tmp_path / ".pipeline-completions.json").write_text(json.dumps({
+        "schema_version": 1,
+        "specs": {
+            "1": {
+                "tasks": {
+                    "T1": {"file": "src/a.py", "file_sha256": "a" * 64, "fingerprint": "b" * 64},
+                }
+            }
+        },
+    }))
+    em = tmp_path / ".em-archive"
+    for folder, meta in (
+        # First brief_wrong on T1 did NOT resolve (T1 needed a second diagnosis).
+        ("2026-12-13_01_diag", "spec_version=1\nout=tasks/diagnosis.json\noutcome=ok\nverdict=brief_wrong\ntask_id=T1\n"),
+        # Second brief_wrong on T1 resolved (T1 accepted, no further diagnosis or TPM refreeze).
+        ("2026-12-13_02_diag", "spec_version=1\nout=tasks/diagnosis.json\noutcome=ok\nverdict=brief_wrong\ntask_id=T1\n"),
+        # Escalation is valid and escalated (not resolved in-plane).
+        ("2026-12-13_03_diag", "spec_version=1\nout=tasks/diagnosis.json\noutcome=ok\nverdict=contract_or_test_wrong\ntask_id=T2\n"),
+    ):
+        d = em / folder
+        d.mkdir(parents=True)
+        (d / "meta.txt").write_text(meta)
+
+    r = subprocess.run(
+        [sys.executable, str(METRICS), "--root", str(tmp_path), "--feature", "v1", "--assessment"],
+        capture_output=True, text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    data = json.loads(r.stdout)
+
+    assert data["em_interventions"]["response_valid"] == 3
+    assert data["em_interventions"]["response_invalid"] == 0
+    assert data["em_interventions"]["resolved"] == 1
+    assert data["em_interventions"]["unresolved"] == 1
+    assert data["em_interventions"]["escalated"] == 1
+
+    # No readiness.json and no legacy-v1.json -> unknown (None), never 0.
+    fs = data["full_suite_only_regressions"]
+    assert fs["count"] is None
+    assert fs["legacy_regressions"] is None
+    assert fs["full_scope_failed_candidates"] is None
+    assert data["escaped_task_defects"]["legacy_regressions"] is None
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

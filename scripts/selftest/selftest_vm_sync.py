@@ -433,3 +433,195 @@ def test_readiness_transfers_only_after_landing_and_host_checks_stay_local(env, 
     assert ready.status(host) == "ready"
     (host / "app.py").write_text("edited")
     assert ready.status(host) != "ready"
+
+
+def test_vm_land_transfers_and_verifies_legacy_report(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    (host / "legacy-pin.json").write_text('{"files":{"tests/test_old.py":"hash"}}')
+    ready.prepare(host)
+    run, ws = start(host, e)
+    key = ready.observe(ws)
+    (ws / ".measurement/legacy-v3.json").write_text(json.dumps({
+        "spec_version": "3", "regressions": ["tests/test_old.py::test_old"],
+        "run_problem": "", "skipped": 0, "changed_files": [], "known_failing_seen": []}))
+    ready.finish(ws, key, legacy=".measurement/legacy-v3.json")
+    r = vm_sync(e, "land", str(host), run)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (host / ".measurement/readiness.json").is_file()
+    assert (host / ".measurement/legacy-v3.json").is_file()
+    assert ready.status(host) == "review-needed"
+    tip = git(host, "rev-parse", "HEAD")
+    ready.run(host, "show", "--review-legacy", tip, "--disposition", "Reviewed legacy failure")
+    assert ready.status(host) == "ready"
+
+    # Mismatched/missing legacy report on VM must fail readiness import cleanly.
+    run2, ws2 = start(host, e)
+    key2 = ready.observe(ws2)
+    (ws2 / ".measurement/legacy-v3.json").write_text(json.dumps({
+        "spec_version": "3", "regressions": ["tests/test_old.py::test_old"],
+        "run_problem": "", "skipped": 0, "changed_files": [], "known_failing_seen": []}))
+    ready.finish(ws2, key2, legacy=".measurement/legacy-v3.json")
+    (ws2 / ".measurement/legacy-v3.json").write_text('{"tampered": true}')
+    r2 = vm_sync(e, "land", str(host), run2)
+    assert r2.returncode == 0
+    assert "invalid or unavailable candidate evidence" in r2.stderr
+
+
+def test_vm_land_transfers_and_verifies_milestone_assessment(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host)
+    run, ws = start(host, e)
+    ready.finish(ws, ready.observe(ws))
+    tip = git(ws, "rev-parse", "HEAD")
+    r_m = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(ws), "--feature", "v3"],
+        capture_output=True, text=True,
+    )
+    assert r_m.returncode == 0, r_m.stderr
+    assert (ws / ".measurement/assessment-v3.json").is_file()
+
+    r = vm_sync(e, "land", str(host), run)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    landed_assess = host / ".measurement/assessment-v3.json"
+    assert landed_assess.is_file(), r.stderr
+    data = json.loads(landed_assess.read_text())
+    assert data["milestone_sha"] == tip
+    assert data["feature"] == "v3"
+
+    # Tampered milestone_sha on VM must be rejected and leave host untouched.
+    run2, ws2 = start(host, e)
+    ready.finish(ws2, ready.observe(ws2))
+    r_m2 = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(ws2), "--feature", "v3"],
+        capture_output=True, text=True,
+    )
+    assert r_m2.returncode == 0, r_m2.stderr
+    bad = json.loads((ws2 / ".measurement/assessment-v3.json").read_text())
+    bad["milestone_sha"] = "0" * 40
+    (ws2 / ".measurement/assessment-v3.json").write_text(json.dumps(bad))
+    r2 = vm_sync(e, "land", str(host), run2)
+    assert r2.returncode == 0
+    assert "invalid or unavailable milestone assessment" in r2.stderr
+    assert json.loads(landed_assess.read_text())["milestone_sha"] == tip
+
+
+def test_vm_land_preserves_failed_candidate_history_for_host_recalculation(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host)
+    run, ws = start(host, e)
+    # Failed full-suite candidate followed by a passing full-suite candidate in the VM.
+    ready.observe(ws, scope="full", outcome="failed", rc=1)
+    ready.finish(ws, ready.observe(ws, scope="full", outcome="passed", rc=0))
+    r_m = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(ws), "--feature", "v3"],
+        capture_output=True, text=True,
+    )
+    assert r_m.returncode == 0, r_m.stderr
+    vm_assess = json.loads((ws / ".measurement/assessment-v3.json").read_text())
+    assert vm_assess["full_suite_only_regressions"]["full_scope_runs_observed"] == 2
+    assert vm_assess["full_suite_only_regressions"]["full_scope_failed_candidates"] == 1
+
+    r = vm_sync(e, "land", str(host), run)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert (host / ".measurement/readiness-history.jsonl").is_file()
+    transferred = json.loads((host / ".measurement/assessment-v3.json").read_text())
+
+    r_recalc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(host), "--assessment", "--feature", "v3"],
+        capture_output=True, text=True,
+    )
+    assert r_recalc.returncode == 0, r_recalc.stderr
+    recalculated = json.loads(r_recalc.stdout)
+    assert transferred["full_suite_only_regressions"] == recalculated["full_suite_only_regressions"]
+    assert recalculated["full_suite_only_regressions"]["full_scope_runs_observed"] == 2
+    assert recalculated["full_suite_only_regressions"]["full_scope_failed_candidates"] == 1
+    assert recalculated["full_suite_only_regressions"]["count"] == 1
+
+
+def test_vm_land_rejects_mismatched_assessment_feature_without_overwriting(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host)
+    (host / ".measurement").mkdir(exist_ok=True)
+    v1_path = host / ".measurement/assessment-v1.json"
+    v1_original = {"milestone_sha": "1" * 40, "feature": "v1", "sentinel": "keep"}
+    v1_path.write_text(json.dumps(v1_original))
+
+    run, ws = start(host, e)
+    ready.finish(ws, ready.observe(ws))
+    tip = git(ws, "rev-parse", "HEAD")
+    r_m = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(ws), "--feature", "v3"],
+        capture_output=True, text=True,
+    )
+    assert r_m.returncode == 0, r_m.stderr
+    # Keep the valid v3 milestone_sha, but mislabel the feature as v1.
+    mislabeled = json.loads((ws / ".measurement/assessment-v3.json").read_text())
+    assert mislabeled["milestone_sha"] == tip
+    mislabeled["feature"] = "v1"
+    (ws / ".measurement/assessment-v3.json").write_text(json.dumps(mislabeled))
+
+    r = vm_sync(e, "land", str(host), run)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "invalid or unavailable milestone assessment" in r.stderr
+    assert json.loads(v1_path.read_text()) == v1_original
+    assert not (host / ".measurement/assessment-v3.json").exists()
+
+    # Direct --import-vm must also reject the mismatch without touching assessment-v1.json.
+    r_imp = subprocess.run(
+        [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(host),
+         "--import-vm", str(ws / ".measurement/assessment-v3.json"), tip],
+        capture_output=True, text=True,
+    )
+    assert r_imp.returncode != 0
+    assert "does not match milestone spec" in r_imp.stderr
+    assert json.loads(v1_path.read_text()) == v1_original
+
+
+def test_vm_land_handles_interrupted_run_and_earlier_spec_history(env, monkeypatch):
+    import selftest_readiness as ready
+    host, _vm, e = env
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    ready.prepare(host)
+
+    # Scenario 1: interrupted full-suite run (non-0/1 verdict/runner) followed by a passing run.
+    run1, ws1 = start(host, e)
+    k_int = ready.run(ws1, "begin", "full")
+    ready.run(ws1, "observe", k_int, "3", "130")
+    ready.finish(ws1, ready.observe(ws1, scope="full", outcome="passed", rc=0))
+    assert ready.status(ws1) == "ready"
+    r1 = vm_sync(e, "land", str(host), run1)
+    assert r1.returncode == 0, (r1.stdout, r1.stderr)
+    assert ready.status(host) == "ready"
+    hist1 = [json.loads(line) for line in (host / ".measurement/readiness-history.jsonl").read_text().splitlines() if line.strip()]
+    assert any(h["verdict"] == 3 and h["runner"] == 130 and h["clean"] is False for h in hist1)
+    assert any(h["verdict"] == 0 and h["runner"] == 0 and h["clean"] is True for h in hist1)
+
+    # Scenario 2: failed run on v3 followed by corrective spec v4 and passing run.
+    run2, ws2 = start(host, e)
+    ready.observe(ws2, scope="full", outcome="failed", rc=1)
+    (ws2 / "scripts/.approved/VERSION").write_text("4\n")
+    ready.commit(ws2, "[refreeze v4] corrective spec")
+    k_v4 = ready.observe(ws2, scope="full", outcome="passed", rc=0)
+    with (ws2 / "tasks/CURRENT.md").open("a") as log:
+        log.write("bookkeeping v4\n")
+    ready.commit(ws2, "[success] spec v4 (plane aaaaaaaaaaaa)")
+    ready.run(ws2, "finish", k_v4, "1", "0", "-")
+    assert ready.status(ws2) == "ready"
+    # Also simulate a truncated/corrupt line in VM history; it must not block current readiness.
+    with (ws2 / ".measurement/readiness-history.jsonl").open("a") as fh:
+        fh.write("{truncated\n")
+
+    r2 = vm_sync(e, "land", str(host), run2)
+    assert r2.returncode == 0, (r2.stdout, r2.stderr)
+    assert ready.status(host) == "ready"
+    hist2 = [json.loads(line) for line in (host / ".measurement/readiness-history.jsonl").read_text().splitlines() if line.strip()]
+    assert any(h["spec"] == "3" and h["verdict"] == 1 for h in hist2)
+    assert any(h["spec"] == "4" and h["verdict"] == 0 and h["clean"] is True for h in hist2)
