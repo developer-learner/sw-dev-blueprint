@@ -187,8 +187,9 @@ see BLUEPRINT.md Rule 9.
 
 ## Product review
 
-Run `scripts/swbp readiness --app <app>` on a D-247 or newer pin. It
-reports whether this candidate has current full-suite and host evidence.
+On a D-251 or newer pin, run `scripts/swbp readiness --app <app> -- --require-ready`
+before handoff. A nonzero exit blocks handoff. The protected app push hook
+also checks readiness. Use the plain readiness command for inspection.
 See [Testing](docs/TESTING.md) for the result states and verification steps.
 
 ## Keeping docs current

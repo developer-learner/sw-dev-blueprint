@@ -21,6 +21,26 @@
 
 ## Decisions
 
+## D-252 — 2026-12-13 — Keep freeze ownership warnings in milestone scope
+
+Use the last successful spec as the boundary for earlier ownership and
+inventory. Include runtime-only families once sandbox collection supplies
+them. Keep diff inspection static and keep the pin gate independent.
+
+## D-251 — 2026-12-13 — Require product readiness and test declared defects
+
+The strict readiness command blocks product handoff on incomplete or
+stale evidence. Protected app pushes require the actual checked-out tip
+and its local readiness evidence. Scoped engineering work can continue.
+Local hooks cannot enforce external server actions.
+
+A frozen critical mutation names an exact test and a one-line edit.
+Run a passing isolated baseline and require an assertion in that test
+after the edit under the standard sandbox. Preserve the outcome with
+the initial full verdict through VM landing. Apps without declarations
+keep their existing suite. The TPM selects the critical behaviors.
+See docs/TESTING.md for deployment scope and limitations.
+
 ## D-250 — 2026-12-13 — Preserve task identity across repair plans
 
 Testchat freezes ea21488 (v142) and 7d97a69 (v141) reordered local brief

@@ -122,6 +122,10 @@ This is what moved up the ladder and why the role exists at frontier tier:
   that say what to match ("the Day screen as in prototype/index.html") and
   keep the tests the acceptance authority: the prototype shows the target,
   the tests decide pass or fail.
+- **Critical behavior (D-251).** For each critical test, declare a plausible
+  one-line defect and the exact test ID in `contracts.critical_mutations`.
+  Use a unique source anchor. Review the probes on each repair and refresh
+  stale anchors through refreeze. See docs/TESTING.md for the format.
 - **Host verification (D-247).** Name required platform checks in
   `contracts.host_checks` using unique lowercase IDs such as `audio-device`.
   Describe the action and expected result in the ERD. Omitting the field

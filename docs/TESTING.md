@@ -417,10 +417,9 @@ This adds a local requirement to that verification record without changing
 the frozen spec. A new build or VM import replaces the record. Declare
 standing requirements in `contracts.host_checks` for future builds.
 
-Run `scripts/swbp readiness --app <app>` before offering the build. Use
-`-- --json` for automation and check that `status` equals `ready`. The
-command exit code indicates whether the query ran. Only the result indicates
-readiness. A scoped run reports `full-run-needed` even if many tests ran.
+Run `scripts/swbp readiness --app <app> -- --require-ready` before offering
+the build. Stop on nonzero exit. Add `--json` for automation. Without
+`--require-ready`, the exit code only indicates whether inspection ran. A scoped run reports `full-run-needed` even if many tests ran.
 Both an explicit full run and D-191 fallback can qualify. Starting a later
 verdict replaces the previous receipt. A failed initial verdict stays visible
 even if triage accepts a flake. A missing or interrupted record, an unmatched
@@ -439,8 +438,46 @@ The VM transfers it on land, clearing supplemental host results. Keep the
 directory ignored. The identity covers the pinned builder, tracked files
 and modes except tasks/CURRENT.md and the two pipeline ledgers, frozen
 manifest, and sandbox recipe tag. It does not attest to ignored data, live
-services, the image binary or the honesty of host reports. No readiness
-result changes the milestone exit code or authorizes publication.
+services, the image binary or the honesty of host reports. Engineering milestone exit codes remain unchanged.
+
+### Protected app pushes and critical tests (D-251)
+
+The local app pre-push hook requires the protected branch candidate to
+equal the checked-out HEAD and pass the strict readiness command along
+with existing guard and static checks. Keep engineering work on feature
+branches. A server-side merge, a bypassed hook or an external distribution
+system falls outside this local check. Run the strict command on the host
+with the current receipt before handing over a build.
+
+The TPM lists critical test cases in the frozen contracts. For example,
+
+```json
+{
+  "critical_mutations": [
+    {"file":"src/cart.py", "find":"return subtotal + tax", "replace":"return subtotal", "test":"tests/test_cart.py::test_tax_in_total"}
+  ]
+}
+```
+
+Each entry selects one exact collected test ID and one unique source
+substring in the build lane. A clean full verdict automatically runs that
+test alone in an isolated clone of the tested commit, then repeats it with
+the one edit. Both calls use the project's sandbox. The baseline must pass.
+Only an assertion failure in the named test file counts as detection.
+A survivor, stale anchor, missing case, runner error or inconclusive result
+blocks readiness. See `--json` under `evidence.mutations` in declaration
+order. Refresh outdated probes via refreeze. Omission carries the prior list.
+Explicit `[]` clears it. Existing apps without declarations have no probes.
+The separate D-161 exploratory TSV tool remains advisory.
+
+### Ownership preview (D-252)
+
+The static diff reads ownership pins and inventory from earlier freezes
+since the last successful spec and overlays the incoming declaration.
+When apply collects runtime-generated families, Blueprint additionally
+checks their ownership before the freeze completes. A static-only preview
+cannot discover generated tests. Failed sandbox collection retains the
+existing static fallback. Both ownership checks are advisory.
 
 ## Module compatibility (D-248)
 
