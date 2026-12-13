@@ -8656,14 +8656,17 @@ def test_plan_subtree_replan_one_em_call(tmp_path):
     assert not (work / "tasks" / "plan-subtree.json").exists()
 
 
+@pytest.mark.parametrize("reordered", [False, True])
 @pytest.mark.parametrize("carried_brief", ["build a", "changes to carried work"])
-def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_brief):
+def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_brief, reordered):
     pins = {node: task["file"] for task in SUB_FULL_PLAN["tasks"] for node in task["tests"]}
     work = plan_workdir(tmp_path, dict(SUB_CONTRACTS, test_mapping=pins), [json.dumps(SUB_GOOD_REPLY)])
     approved = work / "scripts/.approved"
     (approved / "test-nodeids").write_text("\n".join(SUB_NODEIDS))
     (approved / "DELTA-v2.json").write_text(json.dumps(SUB_DELTA))
     briefs = [dict(SUB_FULL_PLAN["tasks"][0], brief=carried_brief), *SUB_GOOD_REPLY["tasks"]]
+    if reordered:
+        briefs = [dict(t, id=label) for t, label in zip(briefs, ("T2", "T3", "T1"))]
     (approved / "ERD-DELTA-v2.md").write_text(
         "## Coder briefs (verbatim)\n" +
         "\n".join(f"### {t['id']} — {t['file']}\n{t['brief']}" for t in briefs)
@@ -12061,3 +12064,28 @@ done
     r = subprocess.run(["bash", "-c", code], env={**os.environ, "task_catch":gate,
                        "evidence":message}, text=True, capture_output=True, check=True)
     assert r.stdout.strip() == expected
+
+
+def test_repair_new_predecessor_keeps_locked_tasks_and_runnable_tests(tmp_path):
+    contracts = dict(SUB_CONTRACTS, no_edit_files=["src/a.py", "src/b.py"],
+                     changed_files=["src/c.py"], test_mapping={SUB_NODEIDS[3]: "src/c.py"})
+    work = plan_workdir(tmp_path, contracts, [json.dumps(SUB_GOOD_REPLY)])
+    approved = work / "scripts/.approved"
+    nodes = [SUB_NODEIDS[i] for i in (0, 1, 3)]
+    (approved / "test-nodeids").write_text("\n".join(nodes))
+    (approved / "DELTA-v2.json").write_text(json.dumps(dict(
+        SUB_DELTA, changed_tests=nodes[-1:], changed_files=["src/c.py"],
+        changed_tests_granularity="function", inventory_files=contracts["files"])))
+    (approved / "ERD-DELTA-v2.md").write_text(
+        "## Coder briefs (verbatim)\n### T1 — src/c.py\nbuild c\n"
+        "### T2 — src/a.py\ncheck a\n### T3 — src/b.py\ncheck b\n"
+        "## Dependencies\n`src/a.py` depends on `src/c.py`\n"
+        "`src/b.py` depends on `src/a.py`\n")
+    (work / "tasks").mkdir()
+    (work / "tasks/plan.json").write_text(json.dumps(SUB_PRIOR))
+    result = run_drive_plan(work)
+    assert result.returncode == 0 and "CALLS=0" in result.stdout, (result.stdout, result.stderr)
+    tasks = json.loads((work / "tasks/plan.json").read_text())["tasks"]
+    assert {t["id"]: (t["file"], t["depends_on"], t["tests"]) for t in tasks} == {
+        "T1": ("src/a.py", ["T3"], nodes[:1]), "T2": ("src/b.py", ["T1"], nodes[1:2]),
+        "T3": ("src/c.py", [], nodes[2:])}
