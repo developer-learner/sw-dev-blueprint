@@ -188,7 +188,7 @@ def main() -> int:
     #     because a behavioural freeze forgot to restate them.
     merged = {key: value for key, value in staged.items() if key != "remove"}
     for key in ("no_edit_files", "externals", "test_mapping", "smoke_checks",
-                "prototype_refs", "modules", "integration_tests", "module_boundaries", "host_checks"):
+                "prototype_refs", "modules", "integration_tests", "module_boundaries", "host_checks", "critical_mutations"):
         if key not in merged and key in standing:
             merged[key] = standing[key]
 

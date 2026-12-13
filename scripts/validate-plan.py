@@ -546,6 +546,21 @@ def _host_check_errors(contracts):
 
 def _boundary_errors(contracts, nodeids=None):
     """Check the standing D-248 promises, including owners outside this delta."""
+    mutations = contracts.get("critical_mutations", [])
+    if not isinstance(mutations, list):
+        return ["contracts.critical_mutations must be an array"]
+    for i, m in enumerate(mutations):
+        try:
+            if (not isinstance(m, dict) or set(m) != {"file", "find", "replace", "test"}
+                    or any(not isinstance(v, str) or "\n" in v or "\r" in v or "\0" in v
+                           for v in m.values())
+                    or not m["find"] or m["find"] == m["replace"] or m in mutations[:i]
+                    or not m["test"].startswith("tests/") or "::" not in m["test"]
+                    or (nodeids is not None and m["test"] not in nodeids)):
+                raise ValueError("expected a unique one-line edit and exact frozen test ID")
+            validate_source_path(m["file"])
+        except (ValueError, OSError) as exc:
+            return [f"contracts.critical_mutations[{i}]: {exc}"]
     boundaries = contracts.get("module_boundaries", {})
     if not isinstance(boundaries, dict):
         return ["contracts.module_boundaries must map owner files to promises"]

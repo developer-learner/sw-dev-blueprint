@@ -205,3 +205,45 @@ def test_late_host_requirement_is_additive_and_bound_to_candidate(app):
     assert status(app) == "stale"
     assert subprocess.run([sys.executable, str(TOOL), "show", "--require-host", "browser"],
                           cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE}).returncode
+
+
+def test_strict_readiness_requires_current_ready_candidate(app):
+    run(app, "show", "--require-ready", rc=1)
+    finish(app, observe(app))
+    assert run(app, "show", "--require-ready").startswith("ready")
+    (app / "app.py").write_text("x = 2")
+    run(app, "show", "--require-ready", rc=1)
+
+
+@pytest.mark.parametrize("replacement,expected", [
+    ("2", "detected"), ("1 + 0", "survived"), ("1/0", "inconclusive"),
+    ("(", "runner-error")])
+def test_critical_probe_isolated(app, tmp_path_factory, replacement, expected):
+    # Only this fixed selftest fixture runs via a local sandbox stand-in.
+    import shutil
+    plane = tmp_path_factory.mktemp("probe") / "scripts"
+    plane.mkdir()
+    for name in ("readiness.py", "source_paths.py", "test-verdict.py"):
+        shutil.copy(SCRIPTS / name, plane)
+    shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
+    stub = plane / "sandbox-run.sh"
+    stub.write_text('#!/bin/sh\nshift 8\nexec python3 -B -m pytest "$@"\n')
+    stub.chmod(0o755)
+    (app / "src").mkdir()
+    (app / "tests").mkdir()
+    (app / "src/item.py").write_text("def x(): return 1\n")
+    (app / "tests/test_app.py").write_text("from src.item import x\ndef test_item():\n    assert x() == 1\n")
+    spec = app / "scripts/.approved/contracts.json"
+    spec.write_text(json.dumps({"critical_mutations": [
+        {"file": "src/item.py", "test": NODE, "find": "1", "replace": replacement}]}))
+    commit(app, "critical check")
+    observe(app, node=NODE, scope="scoped")
+    # Reuse the synthetic initial report with an exact, passing full verdict.
+    key = run(app, "begin", "full")
+    r = subprocess.run([sys.executable, str(plane / "readiness.py"), "observe", key, "0", "0"],
+                       cwd=app, env={**os.environ, "SWBP_PLANE_SHA": PLANE},
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and expected in r.stderr, r.stderr
+    finish(app, key)
+    assert status(app) == ("ready" if expected == "detected" else "investigate")
+    assert (app / "src/item.py").read_text() == "def x(): return 1\n"

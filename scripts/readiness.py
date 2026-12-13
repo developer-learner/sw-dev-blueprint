@@ -1,4 +1,4 @@
-"""D-247. Advisory product review evidence, independent of milestone success.
+"""D-247 and D-251. Product review evidence, independent of milestone success.
 
 Only the conductor-facing 'show' command is exposed by swbp. The builder
 records the initial verdict before triage, then seals it after finalization.
@@ -96,6 +96,51 @@ def begin(scope):
     print(key)
 
 
+def probe_mutation(m, revision, reader):
+    """Only the sandbox runs project code. No project checkout is edited."""
+    from source_paths import read_source, write_source
+    root = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="swbp-probe-") as tmp:
+        subprocess.run(["git", "clone", "-q", "--no-local", "--no-checkout", root, tmp], check=True)
+        subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=tmp, check=True)
+        try:
+            os.chdir(tmp)
+            text = read_source(m["file"])
+            if text.count(m["find"]) != 1 or m["find"] == m["replace"]:
+                return "invalid-anchor"
+            Path(".cache").mkdir()
+            for phase in ("baseline", "probe"):
+                if phase == "probe":
+                    write_source(m["file"], text.replace(m["find"], m["replace"], 1))
+                report = f"{phase}.json"
+                rc = subprocess.run([HERE / "sandbox-run.sh", "--rw", ".cache", "--",
+                                     "pytest", "-p", "no:cacheprovider", "-p", "swbp_page_errors",
+                                     "--rootdir=.", "--json-report", f"--json-report-file=.cache/{report}",
+                                     "--", m["test"]], stdout=subprocess.DEVNULL, timeout=300).returncode
+                if rc not in (0, 1):
+                    return "runner-error"
+                rows, ids, errors = reader["checked_records"](reader["read_report"](report), rc)
+                if errors or ids != {m["test"]}:
+                    return "inconclusive"
+                if phase == "baseline":
+                    if rc or rows[0]["outcome"] != "passed":
+                        return "baseline-failed"
+                elif not rc:
+                    return "survived"
+            row = rows[0]
+            call = row["call"]
+            crash = call.get("crash", {})
+            test_path = m["test"].split("::")[0]
+            if (row["outcome"] == call["outcome"] == "failed"
+                    and row["setup"]["outcome"] == row["teardown"]["outcome"] == "passed"
+                    and crash.get("path") in (test_path, "/work/" + test_path, str(Path.cwd() / test_path))
+                    and re.match(r"^(?:assert\s|AssertionError\b)", crash.get("message", ""))):
+                return "detected"
+            return "inconclusive"
+        finally:
+            os.chdir(root)
+
+
 def observe(data, verdict_rc, runner):
     require(data["phase"] == "started", "Wrong verdict phase")
     require(data["identity"] == identity(), "Inputs changed during tests")
@@ -117,6 +162,16 @@ def observe(data, verdict_rc, runner):
                                 if t["outcome"] not in ("failed", "error")),
                     clean=(verdict_rc == result == runner == 0
                            and all(t["outcome"] == "passed" for t in tests)))
+        if data["clean"]:
+            data["mutations"] = []
+            for m in json.loads((SPEC / "contracts.json").read_text()).get("critical_mutations", []):
+                try:
+                    result = (probe_mutation(m, data["tested"], reader)
+                              if m["test"] in ids else "missing-test")
+                except (*ERRORS, subprocess.TimeoutExpired, AttributeError) as exc:
+                    result = f"error: {type(exc).__name__}"
+                data["mutations"].append(result)
+                print(f"critical mutation {m['file']} {m['test']}: {result}", file=sys.stderr)
     save(data)
 
 
@@ -167,7 +222,13 @@ def evaluate(data, args):
     require(data["clean"] is True and data["runner"] == data["verdict"] == 0
             and data["expected"] > 0 and data["executed"] > 0
             and data["missing"] == data["unexpected"] == 0, "Incomplete test coverage")
-    checks = json.loads((SPEC / "contracts.json").read_text()).get("host_checks", [])
+    contracts = json.loads((SPEC / "contracts.json").read_text())
+    mutations = contracts.get("critical_mutations", [])
+    require(isinstance(mutations, list), "Invalid critical mutations")
+    results = data.get("mutations", [])
+    if results != ["detected"] * len(mutations):
+        return "investigate", f"Critical mutation checks need review: {results}"
+    checks = contracts.get("host_checks", [])
     require(isinstance(checks, list) and all(isinstance(name, str) for name in checks),
             "Invalid host checks")
     extra = data.get("required_host", [])
@@ -207,6 +268,7 @@ def show(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--require-ready", action="store_true")
     group.add_argument("--require-host", metavar="CHECK")
     group.add_argument("--host", nargs=2, metavar=("CHECK", "pass|fail"))
     group.add_argument("--review-legacy", metavar="COMMIT")
@@ -240,11 +302,13 @@ def show(argv):
         result["evidence"] = {k: data[k] for k in (
             "identity", "validated_plan", "at", "environment", "runner", "verdict",
             "expected", "executed", "missing", "unexpected", "skipped", "failed",
-            "attempts", "flake", "legacy", "host", "required_host", "review") if k in data}
+            "attempts", "flake", "mutations", "legacy", "host", "required_host", "review") if k in data}
         print(json.dumps(result))
     else:
         print(f"{status} — {reason}")
         print(f"Current {current[:12]}   Tested {(result['tested'] or 'unknown')[:12]}")
+    if args.require_ready and (status != "ready" or git("rev-parse", "HEAD") != current):
+        sys.exit("readiness: candidate blocked")
 
 
 ERRORS = (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError, IndexError)

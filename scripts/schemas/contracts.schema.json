@@ -10,6 +10,20 @@
   "entry_points"
  ],
  "properties": {
+  "critical_mutations": {
+   "type": "array", "uniqueItems": true,
+   "description": "Each exact test must detect its one-line defect on the verified full candidate.",
+   "items": {
+    "type": "object", "additionalProperties": false,
+    "required": ["file", "find", "replace", "test"],
+    "properties": {
+     "file": {"type": "string", "minLength": 1},
+     "find": {"type": "string", "minLength": 1},
+     "replace": {"type": "string"},
+     "test": {"type": "string", "minLength": 1}
+    }
+   }
+  },
   "host_checks": {
    "type": "array",
    "uniqueItems": true,

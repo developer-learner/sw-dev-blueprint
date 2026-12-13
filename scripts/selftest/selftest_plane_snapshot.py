@@ -549,8 +549,8 @@ def test_pre_push_app_mode_runs_app_checks_not_the_plane_suite(tmp_path):
     hook = str(PLANE / ".githooks" / "pre-push")
     ok = subprocess.run(["bash", hook, "origin", "url"], cwd=app, input=_push_line(head),
                         capture_output=True, text=True, env=env)
-    assert ok.returncode == 0, ok.stderr
-    assert "app checks green" in ok.stderr
+    assert ok.returncode != 0, ok.stderr
+    assert "candidate blocked" in ok.stderr
     assert "control-plane suite" not in ok.stderr
 
     # a hand edit to a frozen test: the frozen-spec check refuses the push
@@ -709,3 +709,35 @@ def test_swbp_hooks_refuse_when_the_snapshot_is_purged(tmp_path):
     r = subprocess.run(["git", "-C", str(app), "commit", "-qm", "gated again"],
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+def test_pre_push_requires_exact_ready_app_tip(tmp_path):
+    import json
+    plane = "a" * 40
+    app = _swbp_app(tmp_path, plane)
+    node = "tests/api_tests.py::test_item"
+    (app / "scripts/.approved/test-nodeids").write_text(node + "\n")
+    (app / ".gitignore").write_text(".cache/\n.measurement/\n")
+    _frozen(app)
+    _git(app, "add", "-A")
+    _git(app, "commit", "-qm", "seed", "-m", "Swbp-Role: tpm")
+    old = _git(app, "rev-parse", "HEAD")
+
+    def readiness(*args):
+        return subprocess.check_output([sys.executable, PLANE / "scripts/readiness.py", *args],
+                                       env={**os.environ, "SWBP_PLANE_SHA": plane},
+                                       cwd=app, text=True).strip()
+
+    key = readiness("begin", "full")
+    (app / ".cache").mkdir()
+    row = dict(nodeid=node, outcome="passed", call={"outcome": "passed"},
+               setup={"outcome": "passed"}, teardown={"outcome": "passed"})
+    (app / ".cache/test-report.json").write_text(json.dumps(
+        dict(exitcode=0, summary=dict(total=1, passed=1), tests=[row])))
+    readiness("observe", key, "0", "0")
+    _git(app, "commit", "--allow-empty", "-qm", "[success] spec v1")
+    readiness("finish", key, "1", "0", "-")
+    for tip, allowed in [(_git(app, "rev-parse", "HEAD"), True), (old, False)]:
+        result = subprocess.run(["bash", PLANE / ".githooks/pre-push", "origin", "url"],
+                                cwd=app, input=_push_line(tip), text=True, capture_output=True)
+        assert (result.returncode == 0) == allowed, result.stderr

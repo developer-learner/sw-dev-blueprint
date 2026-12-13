@@ -451,3 +451,14 @@ def test_integration_owner_reaches_freeze_and_synthesis(tmp_path):
     delta = {"changed_tests": [family], "changed_tests_granularity": "function"}
     case = family + "[web]"
     assert VP.synthesis_ownership([delta], contracts, [], {case}) == {case: owner}
+
+
+def test_critical_mutations_validate_and_carry(tmp_path):
+    node = "tests/test_cart.py::test_total"
+    item = {"file": "src/a.js", "test": node, "find": "total + tax", "replace": "total"}
+    initial = dict(BASE, critical_mutations=[item])
+    assert not VP._boundary_errors(initial, [node])
+    assert VP._boundary_errors(initial, [])
+    for bad in (dict(item, file="../app"), dict(item, replace=item["find"]), dict(item, find="")):
+        assert VP._boundary_errors(dict(BASE, critical_mutations=[bad]), [node])
+    assert json.loads(_merge(tmp_path, initial, dict(BASE, erd_version=2)).stdout)["critical_mutations"] == [item]
