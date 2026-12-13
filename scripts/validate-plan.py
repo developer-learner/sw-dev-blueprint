@@ -2740,13 +2740,18 @@ def runnable_milestone_ids(deltas, contracts, current_ids):
     return runnable
 
 
-def synthesis_ownership(deltas, contracts, erd_texts, current_ids):
+def synthesis_ownership(deltas, contracts, erd_texts, current_ids, extra_nodes=()):
     runnable = runnable_milestone_ids(deltas, contracts, current_ids)
     pins = dict(contracts.get("test_mapping") or {})
     for _, body in erd_texts:
         pins.update(_parse_mapping_pins(body))
     owners = _family_mapping(pins)
-    return {n: owners.get(_id_family(n)) for n in sorted(runnable)}
+    for owner, cases in contracts.get("integration_tests", {}).items():
+        for tests in cases.values():
+            for family in tests:
+                if owners.setdefault(family, owner) != owner:
+                    fail([f"conflicting integration test ownership for {family}"])
+    return {n: owners.get(_id_family(n)) for n in sorted(runnable.union(extra_nodes))}
 
 
 def preview_synthesis_pins(root, contracts_path, erd, *files):
