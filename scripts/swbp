@@ -21,7 +21,7 @@ die() { echo "swbp: $*" >&2; exit 1; }
 
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
-  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness" >&2
+  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
   exit 2
@@ -37,7 +37,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|commit) ;;
+  orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|restore-rejected|commit) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -121,6 +121,7 @@ fi
 [ -f "$ROOT/scripts/swbp" ] \
   || die "builder ref $SHA predates swbp (D-186 stage B) — pin a newer ref"
 case "$CMD" in
+  restore-rejected) SCRIPT="$ROOT/scripts/completion-ledger.py" ;;
   readiness) SCRIPT="$ROOT/scripts/readiness.py" ;;
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
@@ -192,6 +193,12 @@ export SWBP_PLANE_SNAPSHOT="$ROOT" SWBP_PLANE_SHA="$SHA" SWBP_APP_ROOT="$APP" \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
   GIT_CONFIG_VALUE_0="$ROOT/.githooks"
 case "$CMD" in
+  restore-rejected)
+    [ "$#" = 1 ] || die "restore-rejected needs one escalated task ID"
+    file=$(python3 "$SCRIPT" restore-rejected --output "$1") || die "restore rejected"
+    source "$ROOT/scripts/git-provenance.sh"
+    GIT_LITERAL_PATHSPECS=1 swbp_commit pipeline "[restore] rejected $1 to pre-task source" "$file"
+    exit $? ;;
   guard)
     exec python3 "$SCRIPT" "$@" ;;
   commit)

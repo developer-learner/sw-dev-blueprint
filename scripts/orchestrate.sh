@@ -1396,6 +1396,7 @@ prefetch_launch() {
     [ "$slots" -gt 0 ] || break
     [ "$cand" = "$next" ] && continue
     [ "$(tstat "$cand")" = "pending" ] || continue
+    [ ! -f "$TASK_STATE/$cand.recheck" ] || continue
     [ "$(counter "$cand" strikes)" = "0" ] || continue
     [ -d "$PREFETCH_DIR/$cand" ] && continue
     deps_ok=1
@@ -2872,6 +2873,10 @@ reset_active_delta_tasks() {
   if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     echo "=== Resetting active delta scope (baseline v$DELTA_BASELINE_V, frozen v$FROZEN_V) ==="
     for id in $ACTIVE_AFFECTED; do
+      rm -f "$TASK_STATE/$id.recheck"
+      if grep -Fxq -- "$id" <<< "${RECHECK_TASKS:-}"; then
+        cp "$TASK_STATE/$id.fp" "$TASK_STATE/$id.recheck"
+      fi
       echo "  reset: $id"
       set_tstat "$id" pending
       rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
@@ -2913,7 +2918,13 @@ fi
 # also caught by the fingerprint pass below; this catches the remaining case:
 # unchanged entries whose mapped TEST CONTENT changed in the delta.
 if [ "$SPEC_ADVANCED" = "1" ]; then
+  RECHECK_TASKS=""
+  if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
+    RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
+      --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+  fi
   reset_active_delta_tasks
+  RECHECK_TASKS=""
 fi
 write_state spec_version "$FROZEN_V"
 
@@ -2997,8 +3008,17 @@ while :; do
   done <<< "$mapped_out"
   smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
   strikes=$(counter "$id" strikes)
+  if [ -f "$TASK_STATE/$id.recheck" ]; then
+    fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
+    if [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] && [ -f "$file" ] &&
+       [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ]; then
+      recheck=1
+    fi
+    rm -f "$TASK_STATE/$id.recheck"
+  fi
   if [ "$recheck" = 1 ]; then
-    echo "--- Rechecking $id -> $file (output changed or missing stamp) ---"
+    echo "--- Rechecking $id -> $file against current acceptance ---"
+    attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
   else
     # D-210: attempt numbers are monotonic per task (logs, archive, evidence
@@ -3014,7 +3034,7 @@ while :; do
     # reuse it across strikes, so a later strike's diff cannot smuggle an earlier
     # strike's new violation past the gate as "unchanged". An empty capture
     # (greenfield, no commits yet) reads as NONE at the gate → whole-file lint.
-    if [ "$strikes" = "0" ]; then
+    if [ "$strikes" = "0" ] && [ ! -f "$TASK_STATE/$id.lintbase" ]; then
       git rev-parse HEAD > "$TASK_STATE/$id.lintbase" 2>/dev/null || : > "$TASK_STATE/$id.lintbase"
     fi
 

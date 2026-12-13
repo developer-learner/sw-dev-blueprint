@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -147,6 +148,60 @@ def accepted_digest(state, task):
     return None
 
 
+def reusable(args: argparse.Namespace) -> None:
+    """Schedule acceptance again only when both task and output still match."""
+    for task in load_plan(args.plan):
+        tid = task["id"]
+        state = args.task_state
+        try:
+            if ((state / f"{tid}.status").read_text().strip() == "done"
+                    and (state / f"{tid}.fp").read_text().strip() == task_fingerprint(task)
+                    and accepted_digest(state, task)):
+                print(tid)
+        except (FileNotFoundError, LedgerError):
+            continue
+
+
+def restore_rejected(args: argparse.Namespace) -> None:
+    """Restore only a committed rejected attempt. The launcher owns the commit."""
+    from source_paths import source_parts
+
+    def git(*command: str) -> str:
+        return subprocess.check_output(["git", "--literal-pathspecs", *command], text=True).strip()
+
+    tid = args.output
+    tasks = [t for t in load_plan(args.plan) if t["id"] == tid]
+    if len(tasks) != 1:
+        raise LedgerError("expected one rejected task")
+    path = tasks[0]["file"]
+    source_parts(path)
+    state = args.task_state
+    base = (state / f"{tid}.lintbase").read_text().strip()
+    if (not re.fullmatch(r"[0-9a-f]{40,64}", base)
+            or (state / f"{tid}.status").read_text().strip() != "escalated"
+            or git("status", "--porcelain", "--untracked-files=no")
+            or Path(path).resolve() != Path(path).absolute()
+            or file_sha256(safe_output_path(path)) != (state / f"{tid}.lasthash").read_text().strip()):
+        raise LedgerError("expected unchanged, committed output of an escalated task")
+    git("merge-base", "--is-ancestor", base, "HEAD")
+    history = git("log", "--format=%H", base+"..HEAD", "--", path).splitlines()
+    if not history:
+        raise LedgerError("no rejected commits")
+    for sha in history:
+        trailers = git("show", "-s", "--format=%(trailers:only)", sha).splitlines()
+        if "Swbp-Role: coder" not in trailers or f"Swbp-Task: {tid}" not in trailers:
+            raise LedgerError("refusing to overwrite unrelated work")
+    if not git("ls-tree", base, "--", path).startswith(("100644 ", "100755 ")):
+        raise LedgerError("no regular pre-task file to restore")
+    stamp = state / f"{tid}.sha256"
+    if stamp.is_file():
+        original = subprocess.check_output(["git", "show", f"{base}:{path}"])
+        if hashlib.sha256(original).hexdigest() != stamp.read_text().strip():
+            raise LedgerError("pre-task revision differs from last acceptance, review the repair")
+    git("restore", "--source="+base, "--worktree", "--", path)
+    print(path)
+
+
 def stale(args):
     """Inspect done tasks in one pass. A legacy checkpoint needs verification."""
     for task in load_plan(args.plan):
@@ -256,7 +311,7 @@ def latest(args):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest"))
+    parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest", "reusable", "restore-rejected"))
     parser.add_argument("--output")
     parser.add_argument("--spec-version", type=int)
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
@@ -279,6 +334,10 @@ def main(argv=None):
     try:
         if args.action == "digest":
             print(file_sha256(safe_output_path(args.output)))
+        elif args.action == "reusable":
+            reusable(args)
+        elif args.action == "restore-rejected":
+            restore_rejected(args)
         elif args.action == "stale":
             stale(args)
         elif args.action == "record":
@@ -287,7 +346,7 @@ def main(argv=None):
             restore(args)
         else:
             latest(args)
-    except (LedgerError, OSError) as exc:
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"completion-ledger: {exc}", file=sys.stderr)
         return 1
     return 0
