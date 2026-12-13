@@ -12035,3 +12035,29 @@ def test_rejected_output_requires_provenance_and_clean_tree(tmp_path):
     stamp.write_text(digest)
     assert restore().returncode == 0
     assert path.read_text()=="B = 2\n"
+
+
+@pytest.mark.parametrize("gate,message,expected", [
+    ("test-verdict", "AssertionError: 422", "escalated"),
+    ("test-verdict", "timeout", "review"),
+    ("lint-changed", "F821", "escalated"),
+    ("mypy", "invalid type", "escalated"),
+])
+def test_repeated_diagnosis_route(gate, message, expected):
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    start = source.index("  # Repeated deterministic failures")
+    section = source[start:source.index('  case "$DIAG_VERDICT" in', start)]
+    code = """
+set -eu
+id=T1 DIAG_FILE=diagnosis.json DIAG_VERDICT=transient_or_environmental
+fail_sig=x previous_sig=x previous_evidence="$evidence"
+package_escalation() { test "$1" = repeated-failure; }
+set_tstat() { echo "$2"; }
+for i in 1; do
+""" + section + """
+echo review
+done
+"""
+    r = subprocess.run(["bash", "-c", code], env={**os.environ, "task_catch":gate,
+                       "evidence":message}, text=True, capture_output=True, check=True)
+    assert r.stdout.strip() == expected

@@ -1016,6 +1016,7 @@ SPEC_ADVANCED=0
 if [ "$FROZEN_V" != "$LAST_V" ]; then
   SPEC_ADVANCED=1
   echo "frozen spec advanced v$LAST_V -> v$FROZEN_V"
+  rm -f "$STATE_DIR"/diagnosis-*.json
   rm -rf "$ESC_DIR"; mkdir -p "$ESC_DIR"   # bundles answered by this delta are consumed
 fi
 
@@ -2634,6 +2635,9 @@ if isinstance(d, dict):
       fi
     fi
   done
+  if [ "$id" != DRIFT ] && declare -F package_escalation >/dev/null; then
+    package_escalation "invalid-diagnosis" "$id" "$evidence. EM validation: $verrs" "-"
+  fi
   FAULT_ROLE="em"
   die "EM diagnosis for $id still invalid after one retry — halting (Rule 4): $verrs"
 }
@@ -2642,6 +2646,11 @@ if isinstance(d, dict):
 package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
   local kind="$1" id="$2" evidence="$3" diag="$4"
   local dir="$ESC_DIR/$id"
+  if [ "$kind" = caps-exhausted ] && [ "$diag" = "-" ] &&
+     [ -f "${STATE_DIR:-.pipeline-state}/diagnosis-$id.json" ] &&
+     [ ! -L "${STATE_DIR:-.pipeline-state}/diagnosis-$id.json" ]; then
+    diag="${STATE_DIR:-.pipeline-state}/diagnosis-$id.json"
+  fi
   mkdir -p "$dir"
   # The bundle ships to the external web-chat TPM: copy the report WITHOUT
   # following symlinks (a sandbox-planted link would read a read-only mount
@@ -2670,9 +2679,7 @@ print(json.dumps(t, indent=2))"
     echo
     if [ "$diag" = "-" ]; then
       echo "### EM diagnosis"
-      echo "(none — $kind was detected mechanically; no EM consult was"
-      echo "involved because the recorded evidence already identifies the"
-      echo "frozen-spec defect.)"
+      echo "(no EM consult attached for $kind. Determine ownership from the evidence.)"
     else
       echo "### EM diagnosis (schema-validated)"
       echo '```json'
@@ -3181,6 +3188,8 @@ while :; do
   else
     fail_sig="${task_catch:-other}:$(printf '%s' "$evidence" | head -c 300)"
   fi
+  previous_evidence=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
+  previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
   strikes=$(counter "$id" strikes)
   [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && continue   # plain retry with failure appended
@@ -3215,6 +3224,16 @@ while :; do
     continue
   fi
   consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')"
+  # Repeated deterministic failures still need an actionable diagnosis.
+  if [ "$DIAG_VERDICT" = transient_or_environmental ] && [ "$previous_sig" = "$fail_sig" ] &&
+     [ -n "$previous_evidence" ] && [ "$previous_evidence" = "$evidence" ]; then
+    case "$task_catch:$evidence" in
+      lint-changed:*|mypy:*|test-verdict:*AssertionError*)
+        package_escalation "repeated-failure" "$id" "$evidence" "$DIAG_FILE"
+        set_tstat "$id" escalated
+        continue ;;
+    esac
+  fi
   case "$DIAG_VERDICT" in
     brief_wrong)
       # D-234: the brief to revise may be an EARLIER task's (brief_task).
