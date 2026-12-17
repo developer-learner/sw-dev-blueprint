@@ -245,6 +245,7 @@ cd "$_toplevel"
 #   plan_revisions       EM plan re-emit counter (cap: MAX_PLAN_REVISIONS)
 #   tasks/<id>.status    pending|done|escalated|blocked
 #   tasks/<id>.strikes|.revisions|.fp|.lastfail   per-task counters/fingerprint
+#   repair-history.json  exhausted mapped tests across refreezes (D-254)
 #   mypy-green/<sha256>  successful mypy result for one exact source/config state
 #   briefs/<id>          EM-revised brief overriding the plan's brief
 #   logs/<id>-a<n>.raw|.log   coder attempt transcripts; em-last.raw|.err
@@ -1406,6 +1407,10 @@ prefetch_launch() {
     done
     [ "$deps_ok" = "1" ] || continue
     cfile=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$cand" --field file)
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      # Only the foreground loop may authorize a new repair strategy.
+      python3 "$PLANE_DIR/scripts/repair_history.py" prefetch "$cfile" "$FROZEN_V" || continue
+    fi
     ne=$(task_no_edit "$cand" "$cfile")
     [ "${ne%% *}" = "1" ] && continue
     d="$PREFETCH_DIR/$cand"
@@ -2861,6 +2866,19 @@ ensure_plan
 # Compute once per validated plan, fail closed, then share the exact result
 # between state reset and D-65 edit permission. Plan revisions call both
 # helpers again before continuing the DAG (D-113).
+# D-254: use the existing escalation path. Only count mapped pytest failures
+# after the ordinary retry and progress rules exhaust a brief's strikes.
+repair_history() {
+  REPAIR_MESSAGE=$(python3 "$PLANE_DIR/scripts/repair_history.py" "$1" "$file" "$FROZEN_V") \
+    || die "cannot verify cross-spec repair history for $file"
+  if [ -n "$REPAIR_MESSAGE" ]; then
+    echo "$REPAIR_MESSAGE"
+    package_escalation "repair-strategy" "$id" "$REPAIR_MESSAGE ${2:-}" "-"
+    set_tstat "$id" escalated
+    return 1
+  fi
+}
+
 # BEGIN D-113 affected helpers (selftest extracts this block)
 compute_active_delta_scope() {
   ACTIVE_AFFECTED=""
@@ -3028,6 +3046,9 @@ while :; do
     attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
   else
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history before || continue
+    fi
     # D-210: attempt numbers are monotonic per task (logs, archive, evidence
     # entries); strikes are the retry budget, which a repair extension can
     # hold below the cap — so the two can no longer share a number.
@@ -3169,6 +3190,9 @@ while :; do
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
+    if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3192,6 +3216,13 @@ while :; do
   previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
   strikes=$(counter "$id" strikes)
+  if [ "$task_catch" = test-verdict ] && [ "$MAX_TASK_STRIKES" -gt 1 ]; then
+    if [ "$strikes" -ge "$MAX_TASK_STRIKES" ]; then
+      repair_history exhausted "$evidence" || continue
+    elif [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history red "$evidence" || continue
+    fi
+  fi
   [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && continue   # plain retry with failure appended
 
   # --- Fail-fast (MAX_TASK_STRIKES=1, opt-in since D-70) ---
