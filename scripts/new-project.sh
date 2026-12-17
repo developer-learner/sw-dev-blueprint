@@ -4,8 +4,8 @@
 #   scripts/new-project.sh [--targeted] <project-name> [--from <blueprint>] [--skip-bootstrap]
 #
 # Creates <project-name> as a sibling of the blueprint checkout with NO control
-# plane: child-owned files, app CI + swbp-guard workflows, and a `.swbp` pin to
-# the blueprint's HEAD. The pipeline runs from the builder:
+# plane: child-owned files, app CI + swbp-guard workflows, and a `.swbp` link to
+# the blueprint's main. The pipeline runs from the builder:
 # `scripts/swbp <cmd> --app <project>`. --skip-bootstrap skips only the LLM
 # preflight. (`--targeted` is accepted for compatibility; it is the only mode.
 # The copy-seed and born-linked modes were retired with the sync layer at
@@ -95,9 +95,9 @@ born_targeted() {
     || die "git identity missing — set user.name/user.email (or GIT_AUTHOR_*/GIT_COMMITTER_* env)"
   target="$(cd "$blueprint/.." && pwd -P)/$name"
   [ -e "$target" ] && die "target already exists: $target"
-  birth_sha="$(git -C "$blueprint" rev-parse HEAD)"
+  birth_sha="$(python3 "$blueprint/scripts/milestone_plane.py" latest)"
   git -C "$blueprint" cat-file -e "$birth_sha:scripts/swbp" 2>/dev/null \
-    || die "builder HEAD $birth_sha has no committed scripts/swbp — commit it first"
+    || die "builder main $birth_sha has no committed scripts/swbp — commit it first"
 
   echo "🧬 Builder-targeted seeding: $name"
   echo "   builder: $blueprint @ ${birth_sha:0:12}"
@@ -110,13 +110,11 @@ born_targeted() {
   # builder owns the sandbox recipe and builds it at first pipeline use.
   for f in CLAUDE.md CONVENTIONS.md README.md .gitignore .gate-paths opencode.json \
            requirements.txt .env.example; do
-    [ -f "$blueprint/$f" ] && cp "$blueprint/$f" "$target/$f"
+    git -C "$blueprint" show "$birth_sha:$f" > "$target/$f"
   done
-  for wf in "$blueprint"/app-template/.github/workflows/*.yml; do
-    cp "$wf" "$target/.github/workflows/$(basename "$wf")"
-  done
+  git -C "$blueprint" archive "$birth_sha:app-template" .github/workflows | tar -x -C "$target"
   ln -s CLAUDE.md "$target/AGENTS.md"
-  printf 'repo=developer-learner/sw-dev-blueprint\nref=%s\n' "$birth_sha" > "$target/.swbp"
+  printf 'repo=developer-learner/sw-dev-blueprint\nref=%s\ntrack=main\n' "$birth_sha" > "$target/.swbp"
 
   find "$target" -type f \( -name "*.md" -o -name "*.yml" -o -name "*.yaml" \) \
     -exec "${SED_INPLACE[@]}" "s/\[PROJECT_NAME\]/$name/g" {} +
@@ -127,7 +125,7 @@ path, builder, app = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 note = f"""> **D-186 — builder-targeted app.** This repo carries no control plane.
 > Every `scripts/<name>.sh` named below means
 > `{builder}/scripts/swbp <name> --app {app} [-- args]`. The builder version
-> is pinned in `.swbp`; change it only between milestones. A person's change
+> follows main at freeze and stays fixed for the milestone. A person's change
 > to tests, the frozen spec, or pipeline adaptations goes through
 > `swbp commit --app {app} -- "<subject>" <files>`.
 
@@ -156,13 +154,13 @@ DOC
   printf '# BACKLOG\n\n(quiet — nothing queued)\n' > "$target/tasks/BACKLOG.md"
 
   git init -q -b main "$target"
-  "$blueprint/scripts/swbp" commit --app "$target" -- \
+  "$blueprint/scripts/swbp" commit --app "$target" --ref "$birth_sha" -- \
     "chore: seed $name (builder-targeted, sw-dev-blueprint @ ${birth_sha:0:12})" -A \
     || die "seed commit failed"
 
   echo ""
   echo "✅ $name is born builder-targeted at $target (no control plane)"
-  echo "   builder pin: ${birth_sha:0:12} (.swbp)"
+  echo "   builder main at birth: ${birth_sha:0:12} (.swbp)"
   echo "   next: map the model seats in ~/.config/sw-dev-blueprint/models.env"
   echo "         (SWBP_EM_MODEL=<name>, SWBP_CODER_MODEL=<name>) and check each with"
   echo "         $blueprint/scripts/seat-check.sh em|coder (Rule 1, D-209);"

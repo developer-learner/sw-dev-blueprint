@@ -761,6 +761,12 @@ fi
 # CREATED (new DELTA-vN.json / ERD-DELTA-vN.md are untracked if the failure
 # precedes git add). incoming/ staging is never touched: it survives a
 # failed freeze for retry.
+MIGRATE_PIN=0
+if [ "${SWBP_MIGRATE_PIN:-0}" = 1 ]; then
+  [ -f .swbp ] && [ ! -L .swbp ] && git ls-files --error-unmatch .swbp >/dev/null \
+    && [ -z "$(git status --porcelain -- .swbp)" ] || die "cannot migrate an uncommitted builder pin"
+  MIGRATE_PIN=1
+fi
 REFREEZE_APPLIED=0
 on_refreeze_exit() {
   rc=$?
@@ -772,6 +778,7 @@ on_refreeze_exit() {
   # scripts/.approved/ (or tests/) in HEAD, the pathspec cannot match, and the
   # clean below alone undoes the apply (rich-adoption v1, 2026-10-08).
   rb_paths=() rb_new=()
+  if [ "$MIGRATE_PIN" = 1 ]; then rb_paths+=(.swbp); fi
   for rb_p in tests scripts/.approved; do
     if git cat-file -e "HEAD:$rb_p" 2>/dev/null; then rb_paths+=("$rb_p/"); else rb_new+=("$rb_p/"); fi
   done
@@ -1046,6 +1053,21 @@ for f in $CHANGED_DOCS; do git add "$APPROVED/$f"; done
 [ -n "$VERSIONED_ERD_DELTA" ] && git add "$VERSIONED_ERD_DELTA"
 if [ "$RETIRE_ERD_DELTA" -eq 1 ]; then git add "$APPROVED/ERD-DELTA.md"; fi
 for f in $CHANGED_CAPTURES $CHANGED_PROTOTYPE; do git add "$APPROVED/$f"; done
+if [ "$MIGRATE_PIN" = 1 ]; then
+  python3 - "$SWBP_PLANE_SHA" <<'PYPIN'
+import sys
+from pathlib import Path
+import re
+p = Path(".swbp")
+updated, n = re.subn(r"(?m)^ref=(?:[0-9a-f]{40}|main)$", "ref=" + sys.argv[1], p.read_text())
+if "track=main" not in updated.splitlines():
+    updated = updated.rstrip("\n") + "\ntrack=main\n"
+if n != 1:
+    raise SystemExit("expected exactly one legacy builder pin")
+p.write_text(updated)
+PYPIN
+  git add .swbp
+fi
 swbp_commit tpm "[refreeze v$NEW]" || {
   # D-151, extended: the on_refreeze_exit trap owns the rollback for EVERY
   # post-apply failure now; this block just reports and exits non-zero.

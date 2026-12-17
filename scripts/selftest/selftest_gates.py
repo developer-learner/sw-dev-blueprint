@@ -12096,3 +12096,19 @@ def test_repair_new_predecessor_keeps_locked_tasks_and_runnable_tests(tmp_path):
     assert {t["id"]: (t["file"], t["depends_on"], t["tests"]) for t in tasks} == {
         "T1": ("src/a.py", ["T3"], nodes[:1]), "T2": ("src/b.py", ["T1"], nodes[1:2]),
         "T3": ("src/c.py", [], nodes[2:])}
+
+
+def test_refreeze_updates_builder_lock_in_freeze_commit(freezable_repo, monkeypatch):
+    repo = freezable_repo
+    pin = repo / ".swbp"
+    pin.write_text("repo=example/builder\nref=" + "a"*40 + "\n")
+    subprocess.run(["git", "add", ".swbp"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "legacy"], cwd=repo, check=True)
+    monkeypatch.setenv("SWBP_MIGRATE_PIN", "1")
+    monkeypatch.setenv("SWBP_PLANE_SHA", "b"*40)
+    r = _run_refreeze_install(repo)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert subprocess.check_output(["git", "show", "HEAD:.swbp"], cwd=repo, text=True) == (
+        "repo=example/builder\nref=" + "b"*40 + "\ntrack=main\n")
+    assert "Swbp-Plane: " + "b"*40 in subprocess.check_output(
+        ["git", "log", "-1", "--format=%B"], cwd=repo, text=True)
