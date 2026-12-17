@@ -11961,7 +11961,8 @@ def test_done_file_rechecked_without_coding(repo, mode):
     loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
     script = r'''
 set -eu
-TASK_STATE=.pipeline-state/tasks
+STATE_DIR=.pipeline-state
+TASK_STATE="$STATE_DIR/tasks"
 COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 tstat() { cat "$TASK_STATE/$1.status"; }
 set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
