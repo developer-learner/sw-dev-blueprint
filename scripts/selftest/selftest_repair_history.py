@@ -109,3 +109,25 @@ def test_diagnosis_gets_the_actual_versioned_brief(version, expected):
     prompt = Path("prompts/1").read_text()
     assert expected in prompt
     assert ("already attempted" in prompt) == (version == "42")
+
+
+def test_verified_delivery_and_stale_prompt_rejection():
+    delta = rh.APPROVED / "ERD-DELTA.md"
+    delta.write_text(f"Repair strategy for `{OWNER}`: check both key arguments\n"
+                     "Repair strategy for `src/other.js`: unrelated fix\n")
+    Path("replies").mkdir()
+    Path("replies/1").write_text(f"=== FILE: {OWNER} ===\nexport const x = 1;\n=== END FILE ===\n")
+    result = subprocess.run(["bash", str(SCRIPTS / "selftest/drive-coder.sh"),
+                             str(Path.cwd()), "T1", OWNER, "0"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    prompt = Path("prompts/1")
+    body = prompt.read_text()
+    assert "check both key arguments" in body and "unrelated fix" not in body
+    inst = body[body.index("test brief"):].rstrip("\n").encode()
+    rh.verify_prompt(OWNER, prompt, inst)
+    delta.write_text(f"Repair strategy for `{OWNER}`: verify lifecycle instead\n")
+    with pytest.raises(ValueError, match="stale"):
+        rh.verify_prompt(OWNER, prompt, inst)
+    delta.write_text(delta.read_text() * 2)
+    with pytest.raises(ValueError, match="expected one"):
+        rh.instructions(OWNER)

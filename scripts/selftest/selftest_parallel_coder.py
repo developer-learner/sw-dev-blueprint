@@ -26,7 +26,7 @@ HARNESS = r'''
 set -euo pipefail
 REPO="$1"; PAR="$2"; SCENARIO="$3"
 mkdir -p scripts/.approved .opencode/prompts calls running
-cp "$REPO/scripts/source_paths.py" "$REPO/scripts/apply-edit-blocks.py" "$REPO/scripts/check-swallowed-errors.py" scripts/
+cp "$REPO/scripts/repair_history.py" "$REPO/scripts/source_paths.py" "$REPO/scripts/apply-edit-blocks.py" "$REPO/scripts/check-swallowed-errors.py" scripts/
 : > .opencode/prompts/coder.md
 
 # Fake coder: 1 s per call; records peak concurrency and the target file.

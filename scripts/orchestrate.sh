@@ -1417,7 +1417,12 @@ prefetch_launch() {
     mkdir -p "$d"
     ob=""
     [ -f "$cfile" ] && ob="$SWBP_CODER_EDIT_MAX_OUTPUT"
-    coder_prompt "$cfile" "$(coder_instr "$cfile" "$(task_attempt_brief "$cand" "$cfile" quiet)")" > "$d/prompt"
+    local candidate_brief candidate_instr
+    candidate_brief=$(task_attempt_brief "$cand" "$cfile" quiet) || die "cannot build brief for $cfile"
+    candidate_instr=$(coder_instr "$cfile" "$candidate_brief") || die "cannot build instructions for $cfile"
+    coder_prompt "$cfile" "$candidate_instr" > "$d/prompt" || die "cannot build prompt for $cfile"
+    printf '%s' "$candidate_instr" | python3 "$PLANE_DIR/scripts/repair_history.py" verify "$cfile" "$FROZEN_V" "$d/prompt" \
+      || die "unverified prefetch instructions for $cfile"
     (
       trap - EXIT
       rc=0
@@ -1507,6 +1512,9 @@ coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
   interface_context "$1"
   prototype_context "$1"
+  if [ -f scripts/.approved/ERD-DELTA.md ]; then
+    python3 "$PLANE_DIR/scripts/repair_history.py" render "$1" "$FROZEN_V" || return 1
+  fi
   printf '%s\n' "$2"
 }
 
@@ -1865,7 +1873,7 @@ run_coder() {
   mark "coder $id attempt $attempt start ($file)"
   local instr existing=""
   [ -f "$file" ] && existing="existing:$file"
-  instr=$(coder_instr "$file" "$brief")
+  instr=$(coder_instr "$file" "$brief") || die "cannot build instructions for $file"
   # Edit-mode replies are small by design (a few anchored blocks); cap them
   # at half the create-mode budget so a runaway attempt fails in half the
   # wall-clock time (testchat M17). Create mode keeps the full default.
@@ -1877,7 +1885,9 @@ run_coder() {
   # T7 M1 (D-174): the coder prompt was never byte-archived before — tee it
   # alongside the reply so the [task] trailer's Prompt-SHA256 is computable
   # and re-verifiable against the durable archive.
-  coder_prompt "$file" "$instr" > "$LOG_DIR/$id-a$attempt.prompt"
+  coder_prompt "$file" "$instr" > "$LOG_DIR/$id-a$attempt.prompt" || die "cannot build prompt for $file"
+  printf '%s' "$instr" | python3 "$PLANE_DIR/scripts/repair_history.py" verify "$file" "$FROZEN_V" "$LOG_DIR/$id-a$attempt.prompt" \
+    || die "unverified coder instructions for $file"
   if prefetch_take "$id" "$attempt"; then
     mark "coder $id attempt $attempt: prefetched reply reused (identical prompt)"
     echo "  coder reply for $id arrived from a parallel prefetch (identical prompt)"

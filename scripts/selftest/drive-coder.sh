@@ -35,7 +35,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd -P)
 
 cd "$WORK"
 mkdir -p scripts
-cp "$REPO/scripts/source_paths.py" scripts/
+cp "$REPO/scripts/repair_history.py" "$REPO/scripts/source_paths.py" scripts/
 [ -f replies/1 ] || { echo "drive-coder: no replies/1 staged in $WORK" >&2; exit 64; }
 mkdir -p scripts/.approved .opencode/prompts prompts
 cp "$REPO/scripts/apply-edit-blocks.py" scripts/
@@ -106,6 +106,7 @@ eval "$(extract build_context)"
 eval "$(extract interface_context)"
 eval "$(extract prototype_context)"
 eval "$(extract coder_conventions)"
+eval "$(extract coder_prompt)"
 eval "$(extract coder_instr)"
 eval "$(extract prefetch_take)"
 eval "$(extract run_coder)"

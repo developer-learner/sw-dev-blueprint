@@ -15,14 +15,33 @@ STATE = Path(".pipeline-state/repair-history.json")
 APPROVED = Path("scripts/.approved")
 
 
-def strategy(owner):
+def directive(owner, kind):
     path = APPROVED / "ERD-DELTA.md"
-    if path.exists():
-        for line in path.read_text().splitlines():
-            match = re.fullmatch(r"Repair strategy for `([^`]+)`: (.+)", line)
-            if match and match[1] == owner:
-                return " ".join(match[2].split())
-    return ""
+    if not path.exists():
+        return ""
+    prefix = f"Repair {kind} for `{owner}`:"
+    values = [line.strip()[len(prefix):].strip() for line in path.read_text().splitlines()
+              if line.strip().startswith(prefix)]
+    if len(values) > 1 or (values and not values[0]):
+        raise ValueError(f"expected one nonempty {kind} for {owner}")
+    return values[0] if values else ""
+
+
+def strategy(owner):
+    return " ".join(directive(owner, "strategy").split())
+
+
+def instructions(owner):
+    # One authoritative source for mechanical plans, model plans and overrides.
+    return "".join(f"Repair {kind} for `{owner}`: {value}\n"
+                   for kind in ("diagnosis", "strategy")
+                   if (value := directive(owner, kind)))
+
+
+def verify_prompt(owner, path, instruction):
+    suffix = instructions(owner).encode() + instruction + b"\n"
+    if not instruction.strip() or not Path(path).read_bytes().endswith(suffix):
+        raise ValueError(f"final coder instructions missing or stale for {owner}")
 
 
 def load():
@@ -90,7 +109,13 @@ def check(owner, version, mapped, dependencies, *, passed=(), exhausted=()):
 
 
 def main():
-    action, owner, version = sys.argv[1:]
+    action, owner, version, *args = sys.argv[1:]
+    if action == "render":
+        print(instructions(owner), end="")
+        return
+    if action == "verify":
+        verify_prompt(owner, args[0], sys.stdin.buffer.read())
+        return
     if action == "prefetch":
         sys.exit(int(any(len(row["versions"]) >= 2
                          for row in load().get(owner, {}).values())))
