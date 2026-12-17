@@ -3,6 +3,7 @@
 Only orchestrator-owned state survives refreezes. Never copy raw error text,
 source, or report paths into the ledger. Task numbers can change on replan.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -44,24 +45,24 @@ def verify_prompt(owner, path, instruction):
         raise ValueError(f"final coder instructions missing or stale for {owner}")
 
 
-def load():
-    if STATE.is_symlink() or STATE.parent.is_symlink():
+def load(path=STATE):
+    if path.is_symlink() or path.parent.is_symlink():
         raise ValueError("unsafe repair history")
-    if not STATE.exists():
+    if not path.exists():
         return {}
-    data = json.loads(STATE.read_text())
+    data = json.loads(path.read_text())
     if not isinstance(data, dict):
         raise ValueError("invalid repair history")
     return data
 
 
-def save(data):
+def save(data, path=STATE):
     if not data:
-        STATE.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
         return
-    with tempfile.NamedTemporaryFile(mode="w", dir=STATE.parent, delete=False) as f:
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
         json.dump(data, f, sort_keys=True)
-    os.replace(f.name, STATE)
+    os.replace(f.name, path)
 
 
 def check(owner, version, mapped, dependencies, *, passed=(), exhausted=()):
@@ -108,6 +109,88 @@ def check(owner, version, mapped, dependencies, *, passed=(), exhausted=()):
             "Preserve the failing test. Do not request a CEO implementation decision.")
 
 
+# D-260: separate from D-254's per-test history. Task IDs, failure signatures
+# and mapped tests may all change while the same output is being repaired.
+BUDGET = STATE.with_name("repair-budget.json")
+LIMIT = 6
+
+
+def digest(text):
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def failures(owner):
+    rows = load(BUDGET).get(owner, [])
+    if not isinstance(rows, list) or len(rows) > LIMIT:
+        raise ValueError("invalid failure count")
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("version")) is not int or any(
+                not re.fullmatch(r"[0-9a-f]{64}", row.get(key, ""))
+                for key in ("brief", "strategy", "diagnosis", "evidence")):
+            raise ValueError("invalid repair receipt")
+    return rows
+
+
+def ticket(owner, version, brief):
+    # The template adds prior evidence and a diff after this fixed rider.
+    # Neither file context nor changing evidence is a revised instruction.
+    base, _, retry = brief.partition("\n\nWrite EXACTLY one file: ")
+    evidence = retry.partition("\n\nThe previous attempt failed with: ")[2]
+    evidence = evidence.partition("\n\nThat attempt changed the file like this")[0]
+    return dict(version=version, brief=digest(base), strategy=digest(strategy(owner)),
+                diagnosis=digest(directive(owner, "diagnosis")), evidence=digest(evidence))
+
+
+def halt(owner):
+    return (f"Automatic repair limit reached for {owner} ({LIMIT} failed coder attempts "
+            "in this milestone). TPM: stop automatic edits. Preserve evidence, review "
+            "the entire lifecycle and split the work or arrange an independent correction. "
+            "Recheck the corrected output without a coder call. Refreezing does not reset this limit.")
+
+
+def admission(owner, current):
+    rows = failures(owner)
+    if not rows:
+        return ""
+    if len(rows) >= LIMIT:
+        return halt(owner)
+    # A second attempt may use fresh gate feedback in this spec. A refreeze
+    # or an alternating A/B/A sequence cannot recycle an exhausted brief.
+    prior = rows[-1]
+    same = [r for r in rows if r["brief"] == current["brief"]
+            and r["strategy"] == current["strategy"]]
+    feedback = (len(same) == 1 and prior == same[0]
+                and current["version"] == prior["version"]
+                and current["evidence"] not in (digest(""), prior["evidence"]))
+    if len(rows) >= 4:
+        diagnosis = directive(owner, "diagnosis")
+        parts = diagnosis.split(" | ")
+        if (len(parts) != 3 or not all(p.strip() for p in parts)
+                or current["version"] <= rows[3]["version"]
+                or current["diagnosis"] in {r["diagnosis"] for r in rows[:4]}
+                or current["strategy"] == digest("")
+                or current["strategy"] in {r["strategy"] for r in rows[:4]}):
+            return (f"{len(rows)} failed coder attempts on {owner}. TPM: audit all interacting "
+                    "modules and refreeze with both a new Repair strategy and "
+                    f"'Repair diagnosis for `{owner}`: observation | cross-module cause | verification'.")
+    if (same and not feedback) or (current["strategy"] == digest("")
+            and prior["strategy"] != digest("") and prior["brief"] == current["brief"]):
+        return (f"Blocked repeated instructions for {owner} after {len(rows)} failed coder "
+                "attempts. Revise the actual brief or supply a new "
+                f"'Repair strategy for `{owner}`: <observation and different fix>'.")
+    return ""
+
+
+def record_failure(owner, receipt):
+    data = load(BUDGET)
+    rows = failures(owner)
+    if len(rows) >= LIMIT:
+        raise ValueError("automatic repair limit already reached")
+    data[owner] = rows + [receipt]
+    save(data, BUDGET)
+    return halt(owner) if len(rows) + 1 == LIMIT else ""
+
+
 def main():
     action, owner, version, *args = sys.argv[1:]
     if action == "render":
@@ -116,8 +199,22 @@ def main():
     if action == "verify":
         verify_prompt(owner, args[0], sys.stdin.buffer.read())
         return
+    if action == "failed":
+        print(record_failure(owner, json.loads(sys.stdin.read())))
+        return
+    if action == "admit":
+        instr, brief = sys.stdin.buffer.read().split(b"\0", 1)
+        verify_prompt(owner, args[0], instr)
+        receipt = ticket(owner, int(version), brief.decode())
+        message = admission(owner, receipt)
+        if message:
+            print(message)
+            return
+        if not STATE.exists() and not STATE.is_symlink():
+            print(json.dumps(receipt))
+            return
     if action == "prefetch":
-        sys.exit(int(any(len(row["versions"]) >= 2
+        sys.exit(int(bool(failures(owner)) or any(len(row["versions"]) >= 2
                          for row in load().get(owner, {}).values())))
     tasks = json.loads(Path("tasks/plan.json").read_text())["tasks"]
     files = {t["id"]: t["file"] for t in tasks}
@@ -134,13 +231,15 @@ def main():
                 exhausted.add(row["nodeid"])
     elif action == "green":
         passed.update(task["tests"])
-    elif action != "before":
+    elif action not in ("before", "admit"):
         raise ValueError(action)
     message = check(owner, int(version), task["tests"],
                     [files[d] for d in task.get("depends_on", [])],
                     passed=passed, exhausted=exhausted)
     if message:
         print(message)
+    elif action == "admit":
+        print(json.dumps(receipt))
 
 
 if __name__ == "__main__":

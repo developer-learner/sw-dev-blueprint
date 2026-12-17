@@ -245,6 +245,7 @@ cd "$_toplevel"
 #   plan_revisions       EM plan re-emit counter (cap: MAX_PLAN_REVISIONS)
 #   tasks/<id>.status    pending|done|escalated|blocked
 #   tasks/<id>.strikes|.revisions|.fp|.lastfail   per-task counters/fingerprint
+#   repair-budget.json   failed coder calls by output across refreezes (D-260)
 #   repair-history.json  exhausted mapped tests across refreezes (D-254)
 #   mypy-green/<sha256>  successful mypy result for one exact source/config state
 #   briefs/<id>          EM-revised brief overriding the plan's brief
@@ -1407,7 +1408,7 @@ prefetch_launch() {
     done
     [ "$deps_ok" = "1" ] || continue
     cfile=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$cand" --field file)
-    if [ -f "$STATE_DIR/repair-history.json" ]; then
+    if [ -e "$STATE_DIR/repair-history.json" ] || [ -e "$STATE_DIR/repair-budget.json" ] || [ -L "$STATE_DIR/repair-budget.json" ]; then
       # Only the foreground loop may authorize a new repair strategy.
       python3 "$PLANE_DIR/scripts/repair_history.py" prefetch "$cfile" "$FROZEN_V" || continue
     fi
@@ -1870,7 +1871,8 @@ run_coder() {
   local phase_start; phase_start=$(git rev-parse HEAD)
   write_state phase task
   write_state task_target "$file"
-  mark "coder $id attempt $attempt start ($file)"
+  CODER_BLOCK=""
+  CODER_RECEIPT=""
   local instr existing=""
   [ -f "$file" ] && existing="existing:$file"
   instr=$(coder_instr "$file" "$brief") || die "cannot build instructions for $file"
@@ -1886,8 +1888,16 @@ run_coder() {
   # alongside the reply so the [task] trailer's Prompt-SHA256 is computable
   # and re-verifiable against the durable archive.
   coder_prompt "$file" "$instr" > "$LOG_DIR/$id-a$attempt.prompt" || die "cannot build prompt for $file"
-  printf '%s' "$instr" | python3 "$PLANE_DIR/scripts/repair_history.py" verify "$file" "$FROZEN_V" "$LOG_DIR/$id-a$attempt.prompt" \
-    || die "unverified coder instructions for $file"
+  # Admit only the exact prompt about to be dispatched, including overrides.
+  CODER_RECEIPT=$(printf '%s\0%s' "$instr" "$brief" | python3 "$PLANE_DIR/scripts/repair_history.py" \
+    admit "$file" "$FROZEN_V" "$LOG_DIR/$id-a$attempt.prompt") || die "unverified coder instructions for $file"
+  case "$CODER_RECEIPT" in
+    '{'*) ;;
+    '') die "missing repair receipt for $file" ;;
+    *) CODER_BLOCK="$CODER_RECEIPT"; CODER_RECEIPT=""; return 1 ;;
+  esac
+  set_counter "$id" attempts "$attempt"
+  mark "coder $id attempt $attempt start ($file)"
   if prefetch_take "$id" "$attempt"; then
     mark "coder $id attempt $attempt: prefetched reply reused (identical prompt)"
     echo "  coder reply for $id arrived from a parallel prefetch (identical prompt)"
@@ -2896,11 +2906,15 @@ repair_history() {
   REPAIR_MESSAGE=$(python3 "$PLANE_DIR/scripts/repair_history.py" "$1" "$file" "$FROZEN_V") \
     || die "cannot verify cross-spec repair history for $file"
   if [ -n "$REPAIR_MESSAGE" ]; then
-    echo "$REPAIR_MESSAGE"
-    package_escalation "repair-strategy" "$id" "$REPAIR_MESSAGE ${2:-}" "-"
-    set_tstat "$id" escalated
+    repair_stop "$REPAIR_MESSAGE ${2:-}"
     return 1
   fi
+}
+
+repair_stop() {
+  echo "$1"
+  package_escalation "repair-strategy" "$id" "$1" "-"
+  set_tstat "$id" escalated
 }
 
 # BEGIN D-113 affected helpers (selftest extracts this block)
@@ -3070,14 +3084,10 @@ while :; do
     attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
   else
-    if [ -f "$STATE_DIR/repair-history.json" ]; then
-      repair_history before || continue
-    fi
     # D-210: attempt numbers are monotonic per task (logs, archive, evidence
     # entries); strikes are the retry budget, which a repair extension can
     # hold below the cap — so the two can no longer share a number.
     attempt=$(( $(counter "$id" attempts) + 1 ))
-    set_counter "$id" attempts "$attempt"
     echo "--- Task $id -> $file (attempt $attempt, strike $((strikes + 1))/$MAX_TASK_STRIKES) ---"
 
     # D-74 diff-scoped lint baseline: the file's pre-task state (HEAD before the
@@ -3106,6 +3116,8 @@ while :; do
   CODER_EVIDENCE=""
   CODER_CATCH=""
   CODER_SPEC_REPORT=0
+  CODER_RECEIPT=""
+  CODER_BLOCK=""
   task_catch=""   # D-207: the gate that rejected this attempt, if any
   if [ "$recheck" = 1 ]; then
     coder_ok=1
@@ -3116,6 +3128,10 @@ while :; do
     coder_ok=1
   else
     coder_ok=0
+    if [ -n "$CODER_BLOCK" ]; then
+      repair_stop "$CODER_BLOCK"
+      continue
+    fi
   fi
   if [ "$coder_ok" = "1" ]; then
     checked_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
@@ -3239,6 +3255,15 @@ while :; do
   previous_evidence=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
   previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
+  # Acceptance-only rechecks and no-edit tasks never spend coder budget.
+  if [ -n "$CODER_RECEIPT" ]; then
+    limit=$(python3 "$PLANE_DIR/scripts/repair_history.py" failed "$file" "$FROZEN_V" <<< "$CODER_RECEIPT") \
+      || die "cannot record failed coder attempt on $file"
+    if [ -n "$limit" ]; then
+      repair_stop "$limit $evidence"
+      continue
+    fi
+  fi
   strikes=$(counter "$id" strikes)
   if [ "$task_catch" = test-verdict ] && [ "$MAX_TASK_STRIKES" -gt 1 ]; then
     if [ "$strikes" -ge "$MAX_TASK_STRIKES" ]; then

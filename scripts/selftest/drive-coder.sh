@@ -86,6 +86,7 @@ mkdir -p "$STATE_DIR" "$TASK_STATE" "$LOG_DIR"
 die() { echo "FAIL: $*" >&2; exit 1; }
 read_state()  { [ -f "$STATE_DIR/$1" ] && cat "$STATE_DIR/$1" || true; }
 write_state() { printf '%s\n' "$2" > "$STATE_DIR/$1"; }
+set_counter() { printf "%s\n" "$3" > "$TASK_STATE/$1.$2"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 mark() { :; }
 

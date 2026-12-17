@@ -82,6 +82,7 @@ die() { echo "FAIL: $*" >&2; exit 1; }
 read_state()  { [ -f "$STATE_DIR/$1" ] && cat "$STATE_DIR/$1" || true; }
 write_state() { printf '%s\n' "$2" > "$STATE_DIR/$1"; }
 tstat()     { [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }
+set_counter() { printf "%s\n" "$3" > "$TASK_STATE/$1.$2"; }
 counter()   { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_tstat() { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 mark() { printf '%s\n' "$1" >> marks; }

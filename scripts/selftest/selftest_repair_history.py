@@ -131,3 +131,63 @@ def test_verified_delivery_and_stale_prompt_rejection():
     delta.write_text(delta.read_text() * 2)
     with pytest.raises(ValueError, match="expected one"):
         rh.instructions(OWNER)
+
+
+def test_budget_survives_refreezes_new_ids_and_changed_failures():
+    delta = rh.APPROVED / "ERD-DELTA.md"
+
+    def try_call(version, message, feedback=""):
+        brief = message + "\n\nWrite EXACTLY one file: " + OWNER
+        if feedback:
+            brief += "\n\nThe previous attempt failed with: " + feedback
+        return rh.ticket(OWNER, version, brief)
+
+    def fail(receipt):
+        assert not rh.admission(OWNER, receipt)
+        return rh.record_failure(OWNER, receipt)
+
+    assert not fail(try_call(80, "fix exchange"))
+    assert rh.admission(OWNER, try_call(81, "fix   exchange", "new error"))
+    assert not fail(try_call(80, "fix exchange", "bad key"))
+    assert rh.admission(OWNER, try_call(80, "fix exchange", "another error"))
+    assert rh.admission(OWNER, try_call(81, "fix exchange"))
+    delta.write_text(f"Repair strategy for `{OWNER}`: retain requester session")
+    assert not fail(try_call(81, "fix exchange"))
+    assert not fail(try_call(81, "fix exchange", "mismatch"))
+    delta.write_text(f"Repair strategy for `{OWNER}`: align both peers")
+    assert "diagnosis" in rh.admission(OWNER, try_call(82, "revised"))
+    delta.write_text(delta.read_text() + f"\nRepair diagnosis for `{OWNER}`: try again")
+    assert "diagnosis" in rh.admission(OWNER, try_call(82, "revised"))
+    delta.write_text(delta.read_text().replace("try again", "SAS matches | wrong key field | round trip"))
+    assert not fail(try_call(82, "revised"))
+    assert "limit" in fail(try_call(82, "revised", "approval lost"))
+    step(83, passed=[NODE], mapped=[OTHER])
+    assert "limit" in rh.admission(OWNER, try_call(99, "entirely new brief"))
+    assert not rh.admission("src/different.js", try_call(99, "different"))
+    assert "wrong key" not in rh.BUDGET.read_text()
+
+
+def test_exhausted_budget_blocks_dispatch_and_prefetch():
+    for i in range(rh.LIMIT):
+        rh.record_failure(OWNER, rh.ticket(OWNER, 40+i, f"revision {i}"))
+    Path("replies").mkdir()
+    Path("replies/1").write_text("must not be used")
+    result = subprocess.run(["bash", str(SCRIPTS / "selftest/drive-coder.sh"),
+                             str(Path.cwd()), "T99", OWNER, "0"], capture_output=True, text=True)
+    assert "RC=1" in result.stdout and not Path(".calls").exists(), result
+    assert not Path(".pipeline-state/tasks/T99.attempts").exists()
+    assert subprocess.run([sys.executable, str(SCRIPTS / "repair_history.py"),
+                           "prefetch", OWNER, "90"]).returncode == 1
+
+
+def test_no_repeat_with_no_change_or_alternating_instructions():
+    first = rh.ticket(OWNER, 10, "original")
+    rh.record_failure(OWNER, first)
+    assert rh.admission(OWNER, first)
+    other = rh.ticket(OWNER, 10, "EM override")
+    assert not rh.admission(OWNER, other)
+    rh.record_failure(OWNER, other)
+    assert rh.admission(OWNER, rh.ticket(OWNER, 11, "original"))
+    rh.BUDGET.write_text("not json")
+    with pytest.raises(ValueError):
+        rh.admission(OWNER, first)
