@@ -88,3 +88,24 @@ def test_reject_symlink(tmp_path):
     rh.STATE.symlink_to(tmp_path / "other")
     with pytest.raises(ValueError):
         step(41, [NODE])
+
+
+@pytest.mark.parametrize("version,expected", [("42", "revised-input"), ("43", "original-input")])
+def test_diagnosis_gets_the_actual_versioned_brief(version, expected):
+    folder = Path(".pipeline-state/briefs")
+    folder.mkdir()
+    (folder / "T1").write_text("revised-input")
+    (folder / "T1.spec_version").write_text("42")
+    Path("tasks").mkdir()
+    Path("tasks/plan.json").write_text(json.dumps({"tasks": [
+        {"id": "T1", "file": OWNER, "brief": "original-input"}]}))
+    Path("replies").mkdir()
+    Path("replies/1").write_text(json.dumps({"verdict": "decomposition_wrong",
+                                            "reason": "missing dependency"}))
+    import os
+    subprocess.run(["bash", str(SCRIPTS / "selftest/drive-consult.sh"),
+                    str(Path.cwd()), "T1", "failed two attempts"],
+                   check=True, env=dict(os.environ, FROZEN_V=version))
+    prompt = Path("prompts/1").read_text()
+    assert expected in prompt
+    assert ("already attempted" in prompt) == (version == "42")

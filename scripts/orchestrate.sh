@@ -2551,8 +2551,17 @@ plan = json.load(open('tasks/plan.json'))
 entry = next((t for t in plan.get('tasks', []) if t.get('id') == sys.argv[1]), None)
 if entry is None:
     sys.exit(1)
+# D-256: consult on the same frozen-version override the coder actually used.
+from pathlib import Path
+brief = Path(sys.argv[3]) / sys.argv[1]
+stamp = brief.with_suffix('.spec_version')
+if (sys.argv[4] and not brief.is_symlink() and not stamp.is_symlink()
+        and brief.is_file() and stamp.is_file()
+        and stamp.read_text().strip() == sys.argv[4] and brief.read_text().strip()):
+    entry['brief'] = brief.read_text()
+    entry['brief_source'] = 'EM revision already attempted without success'
 json.dump(entry, open(sys.argv[2], 'w'), indent=2)
-" "$id" "$task_entry" 2>/dev/null; then
+" "$id" "$task_entry" "$BRIEF_DIR" "${FROZEN_V:-}" 2>/dev/null; then
       task_entry=""
     fi
   fi
