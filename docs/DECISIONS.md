@@ -21,6 +21,30 @@
 
 ## Decisions
 
+## D-256 — 2026-12-17 — Diagnose the attempted brief
+
+When the EM revisits a task, supply the version-matched brief override used
+by the coder in the consult entry. Ignore stale overrides. Ask for the
+observation that distinguishes a new diagnosis from the unsuccessful one.
+The frozen plan remains intact. Prompt quality still needs live evaluation.
+
+## D-255 — 2026-12-17 — Check basic behaviors separately
+
+Everything M2.1 passed a multi-edit test while a standalone creation lost
+its text. Track distinct named baseline tests in opt-in module boundaries,
+using the existing producer verdict and ownership rules. Seven changed
+test families under one owner prompt a decomposition review. This advisory
+is a signal from the incident, not a maximum module size. Check real
+assertions through review and D-251 mutations.
+
+## D-254 — 2026-12-17 — Retain failed repairs across refreezes
+
+A task's strike counter correctly resets with its brief. This allowed
+the same restore failure to survive repeated refreezes. Track exhausted
+mapped failures by file and exact test ID outside the per-task reset.
+Escalate through the existing TPM path on the second distinct exhausted
+spec. Never count unrun tests as passing. See docs/TESTING.md.
+
 ## D-253 — 2026-12-13 — Harden readiness evidence, participant integration scope and milestone assessment
 
 Isolate each critical mutation phase (baseline, probe, restore) in its own

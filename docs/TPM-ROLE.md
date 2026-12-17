@@ -122,6 +122,23 @@ This is what moved up the ladder and why the role exists at frontier tier:
   that say what to match ("the Day screen as in prototype/index.html") and
   keep the tests the acceptance authority: the prototype shows the target,
   the tests decide pass or fail.
+- **Basic behavior before composition (D-255).** Pin newly staged test
+  functions directly in `test_mapping` in their first freeze. A second freeze
+  to collect static names is unnecessary. Check the actual task assignments.
+  For a state transition, isolate first creation, a subsequent change, stale
+  or invalid input, then end-to-end behavior. Assert the values before a later
+  operation can mask a defect. Name exact field paths, types, clock rules
+  and failure results in each brief. Review concentrated test ownership.
+  Split independent responsibilities where each can be tested directly.
+  Within a declared module boundary, use `baseline_tests` to preserve these
+  checks. Each named behavior needs its own producer test and owner pin.
+  See docs/TESTING.md for the contract and the limits of the check.
+- **Repeated repairs (D-254).** The TPM handles a repair-strategy escalation.
+  Reduce the failing case using public interfaces, keep the original assertion,
+  compare a working neighbor and isolate the owning module. Add a focused
+  reproduction, split a dependency or record new evidence and a different
+  approach in the frozen delta. Avoid further guesses about private code.
+  Only product tradeoffs need CEO input.
 - **Critical behavior (D-251).** For each critical test, declare a plausible
   one-line defect and the exact test ID in `contracts.critical_mutations`.
   Use a unique source anchor. Review the probes on each repair and refresh
