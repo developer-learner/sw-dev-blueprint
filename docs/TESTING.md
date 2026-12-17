@@ -505,3 +505,52 @@ verdict, including all parameter variants. Already mapped tests run once.
 Task ownership and retries stay unchanged. For a format migration, exercise
 old and new persisted inputs, malformed data and the actual consumer output.
 A declaration alone cannot establish compatibility.
+
+## Repair and test review after Everything M2.1 (D-254 through D-256)
+
+In the preserved split run, 19 mapped failures listed the restore test first.
+It also failed alongside other tests. Replay of the recorded failing sets at
+EM consult boundaries found the first repeat at v42, attempt three of that
+spec, following v41. The original run continued through v46. This replay
+does not measure time saved or the success of an alternative repair.
+The modular run reached 180 passes at v45 in a separate workspace. Its
+integration task took five attempts. A split alone does not ensure success.
+
+### Recovery procedure
+
+During a normal retry-enabled run, the shell tracks exhausted pytest
+failures in `.pipeline-state/repair-history.json`. One spec counts once
+per owner file and exact node ID, including parameters. A failing node
+may cover multiple assertions. Do not infer an identical root cause.
+The second distinct exhausted spec goes to the TPM before another EM
+consult. A pass clears the observation. Tests omitted by maxfail do not.
+The record is local to that active checkpoint. Success clears it. Fresh
+VM clones do not share history. Fail-fast mode keeps its existing behavior.
+
+For a blocked owner, refreeze a new focused test mapped to that file, add
+a new upstream responsibility to its dependencies, or put a changed line
+like this in the active ERD-DELTA.md, outside the coder briefs.
+
+    Repair strategy for `src/store.js`: First create loses text before any edit. Check initial projection separately from later merge.
+
+The guard checks the change in test, dependency or note. The TPM must
+evaluate whether it addresses the failure. A version bump or rewording
+the coder brief alone cannot unlock the same blocked test. A new owner
+has independent history. Keep all existing failing cases.
+
+### Basic cases
+
+Within a D-248 module boundary, the optional field below names two distinct
+members of that same boundary's producer_tests.
+
+    "baseline_tests": {
+      "initial task contains its text": "tests/test_store.py::test_create",
+      "edit advances its timestamp": "tests/test_store.py::test_update"
+    }
+
+Pin each test to the producer file in test_mapping. Consumer checks must
+remain separate. The validator checks names, independent families and
+ownership. It cannot infer a missing requirement or prove an assertion is
+strong enough. Use critical mutations for the actual failure modes.
+The D-255 review advisory counts distinct changed test families, independent
+of parameter combinations, and never rejects a file on size alone.

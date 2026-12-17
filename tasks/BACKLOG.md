@@ -85,6 +85,7 @@ further experiment is queued.
 
 | Task | Completed | Notes |
 |------|-----------|-------|
+| D-254–256 Everything M2.1 findings | 2026-12-17 | Repair escalation, basic behavior coverage and EM brief context. Live impact remains to be measured. |
 | D-252 ownership preview | 2026-12-13 | Earlier active pins count. Runtime-only families receive an advisory after collection. |
 | D-251 critical mutations and product readiness | 2026-12-13 | Full verdict probes and strict product handoff with a protected app push check. |
 | `pin-gate` no longer passes having checked nothing | 2026-12-09 | Given no files, `refreeze_delta.py pin-gate` derives the changed test files from the staging dir exactly as `refreeze.sh` does, and always prints how many test functions and files it checked. Selftests shown failing first. |

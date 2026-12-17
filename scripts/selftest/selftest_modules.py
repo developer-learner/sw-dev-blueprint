@@ -517,3 +517,36 @@ def test_preview_prior_owner_runtime_and_success_boundary(tmp_path, monkeypatch,
     Path("tests/test_cart.py").write_text("def test_generated(): pass\n")
     VP.main(["--preview-collected-pins", "2"])
     assert not capsys.readouterr().err
+
+
+def test_baselines_require_independent_tests_on_the_producer():
+    owner = "src/a.js"
+    create, update = "tests/test_x.py::test_create", "tests/test_x.py::test_update"
+    consumer = BOUNDARY["consumers"]["src/b.js"][0]
+    spec = dict(BOUNDARY, producer_tests=[create, update],
+                baseline_tests={"create": create, "update": update})
+    c = dict(BASE, module_boundaries={owner: spec},
+             test_mapping={create: owner, update + "[chromium]": owner})
+    ids = [create, update + "[chromium]", consumer]
+    assert not VP._boundary_errors(c, ids)
+    assert VP._boundary_errors(c, ids[1:])
+    for invalid in ({}, {"create": create, "update": create}, {"create": consumer},
+                    {"create": []}, {"": create}):
+        spec["baseline_tests"] = invalid
+        assert VP._boundary_errors(c, ids)
+    spec["baseline_tests"] = {"update": update}
+    c["test_mapping"][update] = "src/b.js"
+    assert VP._boundary_errors(c, ids)
+
+
+def test_decomposition_signal_counts_changed_families_only():
+    from refreeze_delta import decomposition_warnings
+    owner = "src/sync-merge.js"
+    families = {f"tests/test_x.py::test_{i}" for i in range(7)}
+    pins = {f + "[chromium]": owner for f in families}
+    last = sorted(families)[-1]
+    assert not list(decomposition_warnings(families - {last}, pins, ""))
+    warning, = decomposition_warnings(families, pins, "")
+    assert owner in warning and "7 changed" in warning
+    erd = f"## Test-to-file mapping\n* `{last}` -> `src/fields.js`"
+    assert not list(decomposition_warnings(families, pins, erd))

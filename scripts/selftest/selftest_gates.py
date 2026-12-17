@@ -8738,6 +8738,9 @@ def test_plan_docs_only_delta_zero_em_calls(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "no EM call" in r.stdout, r.stdout
     assert not (work / ".calls").exists(), r.stdout
+    message = subprocess.check_output(["git", "log", "-1", "--format=%B"], cwd=work, text=True)
+    assert "Swbp-Role: pipeline" in message and "Swbp-Role: em" not in message
+    assert not (work / ".swbp-evidence").exists()
     merged = json.loads((work / "tasks" / "plan.json").read_text())
     assert merged["erd_version"] == 2 and merged["version"] == 4
     # budget untouched: the mechanical path never writes the counter
@@ -9481,6 +9484,7 @@ def _preflight_run(tmp_path, seat_check_rc=None, mapped=()):
     (builder / "app-template" / ".github" / "workflows" / "ci.yml").write_text(
         "name: ci\n")
     (builder / "CLAUDE.md").write_text("# CLAUDE\n")
+    shutil.copy2(SCRIPTS / "milestone_plane.py", builder / "scripts")
     swbp = builder / "scripts" / "swbp"
     swbp.write_text("#!/usr/bin/env bash\nexit 0\n")
     swbp.chmod(0o755)
@@ -9888,6 +9892,9 @@ def test_plan_trivial_one_file_zero_em_calls(tmp_path):
     assert "constructed mechanically (no EM call)" in r.stdout, r.stdout
     assert not (work / ".calls").exists(), r.stdout
     assert not (work / ".pipeline-state" / "plan_revisions").exists()
+    message = subprocess.check_output(["git", "log", "-1", "--format=%B"], cwd=work, text=True)
+    assert "Swbp-Role: pipeline" in message and "Swbp-Role: em" not in message
+    assert not (work / ".swbp-evidence").exists()
     merged = json.loads((work / "tasks" / "plan.json").read_text())
     assert merged["erd_version"] == 2 and merged["version"] == 4
     by_id = {t["id"]: t for t in merged["tasks"]}
@@ -11961,7 +11968,8 @@ def test_done_file_rechecked_without_coding(repo, mode):
     loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
     script = r'''
 set -eu
-TASK_STATE=.pipeline-state/tasks
+STATE_DIR=.pipeline-state
+TASK_STATE="$STATE_DIR/tasks"
 COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 tstat() { cat "$TASK_STATE/$1.status"; }
 set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
@@ -12089,3 +12097,61 @@ def test_repair_new_predecessor_keeps_locked_tasks_and_runnable_tests(tmp_path):
     assert {t["id"]: (t["file"], t["depends_on"], t["tests"]) for t in tasks} == {
         "T1": ("src/a.py", ["T3"], nodes[:1]), "T2": ("src/b.py", ["T1"], nodes[1:2]),
         "T3": ("src/c.py", [], nodes[2:])}
+
+
+def test_refreeze_updates_builder_lock_in_freeze_commit(freezable_repo, monkeypatch):
+    repo = freezable_repo
+    pin = repo / ".swbp"
+    pin.write_text("repo=example/builder\nref=" + "a"*40 + "\n")
+    subprocess.run(["git", "add", ".swbp"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "legacy"], cwd=repo, check=True)
+    monkeypatch.setenv("SWBP_MIGRATE_PIN", "1")
+    monkeypatch.setenv("SWBP_PLANE_SHA", "b"*40)
+    r = _run_refreeze_install(repo)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert subprocess.check_output(["git", "show", "HEAD:.swbp"], cwd=repo, text=True) == (
+        "repo=example/builder\nref=" + "b"*40 + "\ntrack=main\n")
+    assert "Swbp-Plane: " + "b"*40 in subprocess.check_output(
+        ["git", "log", "-1", "--format=%B"], cwd=repo, text=True)
+
+
+def test_launcher_publishes_new_hooks_only_after_freeze(freezable_repo, monkeypatch):
+    app = freezable_repo
+    builder = app / "fixture-builder"
+    shutil.copytree(app / "scripts", builder / "scripts")
+    for name in ("swbp", "milestone_plane.py"):
+        shutil.copy2(SCRIPTS / name, builder / "scripts")
+    hooks = builder / ".githooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    _init_git(builder)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(app / "cache"))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git(builder, "branch", "-M", "main")
+    old = git(builder, "rev-parse", "HEAD")
+    git(builder, "commit", "--allow-empty", "-qm", "merged")
+    new = git(builder, "rev-parse", "HEAD")
+    pin = app / ".swbp"
+    pin.write_text(f"ref={old}\n")
+    git(app, "add", ".swbp")
+    git(app, "commit", "-qm", "legacy")
+    git(app, "config", "core.hooksPath", "/dev/null")
+    command = [str(builder / "scripts/swbp"), "refreeze", "--app", str(app), "--"]
+    for args in (["--diff", "scripts/.approved/incoming"], ["missing-directory"]):
+        r = subprocess.run(command + args, capture_output=True, text=True)
+        assert (r.returncode == 0) == (args[0] == "--diff"), (r.stdout, r.stderr)
+        assert git(app, "config", "core.hooksPath") == "/dev/null"
+        assert pin.read_text() == f"ref={old}\n"
+    r = subprocess.run(command + ["scripts/.approved/incoming"], capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert pin.read_text() == f"ref={new}\ntrack=main\n"
+    assert new in (app / ".git/swbp-hooks/pre-commit").read_text()

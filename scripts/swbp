@@ -3,14 +3,14 @@
 #
 #   scripts/swbp <cmd> --app <path> [--ref <sha>] [-- <cmd args>...]
 #
-# The app carries no control plane. swbp resolves a builder ref (default: the
-# app's pin — `.swbp` ref=),
+# The app carries no control plane. swbp resolves a builder ref (default: latest
+# main at freeze, then the immutable milestone revision),
 # materializes that exact commit into the same content-addressed snapshot
 # D-168 uses ($XDG_CACHE_HOME/swbp-plane/<sha>), and execs the snapshot's
 # script with cwd = the app. Authority is the pinned ref, never this
 # checkout's working tree.
 #
-# Builder-only: this file is not in .manifest-template and never reaches an
+# Builder-only: this file runs in the builder checkout and never reaches an
 # app. Apps marked by a `.swbp` file are "builder-targeted": phase-gate skips
 # the hosted-plane checks there (no plane to hash) while the frozen spec stays
 # fully verified, and core.hooksPath (untracked .git/config) points at the
@@ -23,6 +23,7 @@ usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
   echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
+  echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
   exit 2
 }
@@ -37,7 +38,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|restore-rejected|commit) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|restore-rejected|commit) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -58,13 +59,25 @@ top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null || true)"
 [ "$top" = "$APP" ] || die "app must be the root of a git repository: $APP"
 [ "$APP" != "$BUILDER" ] || die "the builder cannot target itself"
 
-pin_of() {  # ref= from a pin file, or empty
-  [ -f "$1" ] && sed -n 's/^ref=//p' "$1" | head -1 | tr -d '[:space:]' || true
-}
-[ -n "$REF" ] || REF="$(pin_of "$APP/.swbp")"
-[ -n "$REF" ] || die "no builder ref: pass --ref or pin one in $APP/.swbp (ref=<sha>)"
-SHA="$(git -C "$BUILDER" rev-parse --verify --quiet "$REF^{commit}" || true)"
-[ -n "$SHA" ] || die "builder ref $REF not present in $BUILDER — fetch it first"
+# D-258: hold this worktree's writer lock through exec, including cancellation.
+# The durable lock is the refreeze commit, then the runtime checkpoint.
+case "$CMD" in
+  refreeze|orchestrate|cancel|restore-rejected|commit)
+    exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+      || die "another milestone command is active in this worktree" ;;
+esac
+selection=$(python3 "$BUILDER/scripts/milestone_plane.py" "$APP" "$CMD" "$REF" "$@") || exit 1
+if [ "$CMD" = cancel ]; then echo "milestone cancelled; committed work retained"; exit 0; fi
+SHA=${selection%% *}
+unset SWBP_MIGRATE_PIN
+if [ "$selection" = "$SHA migrate" ]; then export SWBP_MIGRATE_PIN=1; fi
+if ! git -C "$BUILDER" cat-file -e "$SHA^{commit}" 2>/dev/null; then
+  # A VM may resume a frozen app whose builder is absent from its local clone.
+  GIT_TERMINAL_PROMPT=0 git -C "$BUILDER" fetch -q --no-tags origin "$SHA" \
+    || die "cannot retrieve exact milestone builder $SHA"
+fi
+echo "swbp: $CMD using Blueprint $SHA" >&2
 
 # Materialize once, content-addressed — identical to D-168's layout, so an
 # orchestrate re-exec and a swbp launch share the same snapshot.
@@ -144,6 +157,22 @@ if [ "$CMD" = readiness ]; then
   exec python3 "$SCRIPT" show "$@"
 fi
 
+activate_snapshot() {
+  cd "$APP"
+  export SWBP_PLANE_SNAPSHOT="$ROOT" SWBP_PLANE_SHA="$SHA" SWBP_APP_ROOT="$APP" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+    GIT_CONFIG_VALUE_0="$ROOT/.githooks"
+}
+
+# Use the candidate hooks inside the freeze transaction. Publish persistent
+# shims only after a successful install, never during preview or rollback.
+if [ "$CMD" = refreeze ]; then
+  (activate_snapshot; exec bash "$SCRIPT" "$@")
+  for arg in "$@"; do
+    if [ "$arg" = --diff ]; then exit 0; fi
+  done
+fi
+
 if [ -f "$APP/.swbp" ]; then
   # Builder-targeted app: its commits gate through the pinned snapshot's
   # hooks. Untracked config — nothing lands in the app's history.
@@ -185,13 +214,12 @@ if [ "$CMD" = orchestrate ]; then
   # orchestrate's own guard records this, but it returns early under a
   # snapshot — record it here so the rule above has its evidence.
   mkdir -p "$APP/.pipeline-state"
-  echo "$SHA" > "$APP/.pipeline-state/plane-sha"
+  printf '%s\n' "$SHA" > "$APP/.pipeline-state/plane-sha.tmp.$$"
+  mv "$APP/.pipeline-state/plane-sha.tmp.$$" "$APP/.pipeline-state/plane-sha"
 fi
 
-cd "$APP"
-export SWBP_PLANE_SNAPSHOT="$ROOT" SWBP_PLANE_SHA="$SHA" SWBP_APP_ROOT="$APP" \
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
-  GIT_CONFIG_VALUE_0="$ROOT/.githooks"
+if [ "$CMD" = refreeze ]; then exit 0; fi
+activate_snapshot
 case "$CMD" in
   restore-rejected)
     [ "$#" = 1 ] || die "restore-rejected needs one escalated task ID"

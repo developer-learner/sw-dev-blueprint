@@ -245,6 +245,7 @@ cd "$_toplevel"
 #   plan_revisions       EM plan re-emit counter (cap: MAX_PLAN_REVISIONS)
 #   tasks/<id>.status    pending|done|escalated|blocked
 #   tasks/<id>.strikes|.revisions|.fp|.lastfail   per-task counters/fingerprint
+#   repair-history.json  exhausted mapped tests across refreezes (D-254)
 #   mypy-green/<sha256>  successful mypy result for one exact source/config state
 #   briefs/<id>          EM-revised brief overriding the plan's brief
 #   logs/<id>-a<n>.raw|.log   coder attempt transcripts; em-last.raw|.err
@@ -1185,7 +1186,7 @@ em_smoke_probe() {
 # server supports it; either way validate-plan.py is the real gate.
 em_call() {
   local out="$1" schema="$2" instr="$3"; shift 3
-  case "$out" in tasks/plan*.json) PLAN_FROM_B3=0 ;; esac  # an EM emission owns the plan now
+  case "$out" in tasks/plan*.json) PLAN_MECHANICAL=0 ;; esac  # an EM emission owns the plan now
   # D-55 lazy smoke: fires here (type-guarded so extracted selftest shells and
   # any consumer without em_smoke_probe defined skip it) just before the first
   # real EM call — the failure mode it guards is the model-call path itself.
@@ -1406,6 +1407,10 @@ prefetch_launch() {
     done
     [ "$deps_ok" = "1" ] || continue
     cfile=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$cand" --field file)
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      # Only the foreground loop may authorize a new repair strategy.
+      python3 "$PLANE_DIR/scripts/repair_history.py" prefetch "$cfile" "$FROZEN_V" || continue
+    fi
     ne=$(task_no_edit "$cand" "$cfile")
     [ "${ne%% *}" = "1" ] && continue
     d="$PREFETCH_DIR/$cand"
@@ -2268,7 +2273,7 @@ print(f\"{len(s['reemit'])} re-plan + {len(s['new_files'])} new file(s), {len(s[
 }
 
 ensure_plan() {
-  local verrs revs subtree_feedback=""
+  local verrs revs subtree_feedback="" PLAN_MECHANICAL=0
   local scope_instruction=""
   plan_subtree_prepare
   # D-130: the full-emission EM call ships the milestone-sliced node-id
@@ -2315,14 +2320,15 @@ ensure_plan() {
         # T7 M2 (D-184): Swbp-Call-Id from the sidecar (the provider's own
         # receipt, never fabricated) + durable evidence committed atomically
         # (entry: plan-<emit>, the EM emit number that produced this plan).
-        if [ "${PLAN_FROM_B3:-0}" = "1" ]; then
+        if [ "${PLAN_MECHANICAL:-0}" = "1" ]; then
+          # D-257: carried and one-file merges share B3 attribution.
           # A B3 plan is transcribed by the shell from the frozen TPM
           # ERD-DELTA — no model wrote it, so it is committed as `pipeline`
           # with no evidence entry. Committing it as `em` declared an
           # evidence capture that cannot exist, and the M2b fail-closed
           # capture rule (criterion 3) refused the commit (vortex v37,
           # 2026-09-23: B3 plan valid first time, run halted at [plan]).
-          swbp_commit pipeline "[plan] synthesized from TPM briefs, validated against spec v$FROZEN_V" tasks/plan.json
+          swbp_commit pipeline "[plan] constructed mechanically, validated against spec v$FROZEN_V" tasks/plan.json
         else
         SWBP_PROV_MODEL="$(sed -n 's/^model=//p' "$LOG_DIR/em-last.meta" 2>/dev/null | head -1)" \
         SWBP_PROV_CALL_ID="$(sed -n 's/^call_id=//p' "$LOG_DIR/em-last.meta" 2>/dev/null | head -1)" \
@@ -2424,8 +2430,11 @@ $audit" "-"
       # no plan-revision budget, and let the full gate judge the artifact.
       echo "=== delta needs no re-decomposition — carried plan merged mechanically (no EM call) ==="
       SUBTREE_MODE=0   # one shot; if the merged plan fails the gate, full emission takes over
-      python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" - "$STATE_DIR/subtree-scope.json" \
-        || echo "mechanical merge failed — falling back to full emission"
+      if python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" - "$STATE_DIR/subtree-scope.json"; then
+        PLAN_MECHANICAL=1
+      else
+        echo "mechanical merge failed — falling back to full emission"
+      fi
       continue
     fi
     # --- Cut 2: trivial one-file re-plan — construct mechanically, no EM ---
@@ -2445,6 +2454,7 @@ $audit" "-"
       if python3 "$PLANE_DIR/scripts/validate-plan.py" --construct-one-file "$STATE_DIR/plan-prior.json" "$STATE_DIR/subtree-scope.json" "${ACTIVE_DELTA_FILES[@]}" > tasks/plan-subtree.json 2> "$LOG_DIR/construct-one-file.err" \
          && merge_out=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" tasks/plan-subtree.json "$STATE_DIR/subtree-scope.json" 2>&1); then
         echo "$merge_out"
+        PLAN_MECHANICAL=1
         SUBTREE_MODE=0                  # merged plan will validate on next loop iter
         continue
       else
@@ -2481,7 +2491,7 @@ $audit" "-"
       fi
       if python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
         mv "$synth_tmp" tasks/plan.json
-        PLAN_FROM_B3=1  # no EM produced this plan: its commit carries no model evidence
+        PLAN_MECHANICAL=1  # no EM produced this plan: its commit carries no model evidence
         echo "=== B3: plan synthesized mechanically from the TPM's ERD-DELTA briefs/DAG/pins (no EM call); full gate judges it next ==="
         continue
       else
@@ -2546,8 +2556,17 @@ plan = json.load(open('tasks/plan.json'))
 entry = next((t for t in plan.get('tasks', []) if t.get('id') == sys.argv[1]), None)
 if entry is None:
     sys.exit(1)
+# D-256: consult on the same frozen-version override the coder actually used.
+from pathlib import Path
+brief = Path(sys.argv[3]) / sys.argv[1]
+stamp = brief.with_suffix('.spec_version')
+if (sys.argv[4] and not brief.is_symlink() and not stamp.is_symlink()
+        and brief.is_file() and stamp.is_file()
+        and stamp.read_text().strip() == sys.argv[4] and brief.read_text().strip()):
+    entry['brief'] = brief.read_text()
+    entry['brief_source'] = 'EM revision already attempted without success'
 json.dump(entry, open(sys.argv[2], 'w'), indent=2)
-" "$id" "$task_entry" 2>/dev/null; then
+" "$id" "$task_entry" "$BRIEF_DIR" "${FROZEN_V:-}" 2>/dev/null; then
       task_entry=""
     fi
   fi
@@ -2861,6 +2880,19 @@ ensure_plan
 # Compute once per validated plan, fail closed, then share the exact result
 # between state reset and D-65 edit permission. Plan revisions call both
 # helpers again before continuing the DAG (D-113).
+# D-254: use the existing escalation path. Only count mapped pytest failures
+# after the ordinary retry and progress rules exhaust a brief's strikes.
+repair_history() {
+  REPAIR_MESSAGE=$(python3 "$PLANE_DIR/scripts/repair_history.py" "$1" "$file" "$FROZEN_V") \
+    || die "cannot verify cross-spec repair history for $file"
+  if [ -n "$REPAIR_MESSAGE" ]; then
+    echo "$REPAIR_MESSAGE"
+    package_escalation "repair-strategy" "$id" "$REPAIR_MESSAGE ${2:-}" "-"
+    set_tstat "$id" escalated
+    return 1
+  fi
+}
+
 # BEGIN D-113 affected helpers (selftest extracts this block)
 compute_active_delta_scope() {
   ACTIVE_AFFECTED=""
@@ -3028,6 +3060,9 @@ while :; do
     attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
   else
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history before || continue
+    fi
     # D-210: attempt numbers are monotonic per task (logs, archive, evidence
     # entries); strikes are the retry budget, which a repair extension can
     # hold below the cap — so the two can no longer share a number.
@@ -3169,6 +3204,9 @@ while :; do
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
+    if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3192,6 +3230,13 @@ while :; do
   previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
   strikes=$(counter "$id" strikes)
+  if [ "$task_catch" = test-verdict ] && [ "$MAX_TASK_STRIKES" -gt 1 ]; then
+    if [ "$strikes" -ge "$MAX_TASK_STRIKES" ]; then
+      repair_history exhausted "$evidence" || continue
+    elif [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history red "$evidence" || continue
+    fi
+  fi
   [ "$strikes" -lt "$MAX_TASK_STRIKES" ] && continue   # plain retry with failure appended
 
   # --- Fail-fast (MAX_TASK_STRIKES=1, opt-in since D-70) ---

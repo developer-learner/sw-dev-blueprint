@@ -629,9 +629,10 @@ def _boundary_errors(contracts, nodeids=None):
     prose = {"responsibility", "owns", "compatibility", "failure"}
     for owner, spec in boundaries.items():
         where = f"contracts.module_boundaries[{owner}]"
-        if not isinstance(spec, dict) or set(spec) != prose | {"consumers", "producer_tests"}:
+        if (not isinstance(spec, dict) or
+                set(spec) - {"baseline_tests"} != prose | {"consumers", "producer_tests"}):
             errors.append(f"{where} requires responsibility, owns, compatibility, failure, "
-                          "producer_tests and consumers only")
+                          "producer_tests and consumers, with optional baseline_tests")
             continue
         for field in sorted(prose):
             if not isinstance(spec[field], str) or not spec[field].strip():
@@ -641,6 +642,24 @@ def _boundary_errors(contracts, nodeids=None):
             errors.append(f"{where} needs consumers distinct from the owner")
             continue
         producer = spec["producer_tests"]
+        # D-255: opt in by naming the elementary behaviors that would
+        # otherwise disappear behind end-to-end checks. Reuse the standing
+        # producer verdict, including when only a consumer is being edited.
+        if "baseline_tests" in spec:
+            basics = spec["baseline_tests"]
+            if (not isinstance(basics, dict) or not basics
+                    or any(not isinstance(label, str) or not label.strip()
+                           or not isinstance(node, str) for label, node in basics.items())
+                    or len(set(basics.values())) != len(basics)):
+                errors.append(f"{where}.baseline_tests requires distinct behavior -> test pairs")
+            elif isinstance(producer, list):
+                for label, node in basics.items():
+                    if node not in producer:
+                        errors.append(f"{where}.baseline_tests: {label} requires producer test {node}")
+                    pins = {path for key, path in mapping.items() if _id_family(key) == node
+                            and isinstance(path, str)} if isinstance(mapping, dict) else set()
+                    if pins != {owner} or owners.get(node, owner) != owner:
+                        errors.append(f"{where}.baseline_tests: pin {node} to {owner} in test_mapping")
         for path, tests in [(owner, producer), *consumers.items()]:
             try:
                 validate_source_path(path)

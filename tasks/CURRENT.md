@@ -19,6 +19,16 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**2026-12-17.** Branch `fix/blueprint-milestone-main` includes D-254–258.
+Automatic plan attribution and milestone adoption are staged for release.
+Preserve the existing commit history when merging so apps on bac32f2 can
+verify ancestry. Refresh the host and VM launchers once after release.
+
+**2026-12-17.** Everything M2.1 review on `fix/m21-repair-guard` from
+main ff3836b. D-254 through D-256 cover cross-spec retries, baseline tests
+and repeat EM diagnosis. Qwen4 retains both roles. Verify on the next live
+repair before treating the operational improvement as measured.
+
 **2026-12-13.** D-250 merged in PR #10 at 38ffa15. D-251 and D-252
 are implemented on `fix/blueprint-release-gates`. Host verification and
 release remain separate. Existing apps retain their builder pins. Qwen4

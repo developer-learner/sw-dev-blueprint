@@ -233,7 +233,7 @@ def _builder_repo(tmp_path: Path) -> tuple[Path, str, str]:
         return subprocess.run(["git", "-C", str(builder), "rev-parse", "HEAD"],
                               capture_output=True, text=True, check=True).stdout.strip()
 
-    subprocess.run(["git", "init", "-q", str(builder)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(builder)], check=True)
     old = commit("old")
     swbp.write_bytes(held)
     swbp.chmod(0o755)
@@ -593,7 +593,7 @@ def test_new_project_targeted_is_born_without_a_plane(tmp_path):
                        capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.stdout, r.stderr)
     app = tmp_path / "demo"
-    assert (app / ".swbp").read_text().splitlines()[1] == f"ref={new}"
+    assert (app / ".swbp").read_text().splitlines()[1:] == [f"ref={new}", "track=main"]
     # no plane: no scripts, no manifests, no link/pin files, no tracked hooks
     tracked = subprocess.run(["git", "-C", str(app), "ls-files"], capture_output=True,
                              text=True, check=True).stdout.split()
@@ -741,3 +741,76 @@ def test_pre_push_requires_exact_ready_app_tip(tmp_path):
         result = subprocess.run(["bash", PLANE / ".githooks/pre-push", "origin", "url"],
                                 cwd=app, input=_push_line(tip), text=True, capture_output=True)
         assert (result.returncode == 0) == allowed, result.stderr
+
+
+def test_main_advances_between_milestones_only(tmp_path):
+    """An independent publisher advances main while a VM checkout stays stale."""
+    upstream, _, first = _builder_repo(tmp_path)
+    builder = tmp_path / "vm"
+    _git(upstream, "clone", "-q", str(upstream), str(builder))
+    _git(builder, "checkout", "-qb", "development")
+    _git(builder, "commit", "--allow-empty", "-qm", "unreleased")
+    dev = _git(builder, "rev-parse", "HEAD")
+    app = _swbp_app(tmp_path, first)
+    (app / ".gitignore").write_text(".pipeline-state/\n")
+    _git(app, "add", "-A")
+
+    def boundary(title, sha):
+        _git(app, "commit", "-q", "--allow-empty", "-m", title, "-m", f"Swbp-Plane: {sha}")
+
+    def select(*args, fail=False):
+        r = subprocess.run(["python3", str(builder / "scripts/milestone_plane.py"), str(app), *args],
+                           capture_output=True, text=True)
+        assert bool(r.returncode) == fail, r.stderr
+        return r.stdout.strip()
+
+    assert select("refreeze", "") == first + " migrate"
+    boundary("[refreeze v1]", first)
+    _git(upstream, "commit", "--allow-empty", "-qm", "merged")
+    second = _git(upstream, "rev-parse", "HEAD")
+    assert select("orchestrate", "") == first
+    assert select("refreeze", "") == first
+    assert select("orchestrate", dev, fail=True) == ""
+    state = app / ".pipeline-state"
+    state.mkdir()
+    (state / "plane-sha").write_text(first)
+    assert select("orchestrate", "") == first
+    r = _run_swbp(builder, tmp_path, "tpm-view", "--app", str(app))
+    assert r.returncode == 0 and first in r.stderr, r.stderr
+    shutil.rmtree(state)
+    _git(app, "config", "core.hooksPath", "/dev/null")
+    boundary("[success] spec v1", first)
+    assert select("readiness", "") == first
+    assert select("refreeze", "", "--diff") == second
+    assert select("refreeze", "") == second + " migrate"
+    assert select("refreeze", first, fail=True) == ""
+    assert _git(builder, "rev-parse", "HEAD") == dev
+    _git(builder, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    assert select("refreeze", "", fail=True) == ""
+    assert select("readiness", "") == first
+
+
+def test_cancel_archives_checkpoint_and_unlocks_next_freeze(tmp_path):
+    import fcntl
+    builder, _, first = _builder_repo(tmp_path)
+    app = _swbp_app(tmp_path, first)
+    (app / ".gitignore").write_text(".pipeline-state/\n")
+    _git(app, "add", "-A")
+    _git(app, "commit", "-qm", "[refreeze v2]", "-m", f"Swbp-Plane: {first}")
+    state = app / ".pipeline-state"
+    state.mkdir()
+    (state / "plane-sha").write_text(first)
+    _git(builder, "commit", "--allow-empty", "-qm", "merged")
+    second = _git(builder, "rev-parse", "HEAD")
+    with (app / ".git/swbp-writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = _run_swbp(builder, tmp_path, "cancel", "--app", str(app))
+        assert r.returncode and "another milestone command" in r.stderr
+    r = _run_swbp(builder, tmp_path, "cancel", "--app", str(app))
+    assert r.returncode == 0, r.stderr
+    assert not state.exists()
+    assert next((app / ".git").glob("swbp-cancelled-*/.pipeline-state/plane-sha")).read_text() == first
+    r = _run_swbp(builder, tmp_path, "orchestrate", "--app", str(app))
+    assert r.returncode and "refreeze before" in r.stderr
+    assert subprocess.check_output(["python3", str(builder / "scripts/milestone_plane.py"),
+                                    str(app), "refreeze", ""], text=True).strip() == second + " migrate"
