@@ -503,6 +503,23 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def decomposition_warnings(changed, mapping, erd):
+    """Review signal only. Count distinct changed families, never browser variants."""
+    pins = {family_of(k): v for k, v in mapping.items()}
+    pins.update({family_of(k): v for k, v in _erd_pins(erd).items()})
+    by_file = {}
+    for family in changed:
+        owner = pins.get(family)
+        if isinstance(owner, str):
+            by_file.setdefault(owner, set()).add(family)
+    for owner, tests in sorted(by_file.items()):
+        if len(tests) >= 7:
+            yield (f"D-255 review: {owner} owns {len(tests)} changed test families. "
+                   "Check for independent responsibilities before implementation. "
+                   "Pin separate basic input, update and failure tests to their producers, "
+                   "and check the assembled result separately. Test count alone does not require a split.")
+
+
 def cmd_pin_gate(argv: list[str]) -> int:
     """Pre-apply freezer gate (item 1): staged change files' new/modified test
     functions must carry owning-file pins. Runs from the repo root with
@@ -559,9 +576,11 @@ def cmd_pin_gate(argv: list[str]) -> int:
         erd = Path(args.erd_delta).read_text()
     bad = pin_gate_violations(
         args.files, old_sources, new_sources, test_mapping, erd)
-    checked = sum(
-        len(function_changes(f, old_sources.get(f, ""), new_sources[f])[0])
-        for f in args.files if f in new_sources)
+    changed = {fam for f in args.files if f in new_sources
+               for fam in function_changes(f, old_sources.get(f, ""), new_sources[f])[0]}
+    checked = len(changed)
+    for warning in decomposition_warnings(changed, test_mapping, erd):
+        print(warning, file=sys.stderr)
     print(f"pin gate: {checked} changed test function(s) checked in "
           f"{len(args.files)} changed test file(s)", file=sys.stderr)
     if bad:
