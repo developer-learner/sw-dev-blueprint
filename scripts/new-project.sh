@@ -110,7 +110,9 @@ born_targeted() {
   # builder owns the sandbox recipe and builds it at first pipeline use.
   for f in CLAUDE.md CONVENTIONS.md README.md .gitignore .gate-paths opencode.json \
            requirements.txt .env.example; do
-    git -C "$blueprint" show "$birth_sha:$f" > "$target/$f"
+    if git -C "$blueprint" cat-file -e "$birth_sha:$f" 2>/dev/null; then
+      git -C "$blueprint" show "$birth_sha:$f" > "$target/$f"
+    fi
   done
   git -C "$blueprint" archive "$birth_sha:app-template" .github/workflows | tar -x -C "$target"
   ln -s CLAUDE.md "$target/AGENTS.md"

@@ -101,18 +101,31 @@ See **BLUEPRINT.md → Bootstrap Sequence** for the full agent-driven flow.
 
 ```bash
 cd sw-dev-blueprint
-./scripts/new-project.sh myproj          # creates ../myproj, pinned to this checkout
+./scripts/new-project.sh myproj          # creates ../myproj from builder main
 ./scripts/swbp refreeze --app ../myproj -- scripts/.approved/incoming
 ./scripts/swbp orchestrate --app ../myproj
 ```
 
 Every app is **builder-targeted** (D-186): it carries no control plane — no
 scripts, hooks, prompts or manifests — only its product code, frozen spec and
-tests, its own CI plus the `swbp-guard` workflow, and a `.swbp` file pinning
-the builder version. Every pipeline step runs from this checkout as
-`./scripts/swbp <step> --app <path>`. To adopt a newer builder, change the
-`.swbp` ref between milestones (`swbp commit --app <app> -- "<subject>" .swbp`);
-the pipeline refuses a version change mid-milestone (D-168). The older
+tests, its own CI plus the `swbp-guard` workflow, and a `.swbp` file.
+Run each step as `./scripts/swbp <step> --app <path>`.
+
+**Builder updates (D-258).** Install a launcher with D-258 on each host and
+VM once. Keep Blueprint development on branches or in separate worktrees.
+The first real refreeze after success fetches the builder's origin/main.
+It records `track=main` and the exact `ref` for CI in the freeze commit.
+Existing SHA-based apps upgrade automatically. Leave that file to the
+launcher. A preview checks the candidate without changing the file.
+A failed fetch or a main branch missing the previous revision stops adoption.
+For an isolated builder without origin the source is local main.
+
+Retries, repair freezes and resumed builds use the same revision, including
+after a merge into main. To abandon a stopped milestone in a clean worktree,
+run `./scripts/swbp cancel --app <path>`. This archives runtime state inside
+the worktree's Git directory and retains all commits. Start with a new
+refreeze in that worktree. Cancellation is local until the next freeze.
+The older
 copy/link model (`bootstrap.sh`, `update-template.sh`, `link-template.sh`,
 `check-drift.sh`) was retired at stage F (D-218).
 

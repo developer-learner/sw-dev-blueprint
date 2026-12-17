@@ -21,6 +21,25 @@
 
 ## Decisions
 
+## D-258 — 2026-12-17 — Follow main at milestone boundaries
+
+Apps adopt origin/main on the first freeze following success or explicit
+local cancellation. A builder without origin uses local main. Keep the
+resolved SHA in the existing ref field so hooks, VM handoff, readiness and
+app workflows agree. Track main automatically even for legacy SHA pins.
+Preserve ancestry when merging Blueprint changes already used by apps.
+The freeze commit and runtime checkpoint bind all repairs and retries.
+A conflicting revision, unavailable upstream or missing ancestry stops a
+new freeze. Review completed work using the recorded version. A worktree
+writer lock prevents concurrent cancellation during a build.
+
+## D-257 — 2026-12-17 — Attribute generated plans to their actual author
+
+Everything M2.2 exposed a broker refusal on a one-file replan. A mechanical
+merge of carried tasks or a trivial subtree has no EM prompt or reply.
+Commit it as pipeline work. Keep the EM evidence requirement whenever a
+model produced the plan.
+
 ## D-256 — 2026-12-17 — Diagnose the attempted brief
 
 When the EM revisits a task, supply the version-matched brief override used

@@ -157,6 +157,22 @@ if [ "$CMD" = readiness ]; then
   exec python3 "$SCRIPT" show "$@"
 fi
 
+activate_snapshot() {
+  cd "$APP"
+  export SWBP_PLANE_SNAPSHOT="$ROOT" SWBP_PLANE_SHA="$SHA" SWBP_APP_ROOT="$APP" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+    GIT_CONFIG_VALUE_0="$ROOT/.githooks"
+}
+
+# Use the candidate hooks inside the freeze transaction. Publish persistent
+# shims only after a successful install, never during preview or rollback.
+if [ "$CMD" = refreeze ]; then
+  (activate_snapshot; exec bash "$SCRIPT" "$@")
+  for arg in "$@"; do
+    if [ "$arg" = --diff ]; then exit 0; fi
+  done
+fi
+
 if [ -f "$APP/.swbp" ]; then
   # Builder-targeted app: its commits gate through the pinned snapshot's
   # hooks. Untracked config — nothing lands in the app's history.
@@ -202,10 +218,8 @@ if [ "$CMD" = orchestrate ]; then
   mv "$APP/.pipeline-state/plane-sha.tmp.$$" "$APP/.pipeline-state/plane-sha"
 fi
 
-cd "$APP"
-export SWBP_PLANE_SNAPSHOT="$ROOT" SWBP_PLANE_SHA="$SHA" SWBP_APP_ROOT="$APP" \
-  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
-  GIT_CONFIG_VALUE_0="$ROOT/.githooks"
+if [ "$CMD" = refreeze ]; then exit 0; fi
+activate_snapshot
 case "$CMD" in
   restore-rejected)
     [ "$#" = 1 ] || die "restore-rejected needs one escalated task ID"

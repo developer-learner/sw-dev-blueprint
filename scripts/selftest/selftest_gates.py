@@ -9484,6 +9484,7 @@ def _preflight_run(tmp_path, seat_check_rc=None, mapped=()):
     (builder / "app-template" / ".github" / "workflows" / "ci.yml").write_text(
         "name: ci\n")
     (builder / "CLAUDE.md").write_text("# CLAUDE\n")
+    shutil.copy2(SCRIPTS / "milestone_plane.py", builder / "scripts")
     swbp = builder / "scripts" / "swbp"
     swbp.write_text("#!/usr/bin/env bash\nexit 0\n")
     swbp.chmod(0o755)
