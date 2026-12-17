@@ -342,11 +342,11 @@ def test_b3_mechanical_plan_commits_as_pipeline_not_em():
     rewrites the plan takes the `em` path with its evidence again."""
     orch = (SCRIPTS / "orchestrate.sh").read_text()
     b3 = orch.index("=== B3: plan synthesized mechanically")
-    assert "PLAN_FROM_B3=1" in orch[b3 - 400:b3]
-    assert 'case "$out" in tasks/plan*.json) PLAN_FROM_B3=0 ;; esac' in orch
-    gate = orch.index('if [ "${PLAN_FROM_B3:-0}" = "1" ]; then')
+    assert "PLAN_MECHANICAL=1" in orch[b3 - 400:b3]
+    assert 'case "$out" in tasks/plan*.json) PLAN_MECHANICAL=0 ;; esac' in orch
+    gate = orch.index('if [ "${PLAN_MECHANICAL:-0}" = "1" ]; then')
     branch = orch[gate:orch.index("fi\n      fi", gate)]
-    assert 'swbp_commit pipeline "[plan] synthesized from TPM briefs' in branch
+    assert 'swbp_commit pipeline "[plan] constructed mechanically' in branch
     em_side = branch.split("else", 1)[1]
     assert 'SWBP_PROV_ENTRY="plan-' in em_side
     assert 'swbp_commit em "[plan] validated against spec' in em_side

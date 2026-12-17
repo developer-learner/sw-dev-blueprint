@@ -1186,7 +1186,7 @@ em_smoke_probe() {
 # server supports it; either way validate-plan.py is the real gate.
 em_call() {
   local out="$1" schema="$2" instr="$3"; shift 3
-  case "$out" in tasks/plan*.json) PLAN_FROM_B3=0 ;; esac  # an EM emission owns the plan now
+  case "$out" in tasks/plan*.json) PLAN_MECHANICAL=0 ;; esac  # an EM emission owns the plan now
   # D-55 lazy smoke: fires here (type-guarded so extracted selftest shells and
   # any consumer without em_smoke_probe defined skip it) just before the first
   # real EM call — the failure mode it guards is the model-call path itself.
@@ -2273,7 +2273,7 @@ print(f\"{len(s['reemit'])} re-plan + {len(s['new_files'])} new file(s), {len(s[
 }
 
 ensure_plan() {
-  local verrs revs subtree_feedback=""
+  local verrs revs subtree_feedback="" PLAN_MECHANICAL=0
   local scope_instruction=""
   plan_subtree_prepare
   # D-130: the full-emission EM call ships the milestone-sliced node-id
@@ -2320,14 +2320,15 @@ ensure_plan() {
         # T7 M2 (D-184): Swbp-Call-Id from the sidecar (the provider's own
         # receipt, never fabricated) + durable evidence committed atomically
         # (entry: plan-<emit>, the EM emit number that produced this plan).
-        if [ "${PLAN_FROM_B3:-0}" = "1" ]; then
+        if [ "${PLAN_MECHANICAL:-0}" = "1" ]; then
+          # D-257: carried and one-file merges share B3 attribution.
           # A B3 plan is transcribed by the shell from the frozen TPM
           # ERD-DELTA — no model wrote it, so it is committed as `pipeline`
           # with no evidence entry. Committing it as `em` declared an
           # evidence capture that cannot exist, and the M2b fail-closed
           # capture rule (criterion 3) refused the commit (vortex v37,
           # 2026-09-23: B3 plan valid first time, run halted at [plan]).
-          swbp_commit pipeline "[plan] synthesized from TPM briefs, validated against spec v$FROZEN_V" tasks/plan.json
+          swbp_commit pipeline "[plan] constructed mechanically, validated against spec v$FROZEN_V" tasks/plan.json
         else
         SWBP_PROV_MODEL="$(sed -n 's/^model=//p' "$LOG_DIR/em-last.meta" 2>/dev/null | head -1)" \
         SWBP_PROV_CALL_ID="$(sed -n 's/^call_id=//p' "$LOG_DIR/em-last.meta" 2>/dev/null | head -1)" \
@@ -2429,8 +2430,11 @@ $audit" "-"
       # no plan-revision budget, and let the full gate judge the artifact.
       echo "=== delta needs no re-decomposition — carried plan merged mechanically (no EM call) ==="
       SUBTREE_MODE=0   # one shot; if the merged plan fails the gate, full emission takes over
-      python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" - "$STATE_DIR/subtree-scope.json" \
-        || echo "mechanical merge failed — falling back to full emission"
+      if python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" - "$STATE_DIR/subtree-scope.json"; then
+        PLAN_MECHANICAL=1
+      else
+        echo "mechanical merge failed — falling back to full emission"
+      fi
       continue
     fi
     # --- Cut 2: trivial one-file re-plan — construct mechanically, no EM ---
@@ -2450,6 +2454,7 @@ $audit" "-"
       if python3 "$PLANE_DIR/scripts/validate-plan.py" --construct-one-file "$STATE_DIR/plan-prior.json" "$STATE_DIR/subtree-scope.json" "${ACTIVE_DELTA_FILES[@]}" > tasks/plan-subtree.json 2> "$LOG_DIR/construct-one-file.err" \
          && merge_out=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --merge-subtree "$STATE_DIR/plan-prior.json" tasks/plan-subtree.json "$STATE_DIR/subtree-scope.json" 2>&1); then
         echo "$merge_out"
+        PLAN_MECHANICAL=1
         SUBTREE_MODE=0                  # merged plan will validate on next loop iter
         continue
       else
@@ -2486,7 +2491,7 @@ $audit" "-"
       fi
       if python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
         mv "$synth_tmp" tasks/plan.json
-        PLAN_FROM_B3=1  # no EM produced this plan: its commit carries no model evidence
+        PLAN_MECHANICAL=1  # no EM produced this plan: its commit carries no model evidence
         echo "=== B3: plan synthesized mechanically from the TPM's ERD-DELTA briefs/DAG/pins (no EM call); full gate judges it next ==="
         continue
       else

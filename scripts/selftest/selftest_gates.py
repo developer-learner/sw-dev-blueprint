@@ -8738,6 +8738,9 @@ def test_plan_docs_only_delta_zero_em_calls(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "no EM call" in r.stdout, r.stdout
     assert not (work / ".calls").exists(), r.stdout
+    message = subprocess.check_output(["git", "log", "-1", "--format=%B"], cwd=work, text=True)
+    assert "Swbp-Role: pipeline" in message and "Swbp-Role: em" not in message
+    assert not (work / ".swbp-evidence").exists()
     merged = json.loads((work / "tasks" / "plan.json").read_text())
     assert merged["erd_version"] == 2 and merged["version"] == 4
     # budget untouched: the mechanical path never writes the counter
@@ -9888,6 +9891,9 @@ def test_plan_trivial_one_file_zero_em_calls(tmp_path):
     assert "constructed mechanically (no EM call)" in r.stdout, r.stdout
     assert not (work / ".calls").exists(), r.stdout
     assert not (work / ".pipeline-state" / "plan_revisions").exists()
+    message = subprocess.check_output(["git", "log", "-1", "--format=%B"], cwd=work, text=True)
+    assert "Swbp-Role: pipeline" in message and "Swbp-Role: em" not in message
+    assert not (work / ".swbp-evidence").exists()
     merged = json.loads((work / "tasks" / "plan.json").read_text())
     assert merged["erd_version"] == 2 and merged["version"] == 4
     by_id = {t["id"]: t for t in merged["tasks"]}
