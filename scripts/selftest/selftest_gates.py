@@ -12113,3 +12113,45 @@ def test_refreeze_updates_builder_lock_in_freeze_commit(freezable_repo, monkeypa
         "repo=example/builder\nref=" + "b"*40 + "\ntrack=main\n")
     assert "Swbp-Plane: " + "b"*40 in subprocess.check_output(
         ["git", "log", "-1", "--format=%B"], cwd=repo, text=True)
+
+
+def test_launcher_publishes_new_hooks_only_after_freeze(freezable_repo, monkeypatch):
+    app = freezable_repo
+    builder = app / "fixture-builder"
+    shutil.copytree(app / "scripts", builder / "scripts")
+    for name in ("swbp", "milestone_plane.py"):
+        shutil.copy2(SCRIPTS / name, builder / "scripts")
+    hooks = builder / ".githooks"
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    _init_git(builder)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(app / "cache"))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git(builder, "branch", "-M", "main")
+    old = git(builder, "rev-parse", "HEAD")
+    git(builder, "commit", "--allow-empty", "-qm", "merged")
+    new = git(builder, "rev-parse", "HEAD")
+    pin = app / ".swbp"
+    pin.write_text(f"ref={old}\n")
+    git(app, "add", ".swbp")
+    git(app, "commit", "-qm", "legacy")
+    git(app, "config", "core.hooksPath", "/dev/null")
+    command = [str(builder / "scripts/swbp"), "refreeze", "--app", str(app), "--"]
+    for args in (["--diff", "scripts/.approved/incoming"], ["missing-directory"]):
+        r = subprocess.run(command + args, capture_output=True, text=True)
+        assert (r.returncode == 0) == (args[0] == "--diff"), (r.stdout, r.stderr)
+        assert git(app, "config", "core.hooksPath") == "/dev/null"
+        assert pin.read_text() == f"ref={old}\n"
+    r = subprocess.run(command + ["scripts/.approved/incoming"], capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert pin.read_text() == f"ref={new}\ntrack=main\n"
+    assert new in (app / ".git/swbp-hooks/pre-commit").read_text()
