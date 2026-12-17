@@ -1422,7 +1422,7 @@ prefetch_launch() {
     candidate_brief=$(task_attempt_brief "$cand" "$cfile" quiet) || die "cannot build brief for $cfile"
     candidate_instr=$(coder_instr "$cfile" "$candidate_brief") || die "cannot build instructions for $cfile"
     coder_prompt "$cfile" "$candidate_instr" > "$d/prompt" || die "cannot build prompt for $cfile"
-    printf '%s' "$candidate_instr" | python3 "$PLANE_DIR/scripts/repair_history.py" verify "$cfile" "$FROZEN_V" "$d/prompt" \
+    printf '%s\0%s' "$candidate_instr" "$candidate_brief" | python3 "$PLANE_DIR/scripts/repair_history.py" verify "$cfile" "$FROZEN_V" "$d/prompt" \
       || die "unverified prefetch instructions for $cfile"
     (
       trap - EXIT
@@ -3079,6 +3079,20 @@ while :; do
     fi
     rm -f "$TASK_STATE/$id.recheck"
   fi
+  # A new spec may correct an upstream dependency or a TPM test. At the
+  # ceiling accept only an existing, committed output through the usual gates.
+  ceiling=""
+  if [ -f "$STATE_DIR/repair-budget.json" ]; then
+    ceiling=$(python3 "$PLANE_DIR/scripts/repair_history.py" ceiling "$file" "$FROZEN_V") \
+      || die "cannot read coder failure budget for $file"
+    if [ -n "$ceiling" ]; then
+      if [ ! -f "$file" ] || [ "${#mapped[@]}" -eq 0 ] || ! git ls-files --error-unmatch -- "$file" >/dev/null; then
+        repair_stop "$ceiling"
+        continue
+      fi
+      recheck=1
+    fi
+  fi
   if [ "$recheck" = 1 ]; then
     echo "--- Rechecking $id -> $file against current acceptance ---"
     attempt=$(counter "$id" attempts)
@@ -3255,6 +3269,10 @@ while :; do
   previous_evidence=$(cat "$TASK_STATE/$id.lastfail" 2>/dev/null || true)
   previous_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   fail_attempt "$id" "$evidence" "$task_catch" "$fail_sig" "$file"
+  if [ -n "$ceiling" ]; then
+    repair_stop "$ceiling $evidence"
+    continue
+  fi
   # Acceptance-only rechecks and no-edit tasks never spend coder budget.
   if [ -n "$CODER_RECEIPT" ]; then
     limit=$(python3 "$PLANE_DIR/scripts/repair_history.py" failed "$file" "$FROZEN_V" <<< "$CODER_RECEIPT") \

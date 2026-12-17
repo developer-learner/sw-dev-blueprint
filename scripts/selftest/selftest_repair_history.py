@@ -191,3 +191,39 @@ def test_no_repeat_with_no_change_or_alternating_instructions():
     rh.BUDGET.write_text("not json")
     with pytest.raises(ValueError):
         rh.admission(OWNER, first)
+
+
+def test_dispatch_replays_m34_without_clearing_latch_on_stale_prompt():
+    """The v81/82 strategy was outside the verbatim brief, which stayed unchanged."""
+    Path("tasks").mkdir()
+    delta = rh.APPROVED / "ERD-DELTA.md"
+    prompt = Path("coder.prompt")
+    brief = b"align both devices"
+    inst = brief + b"\nReply with ONLY edit blocks"
+    cmd = [sys.executable, str(SCRIPTS / "repair_history.py")]
+
+    def invoke(action, v, payload):
+        return subprocess.run(cmd + [action, OWNER, str(v), str(prompt)],
+                              input=payload, capture_output=True)
+
+    def admit(v):
+        return invoke("admit", v, inst + b"\0" + brief)
+
+    for v in [80, 81]:
+        assert bool(step(v, failed=[NODE])) == (v == 81)
+    Path("tasks/plan.json").write_text(json.dumps({"tasks": [
+        {"file": OWNER, "id": "T10", "tests": [NODE]}]}))
+    delta.write_text(f"Repair strategy for `{OWNER}`: inspect exchange arguments")
+    prompt.write_bytes(rh.instructions(OWNER).encode() + inst + b"\n")
+    delta.write_text(f"Repair strategy for `{OWNER}`: trace approvals at both ends")
+    blocked = admit(82)
+    assert blocked.returncode and b"stale" in blocked.stderr
+    assert rh.load()[OWNER][NODE]["versions"] == [80, 81]
+    prompt.write_bytes(rh.instructions(OWNER).encode() + inst + b"\n")
+    assert invoke("admit", 82, inst + b"\0different brief").returncode
+    receipt = admit(82)
+    assert receipt.returncode == 0 and json.loads(receipt.stdout)["version"] == 82
+    assert invoke("failed", 82, receipt.stdout).returncode == 0
+    assert not rh.STATE.exists()
+    assert b"Blocked repeated" in admit(83).stdout
+    assert len(rh.failures(OWNER)) == 1

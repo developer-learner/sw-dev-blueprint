@@ -159,7 +159,7 @@ def admission(owner, current):
     prior = rows[-1]
     same = [r for r in rows if r["brief"] == current["brief"]
             and r["strategy"] == current["strategy"]]
-    feedback = (len(same) == 1 and prior == same[0]
+    feedback = (len(rows) % 2 == 1 and len(same) == 1 and prior == same[0]
                 and current["version"] == prior["version"]
                 and current["evidence"] not in (digest(""), prior["evidence"]))
     if len(rows) >= 4:
@@ -196,15 +196,20 @@ def main():
     if action == "render":
         print(instructions(owner), end="")
         return
-    if action == "verify":
-        verify_prompt(owner, args[0], sys.stdin.buffer.read())
+    if action == "ceiling":
+        if len(failures(owner)) >= LIMIT:
+            print(halt(owner))
         return
     if action == "failed":
         print(record_failure(owner, json.loads(sys.stdin.read())))
         return
-    if action == "admit":
+    if action in ("admit", "verify"):
         instr, brief = sys.stdin.buffer.read().split(b"\0", 1)
+        if not brief.strip() or not instr.startswith(brief + b"\n"):
+            raise ValueError(f"missing task brief for {owner}")
         verify_prompt(owner, args[0], instr)
+        if action == "verify":
+            return
         receipt = ticket(owner, int(version), brief.decode())
         message = admission(owner, receipt)
         if message:
