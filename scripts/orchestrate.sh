@@ -103,7 +103,30 @@ resolve_llm_endpoint() {
   fi
   SANDBOX_LLM_HOST="${explicit_host:-${file_host:-localhost}}"
   SANDBOX_LLM_PORT="${explicit_port:-${file_port:-1234}}"
+  # D-263: say where the port came from, for every model-call failure.
+  if [ -n "$explicit_port" ]; then LLM_PORT_SOURCE="exported SANDBOX_LLM_PORT"
+  elif [ -n "$file_port" ]; then LLM_PORT_SOURCE="$cfg"
+  else LLM_PORT_SOURCE="default"; fi
   export SANDBOX_LLM_HOST SANDBOX_LLM_PORT
+}
+
+# seat_model <role> — the model a seat is mapped to: SWBP_<ROLE>_MODEL from
+# the environment, else from models.env, read in a subshell (D-263). Sourcing
+# models.env into this shell overwrote the run's exported SANDBOX_LLM_PORT,
+# so the EM smoke probed a stale port while the coder used the live one
+# (Everything M3.5, Vortex reloads moving Qwen4 between :8301 and :8302).
+seat_model() {
+  local var cfg="$HOME/.config/sw-dev-blueprint/models.env"
+  var="SWBP_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_MODEL"
+  if [ -n "${!var:-}" ]; then
+    printf '%s\n' "${!var}"
+  elif [ -f "$cfg" ]; then
+    (
+      # shellcheck disable=SC1090
+      . "$cfg" >/dev/null 2>&1
+      printf '%s\n' "${!var:-}"
+    )
+  fi
 }
 
 # Wave 1 (D-107-class): the required plan/task keys, named verbatim in every
@@ -1142,28 +1165,29 @@ em_smoke_probe() {
   EM_PROBED=1
   local SMOKE_MAX_TIME="${SMOKE_MAX_TIME:-240}"
   echo "  LLM round-trip smoke test (budget ${SMOKE_MAX_TIME}s — cold model start counts)..."
-  local _smoke_sys _em_model SMOKE_REPLY
+  local _smoke_sys _smoke_err _em_model _url SMOKE_REPLY
   _smoke_sys=$(mktemp)
+  _smoke_err=$(mktemp)
   printf 'You are a test probe. Reply with exactly the text the user sends.' > "$_smoke_sys"
   # D-55/P1e: the smoke is seat-specific — resolve the model the EM seat is
   # mapped to (same resolution path as llm-call.sh: env, else models.env) and
   # pass --expect-model so the probe fails closed when the server answers with
   # a DIFFERENT model than the seat's mapping (model-reload drift, D-62 class).
-  _em_model="${SWBP_EM_MODEL:-}"
-  if [ -z "$_em_model" ] && [ -f "$HOME/.config/sw-dev-blueprint/models.env" ]; then
-    # shellcheck disable=SC1090
-    . "$HOME/.config/sw-dev-blueprint/models.env"
-    _em_model="${SWBP_EM_MODEL:-}"
-  fi
+  # D-263: the endpoint is the run's one resolution (resolve_llm_endpoint),
+  # shared with the coder; only the model name is read here.
+  _em_model=$(seat_model em)
+  _url="http://$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT/v1/chat/completions"
   # An unresolvable mapping is llm-call's own hard halt (D-52); no flag then.
-  [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model'"
-  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>/dev/null); then
+  [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model' at $_url"
+  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err"); then
     rm -f "$_smoke_sys"
-    die "LLM smoke test failed — llm-call.sh could not complete the trivial probe within ${SMOKE_MAX_TIME}s (check SANDBOX_LLM_HOST=$SANDBOX_LLM_HOST, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised; a seat mismatch means the mapped model is not the one answering)"
+    tail -n 5 "$_smoke_err" >&2
+    rm -f "$_smoke_err"
+    die "LLM smoke test failed — llm-call.sh could not complete the trivial probe at $_url (port from ${LLM_PORT_SOURCE:-the environment}) for model '${_em_model:-unmapped}' within ${SMOKE_MAX_TIME}s (check the port the model server uses now, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised; a seat mismatch means the mapped model is not the one answering)"
   fi
-  rm -f "$_smoke_sys"
+  rm -f "$_smoke_sys" "$_smoke_err"
   [ -n "$SMOKE_REPLY" ] \
-    || die "LLM smoke test failed — llm-call.sh returned empty output for a trivial prompt within ${SMOKE_MAX_TIME}s (check SANDBOX_LLM_HOST=$SANDBOX_LLM_HOST, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised)"
+    || die "LLM smoke test failed — llm-call.sh returned empty output from $_url for a trivial prompt within ${SMOKE_MAX_TIME}s (check model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised)"
   # D-62: LM Studio drift probe — any model reload resets instance config
   # (context window, thinking toggle, chat_template_kwargs). A thinking model
   # puts output in reasoning_content and leaves content empty, which breaks

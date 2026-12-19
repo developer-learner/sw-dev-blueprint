@@ -21,6 +21,15 @@
 
 ## Decisions
 
+## D-263 — 2026-12-19 — Resolve the model endpoint once per run
+
+Everything M3.5 EM consults failed their smoke test while the coder worked.
+The probe sourced models.env into the orchestrator and replaced the run's
+exported port with a stale one. The run now resolves host and port once,
+for every seat. The probe reads only the EM model name, in a subshell. Its
+failure names the URL, the port's source and the model. Reading the live
+port from Vortex stays with the unmerged Vortex seat work (D-243).
+
 ## D-262 — 2026-12-19 — Read every file in a dependency list
 
 An Everything M3.5 DAG line listed several dependencies and only the first

@@ -9611,6 +9611,82 @@ def test_orchestrate_preflight_endpoint_defaults_without_models_env(tmp_path):
 
 
 
+# --- D-263: one model-endpoint resolution for every seat --------------------
+# Everything M3.5: em_smoke_probe sourced models.env into the orchestrator,
+# replacing the run's exported port (:8302, live) with the file's stale :8301.
+
+def _smoke_harness(tmp_path, llm_call_body):
+    config = tmp_path / ".config" / "sw-dev-blueprint"
+    config.mkdir(parents=True)
+    (config / "models.env").write_text(
+        "SANDBOX_LLM_PORT=8301\nSWBP_EM_MODEL=qwen4-em\n")
+    plane = tmp_path / "plane" / "scripts"
+    plane.mkdir(parents=True)
+    stub = plane / "llm-call.sh"
+    stub.write_text("#!/usr/bin/env bash\n"
+                    "echo \"$SANDBOX_LLM_PORT $*\" >> \"$HOME/calls\"\n"
+                    + llm_call_body)
+    stub.chmod(0o755)
+    functions = "\n".join(
+        _extract_shell_function(ORCHESTRATE, name)
+        for name in ("resolve_llm_endpoint", "seat_model", "em_smoke_probe"))
+    env = dict(os.environ, HOME=str(tmp_path), SANDBOX_LLM_PORT="8302",
+               PLANE_DIR=str(tmp_path / "plane"))
+    env.pop("SANDBOX_LLM_HOST", None)
+    env.pop("SWBP_EM_MODEL", None)
+    script = ('die() { echo "FAIL: $*" >&2; exit 1; }\n' + functions
+              + "\nresolve_llm_endpoint\nem_smoke_probe\n"
+              "echo \"after=$SANDBOX_LLM_PORT\"\n")
+    r = subprocess.run(["bash", "-c", script], env=env,
+                       capture_output=True, text=True)
+    calls = (tmp_path / "calls").read_text() if (tmp_path / "calls").exists() else ""
+    return r, calls
+
+
+def test_em_smoke_probe_keeps_the_runs_exported_port(tmp_path):
+    r, calls = _smoke_harness(tmp_path, "echo SMOKE_OK\n")
+    assert r.returncode == 0, r.stderr
+    assert calls.startswith("8302 em "), calls
+    assert "--expect-model qwen4-em" in calls
+    assert "after=8302" in r.stdout
+
+
+def test_em_smoke_probe_failure_names_the_url_and_port_source(tmp_path):
+    r, calls = _smoke_harness(
+        tmp_path, "echo 'llm-call FAIL: cannot reach http://x' >&2; exit 1\n")
+    assert r.returncode == 1
+    assert calls.startswith("8302 em "), calls
+    assert "http://localhost:8302/v1/chat/completions" in r.stderr
+    assert "exported SANDBOX_LLM_PORT" in r.stderr
+    assert "llm-call FAIL: cannot reach" in r.stderr
+
+
+def test_seat_model_reads_models_env_without_touching_the_endpoint(tmp_path):
+    config = tmp_path / ".config" / "sw-dev-blueprint"
+    config.mkdir(parents=True)
+    (config / "models.env").write_text(
+        "SANDBOX_LLM_HOST=stale\nSANDBOX_LLM_PORT=8301\n"
+        "SWBP_CODER_MODEL=file-coder\n")
+    function = _extract_shell_function(ORCHESTRATE, "seat_model")
+    env = dict(os.environ, HOME=str(tmp_path), SANDBOX_LLM_HOST="live",
+               SANDBOX_LLM_PORT="8302", SWBP_EM_MODEL="env-em")
+    env.pop("SWBP_CODER_MODEL", None)
+    r = subprocess.run(
+        ["bash", "-c", function + "\nseat_model coder; seat_model em\n"
+         "echo \"$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT\""],
+        env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "file-coder\nenv-em\nlive:8302\n"
+
+
+def test_orchestrate_never_sources_models_env_into_its_own_shell():
+    """Only resolve_llm_endpoint and seat_model read the file, both in
+    subshells; llm-call.sh keeps a caller's exported host and port."""
+    sourced = [ln.strip() for ln in ORCHESTRATE.read_text().splitlines()
+               if re.match(r"\s*(\.|source)\s+.*(models\.env|\$cfg)", ln)]
+    assert sourced == ['. "$cfg"', '. "$cfg" >/dev/null 2>&1'], sourced
+
+
 class _LlmCallServer:
     """Tiny local HTTP server serving canned completion replies in order."""
 
