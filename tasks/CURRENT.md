@@ -19,9 +19,10 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-17.** D-259 and D-260 are on `fix/verified-repair-delivery`.
-The branch verifies the final coder prompt and limits repairs across
-refreezes. Existing active app runs keep their original Blueprint revision.
+**2026-12-19.** D-261–264 (Everything M3.4–M3.5 P1 findings) merged to
+main in PR #14. D-259 and D-260 follow on branch
+`fix/repair-delivery-d259-d260`, which merges `fix/verified-repair-delivery`
+with main. Active app runs keep their recorded Blueprint revision (D-258).
 
 **2026-12-17.** Branch `fix/blueprint-milestone-main` includes D-254–258.
 Automatic plan attribution and milestone adoption are staged for release.

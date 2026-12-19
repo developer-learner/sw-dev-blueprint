@@ -21,6 +21,39 @@
 
 ## Decisions
 
+## D-264 — 2026-12-19 — Keep passing files through a repair re-plan
+
+Everything v92 regressed passing sync files after a repair re-plan reworded
+their tasks, and a manual restore was needed. D-249 rechecked a completed
+task only when its plan entry was unchanged. Now a refreeze also locks a
+completed task whose accepted bytes are unchanged and that no newer freeze
+names directly. It is rechecked first, and goes to the coder only if its
+current acceptance fails. A file the new freeze names is rebuilt as before.
+
+## D-263 — 2026-12-19 — Resolve the model endpoint once per run
+
+Everything M3.5 EM consults failed their smoke test while the coder worked.
+The probe sourced models.env into the orchestrator and replaced the run's
+exported port with a stale one. The run now resolves host and port once,
+for every seat. The probe reads only the EM model name, in a subshell. Its
+failure names the URL, the port's source and the model. Reading the live
+port from Vortex stays with the unmerged Vortex seat work (D-243).
+
+## D-262 — 2026-12-19 — Read every file in a dependency list
+
+An Everything M3.5 DAG line listed several dependencies and only the first
+became an edge. A `depends on` statement now accepts a list joined by commas
+or "and", and every listed file is an edge for synthesis and the EM's
+compacted packet. A listed file outside the inventory is refused loudly.
+
+## D-261 — 2026-12-19 — Halt on an over-long verbatim brief
+
+Everything v92 froze a 2591-char brief. The synthesized plan failed the
+plan gate and the EM fallback paraphrased every brief. Refreeze now rejects
+a staged verbatim brief over `MAX_BRIEF_CHARS`, naming it and its length.
+Synthesis exits 3 when an accumulated brief exceeds the limit, and the run
+halts for the TPM. Other synthesis refusals still fall back to the EM.
+
 ## D-260 — 2026-12-17 — Bound automatic repairs by output within a milestone
 
 Everything M3.4 reached 33 attempts on one file. Accumulate failed coder

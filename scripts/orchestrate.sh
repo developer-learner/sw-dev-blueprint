@@ -103,7 +103,30 @@ resolve_llm_endpoint() {
   fi
   SANDBOX_LLM_HOST="${explicit_host:-${file_host:-localhost}}"
   SANDBOX_LLM_PORT="${explicit_port:-${file_port:-1234}}"
+  # D-263: say where the port came from, for every model-call failure.
+  if [ -n "$explicit_port" ]; then LLM_PORT_SOURCE="exported SANDBOX_LLM_PORT"
+  elif [ -n "$file_port" ]; then LLM_PORT_SOURCE="$cfg"
+  else LLM_PORT_SOURCE="default"; fi
   export SANDBOX_LLM_HOST SANDBOX_LLM_PORT
+}
+
+# seat_model <role> — the model a seat is mapped to: SWBP_<ROLE>_MODEL from
+# the environment, else from models.env, read in a subshell (D-263). Sourcing
+# models.env into this shell overwrote the run's exported SANDBOX_LLM_PORT,
+# so the EM smoke probed a stale port while the coder used the live one
+# (Everything M3.5, Vortex reloads moving Qwen4 between :8301 and :8302).
+seat_model() {
+  local var cfg="$HOME/.config/sw-dev-blueprint/models.env"
+  var="SWBP_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_MODEL"
+  if [ -n "${!var:-}" ]; then
+    printf '%s\n' "${!var}"
+  elif [ -f "$cfg" ]; then
+    (
+      # shellcheck disable=SC1090
+      . "$cfg" >/dev/null 2>&1
+      printf '%s\n' "${!var:-}"
+    )
+  fi
 }
 
 # Wave 1 (D-107-class): the required plan/task keys, named verbatim in every
@@ -1143,28 +1166,29 @@ em_smoke_probe() {
   EM_PROBED=1
   local SMOKE_MAX_TIME="${SMOKE_MAX_TIME:-240}"
   echo "  LLM round-trip smoke test (budget ${SMOKE_MAX_TIME}s — cold model start counts)..."
-  local _smoke_sys _em_model SMOKE_REPLY
+  local _smoke_sys _smoke_err _em_model _url SMOKE_REPLY
   _smoke_sys=$(mktemp)
+  _smoke_err=$(mktemp)
   printf 'You are a test probe. Reply with exactly the text the user sends.' > "$_smoke_sys"
   # D-55/P1e: the smoke is seat-specific — resolve the model the EM seat is
   # mapped to (same resolution path as llm-call.sh: env, else models.env) and
   # pass --expect-model so the probe fails closed when the server answers with
   # a DIFFERENT model than the seat's mapping (model-reload drift, D-62 class).
-  _em_model="${SWBP_EM_MODEL:-}"
-  if [ -z "$_em_model" ] && [ -f "$HOME/.config/sw-dev-blueprint/models.env" ]; then
-    # shellcheck disable=SC1090
-    . "$HOME/.config/sw-dev-blueprint/models.env"
-    _em_model="${SWBP_EM_MODEL:-}"
-  fi
+  # D-263: the endpoint is the run's one resolution (resolve_llm_endpoint),
+  # shared with the coder; only the model name is read here.
+  _em_model=$(seat_model em)
+  _url="http://$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT/v1/chat/completions"
   # An unresolvable mapping is llm-call's own hard halt (D-52); no flag then.
-  [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model'"
-  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>/dev/null); then
+  [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model' at $_url"
+  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err"); then
     rm -f "$_smoke_sys"
-    die "LLM smoke test failed — llm-call.sh could not complete the trivial probe within ${SMOKE_MAX_TIME}s (check SANDBOX_LLM_HOST=$SANDBOX_LLM_HOST, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised; a seat mismatch means the mapped model is not the one answering)"
+    tail -n 5 "$_smoke_err" >&2
+    rm -f "$_smoke_err"
+    die "LLM smoke test failed — llm-call.sh could not complete the trivial probe at $_url (port from ${LLM_PORT_SOURCE:-the environment}) for model '${_em_model:-unmapped}' within ${SMOKE_MAX_TIME}s (check the port the model server uses now, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised; a seat mismatch means the mapped model is not the one answering)"
   fi
-  rm -f "$_smoke_sys"
+  rm -f "$_smoke_sys" "$_smoke_err"
   [ -n "$SMOKE_REPLY" ] \
-    || die "LLM smoke test failed — llm-call.sh returned empty output for a trivial prompt within ${SMOKE_MAX_TIME}s (check SANDBOX_LLM_HOST=$SANDBOX_LLM_HOST, model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised)"
+    || die "LLM smoke test failed — llm-call.sh returned empty output from $_url for a trivial prompt within ${SMOKE_MAX_TIME}s (check model mapping, model server; a cold large model may need SMOKE_MAX_TIME raised)"
   # D-62: LM Studio drift probe — any model reload resets instance config
   # (context window, thinking toggle, chat_template_kwargs). A thinking model
   # puts output in reasoning_content and leaves content empty, which breaks
@@ -2509,16 +2533,23 @@ $audit" "-"
       if [ "${SUBTREE_MODE:-0}" = "1" ]; then
         synth_args+=(--repair "$STATE_DIR/plan-prior.json" "$STATE_DIR/subtree-scope.json")
       fi
-      if python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
+      local synth_rc=0
+      python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1 || synth_rc=$?
+      if [ "$synth_rc" -eq 0 ]; then
         mv "$synth_tmp" tasks/plan.json
         PLAN_MECHANICAL=1  # no EM produced this plan: its commit carries no model evidence
         echo "=== B3: plan synthesized mechanically from the TPM's ERD-DELTA briefs/DAG/pins (no EM call); full gate judges it next ==="
         continue
-      else
-        synth_err=$(cat "$synth_tmp" 2>/dev/null || true)
-        rm -f "$synth_tmp"
-        echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
       fi
+      synth_err=$(cat "$synth_tmp" 2>/dev/null || true)
+      rm -f "$synth_tmp"
+      # D-261: an over-long verbatim brief is a spec defect for the TPM. The
+      # EM fallback would paraphrase every brief to fit (Everything v92).
+      if [ "$synth_rc" -eq 3 ]; then
+        printf '%s\n' "$synth_err" >&2
+        die "a TPM verbatim brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split it, mark a restated brief '(replaces)', and refreeze; EM planning was not attempted"
+      fi
+      echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
     fi
     check_budget "plan revision $((revs + 1))"
     write_state plan_revisions $((revs + 1))
@@ -2932,6 +2963,25 @@ compute_active_delta_scope() {
   fi
 }
 
+# lock_candidates — D-264: done tasks whose accepted bytes are unchanged and
+# that no freeze newer than the run's last spec (LAST_V) names directly. A
+# repair freeze or a re-plan may reword their plan entries; their files still
+# pass their pins, so they get a free recheck before any coder call
+# (Everything v92 regressed passing sync files this way).
+lock_candidates() {
+  local v new_deltas=() reusable direct
+  case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
+  for v in $(seq $((LAST_V + 1)) "$FROZEN_V"); do
+    [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
+  done
+  [ "${#new_deltas[@]}" -gt 0 ] || return 0
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
+    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
+  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  [ -n "$reusable" ] || return 0
+  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) <<< "$reusable" || true
+}
+
 reset_active_delta_tasks() {
   if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     echo "=== Resetting active delta scope (baseline v$DELTA_BASELINE_V, frozen v$FROZEN_V) ==="
@@ -2943,6 +2993,13 @@ reset_active_delta_tasks() {
       echo "  reset: $id"
       set_tstat "$id" pending
       rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      if grep -Fxq -- "$id" <<< "${LOCK_TASKS:-}"; then
+        # D-264: accepted bytes, untouched by the new freeze: keep the file
+        # unless its current acceptance fails, even when the re-plan changed
+        # its plan entry.
+        printf 'lock\n' > "$TASK_STATE/$id.recheck"
+        echo "  locked until rechecked: $id"
+      fi
     done
   fi
   # escalated/blocked tasks get a fresh chance under the revised spec/plan
@@ -2985,9 +3042,11 @@ if [ "$SPEC_ADVANCED" = "1" ]; then
   if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
     RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
       --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+    LOCK_TASKS=$(lock_candidates) || die "cannot compute passing files to keep across the re-plan"
   fi
   reset_active_delta_tasks
   RECHECK_TASKS=""
+  LOCK_TASKS=""
 fi
 write_state spec_version "$FROZEN_V"
 
@@ -3073,7 +3132,8 @@ while :; do
   strikes=$(counter "$id" strikes)
   if [ -f "$TASK_STATE/$id.recheck" ]; then
     fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
-    if [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] && [ -f "$file" ] &&
+    if { [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] ||
+         [ "$(cat "$TASK_STATE/$id.recheck")" = lock ]; } && [ -f "$file" ] &&
        [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ]; then
       recheck=1
     fi
