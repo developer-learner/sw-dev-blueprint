@@ -311,7 +311,9 @@ change. Split the responsibilities:
     coder receives it word-for-word — there is no EM paraphrase in the
     mechanical lane — so write it as the coder must read it. Each brief follows
     BLUEPRINT.md Rule 8 (atomic, no negative-constraint framing, self-verify
-    step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate; a brief for
+    step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate — refreeze
+    rejects a longer brief, and the run halts when briefs accumulated across
+    freezes exceed it, never handing the plan to the EM (D-261); a brief for
     an existing file describes ONLY this delta's change to it, never the whole
     file (D-133). When a milestone spans several freezes, a later brief for
     the same file is ADDED to the earlier ones. When your brief restates the
@@ -322,8 +324,9 @@ change. Split the responsibilities:
   - **DAG statement** — the task dependency order, in either or both forms the
     parser accepts (`scripts/validate-plan.py:_parse_delta_dag`): explicit
     `` `A` depends on `B` `` lines (each side a `contracts.files` path in
-    backticks), and/or a `Task order: T1 (a) -> T2 (b) -> ...` chain over the
-    brief block ids.
+    backticks; the right side may list several, `` `A` depends on `B`, `C`
+    and `D` ``, D-262), and/or a `Task order: T1 (a) -> T2 (b) -> ...` chain
+    over the brief block ids.
   - **ownership pins** — extend `## Test-to-file mapping` above: every NEW test
     this delta adds must be pinned here as `` `node-id` -> `src/owning/file.py` ``,
     family-granular (D-134), naming the source file whose behavior the test
@@ -347,9 +350,11 @@ instructions remain in freeze order (D-166), except briefs a later
 the current milestone when it explicitly supersedes standing prose. A non-behavioral
 freeze that refreshes `ERD.md` retires the prior delta automatically: that is
 the explicit consolidation point where the completed milestone is folded into
-standing architecture. The plan gate's `MAX_BRIEF_CHARS` overflow scan
-remains the hard stop on oversized briefs (D-89's per-file freeze-time
-advisory was retired, D-115).
+standing architecture. Refreeze rejects any staged verbatim brief over
+`MAX_BRIEF_CHARS`, and mechanical synthesis halts the run (exit 3) when the
+accumulated brief for a file exceeds it (D-261); the plan gate's overflow
+scan remains the hard stop on EM-written briefs (D-89's per-file freeze-time
+ERD-mass advisory was retired, D-115).
 
 Deliver all artifacts as complete files (never fragments) in the staging
 layout `docs/ESCALATION.md` specifies: `PRD.md`, `ERD.md`,

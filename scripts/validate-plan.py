@@ -33,6 +33,9 @@ Modes:
   validate-plan.py --affected DELTA.json [DELTA.json ...]
                                             print ids invalidated across re-freezes
                                             delta, including transitive dependents
+  validate-plan.py --direct-hits DELTA.json [DELTA.json ...]
+                                            --affected without transitive
+                                            dependents (D-264 lock scope)
   validate-plan.py --dependent-ids   frozen node-ids NOT mapped by the plan
                                      whose test file reaches — directly or
                                      transitively through the import graph,
@@ -75,10 +78,17 @@ Modes:
                                             when any piece is missing (unbriefed
                                             file, self/reference edges, unpinned
                                             scope id); the orchestrator then falls
-                                            back to the EM full emission. The plan
+                                            back to the EM full emission. Exits 3
+                                            (D-261) when a verbatim brief exceeds
+                                            MAX_BRIEF_CHARS: the orchestrator halts
+                                            for the TPM instead. The plan
                                             still faces the FULL validate() gate —
                                             this command is a producer, never an
                                             authority.
+  validate-plan.py --check-brief-lengths ERD-DELTA.md
+                                            D-261 refreeze gate: every verbatim
+                                            coder brief fits MAX_BRIEF_CHARS;
+                                            exit 0/1 naming each oversized brief.
   validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
@@ -2334,7 +2344,7 @@ def cmd_dependent_ids():
     return 0
 
 
-def _hit_task_ids(tasks, delta, test_slice=None):
+def _hit_task_ids(tasks, delta, test_slice=None, transitive=True):
     """Task ids a delta invalidates: direct hits (a mapped test changed, a
     referenced contract changed, or the task's file is in the declared
     changed_files) plus transitive dependents.
@@ -2357,7 +2367,7 @@ def _hit_task_ids(tasks, delta, test_slice=None):
         or t["file"] in changed_files
     }
     # transitive dependents are invalidated too
-    grew = True
+    grew = transitive
     while grew:
         grew = False
         for tid, t in by_id.items():
@@ -2367,7 +2377,10 @@ def _hit_task_ids(tasks, delta, test_slice=None):
     return hit
 
 
-def cmd_affected(delta_paths):
+def cmd_affected(delta_paths, transitive=True):
+    """Print the task ids the deltas invalidate. transitive=False (D-264)
+    prints only direct hits: tasks whose file, mapped test or contract the
+    deltas name, not tasks reset only because a dependency changes."""
     plan, _ = validate()
     contracts = load_json(CONTRACTS, "frozen contracts")
     mapping = contracts.get("test_mapping") or {}
@@ -2390,7 +2403,7 @@ def cmd_affected(delta_paths):
         if "retired_tests" not in delta:
             invalidation_ids |= set(delta.get("changed_tests", [])) - current_ids
         hit.update(_hit_task_ids(
-            plan["tasks"], delta, sorted(invalidation_ids)))
+            plan["tasks"], delta, sorted(invalidation_ids), transitive))
     for tid in sorted(hit):
         print(tid)
 
@@ -2598,16 +2611,48 @@ def _file_defined_symbols(path):
     return out
 
 
+BRIEF_TOO_LONG_RC = 3
+
+
+def oversized_brief_errors(briefs):
+    """D-261: a TPM verbatim brief longer than MAX_BRIEF_CHARS can never
+    pass the plan gate. Name each one (task id, file, length) so the TPM
+    tightens or splits it; the EM must never paraphrase it into a plan.
+    `briefs` is {file: (task_id, brief)}."""
+    return [
+        f"verbatim brief {tid} — {file_path} is {len(brief)} chars "
+        f"(max {MAX_BRIEF_CHARS}); tighten or split it and restage"
+        for file_path, (tid, brief) in sorted(briefs.items())
+        if len(brief) > MAX_BRIEF_CHARS
+    ]
+
+
+def cmd_check_brief_lengths(erd_path):
+    """Refreeze gate (D-261): every verbatim brief block in the staged
+    ERD-DELTA fits MAX_BRIEF_CHARS."""
+    errs = oversized_brief_errors(_parse_brief_blocks(Path(erd_path).read_text()))
+    if errs:
+        fail(errs)
+
+
+# D-262: one statement may list several dependencies. The first edge alone
+# used to match, silently dropping the rest (Everything M3.5).
+_DAG_DEPENDS_RE = re.compile(
+    r"`([^`\n]+)`\s+depends on\s+"
+    r"(`[^`\n]+`(?:\s*(?:,\s*(?:and\s+)?|and\s+)`[^`\n]+`)*)")
+
+
 def _parse_delta_dag(text, brief_files):
     """Dependency edges from the delta's DAG prose, in two forms:
-      - "`<file> depends on <file>`" statements
+      - "`<file> depends on <file>`" statements, whose right side may list
+        several files: "`a` depends on `b`, `c` and `d`" (D-262)
       - "Task order: T1 (label) -> T2 (label) -> ..." chains
     Returns {file: [dep, ...]}. Files must resolve to brief blocks (only
     inventory files are tasks); unresolvable references are returned as
     (extra) refusals the caller reports."""
     edges = {}
-    for a, b in re.findall(r"`([^`]+)`\s+depends on\s+`([^`]+)`", text):
-        edges.setdefault(a, []).append(b)
+    for a, deps in _DAG_DEPENDS_RE.findall(text):
+        edges.setdefault(a, []).extend(re.findall(r"`([^`\n]+)`", deps))
     for chain in re.finditer(
             r"Task order:\s*((?:T\d+[^->]*->\s*)+T\d+[^->]*)", text):
         steps = [s.strip() for s in chain.group(1).split("->")]
@@ -2937,6 +2982,16 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         for file_path, segs in active_brief_segments(
             erd_texts, deltas_by_version).items()
     }
+    # D-261: an over-long verbatim brief (single or accumulated across the
+    # active range) is a TPM spec defect. Refuse with a distinct exit code so
+    # the orchestrator halts instead of handing planning to the EM, which
+    # would paraphrase every brief to fit (Everything v92).
+    oversized = oversized_brief_errors(
+        {f: briefs[f] for f in files if f in briefs})
+    if oversized:
+        for m in oversized:
+            print(f"PLAN GATE FAIL: --synthesize-plan: {m}", file=sys.stderr)
+        sys.exit(BRIEF_TOO_LONG_RC)
     missing = [f for f in files if f not in briefs]
     if missing:
         fail(["--synthesize-plan: no verbatim coder brief for "
@@ -3710,6 +3765,9 @@ def main(argv):
     if argv[0] == "--affected" and len(argv) >= 2:
         cmd_affected(argv[1:])
         return
+    if argv[0] == "--direct-hits" and len(argv) >= 2:
+        cmd_affected(argv[1:], transitive=False)
+        return
     if argv == ["--verdict-only-ids"]:
         return cmd_verdict_only_ids()
     if argv[0] == "--dependent-ids" and len(argv) == 1:
@@ -3746,6 +3804,9 @@ def main(argv):
         return
     if argv[0] == "--diagnosis" and len(argv) == 2:
         cmd_diagnosis(argv[1])
+        return
+    if argv[0] == "--check-brief-lengths" and len(argv) == 2:
+        cmd_check_brief_lengths(argv[1])
         return
     if argv[0] == "--spec-preflight" and len(argv) == 3:
         spec_preflight(argv[1], argv[2])

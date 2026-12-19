@@ -9611,6 +9611,82 @@ def test_orchestrate_preflight_endpoint_defaults_without_models_env(tmp_path):
 
 
 
+# --- D-263: one model-endpoint resolution for every seat --------------------
+# Everything M3.5: em_smoke_probe sourced models.env into the orchestrator,
+# replacing the run's exported port (:8302, live) with the file's stale :8301.
+
+def _smoke_harness(tmp_path, llm_call_body):
+    config = tmp_path / ".config" / "sw-dev-blueprint"
+    config.mkdir(parents=True)
+    (config / "models.env").write_text(
+        "SANDBOX_LLM_PORT=8301\nSWBP_EM_MODEL=qwen4-em\n")
+    plane = tmp_path / "plane" / "scripts"
+    plane.mkdir(parents=True)
+    stub = plane / "llm-call.sh"
+    stub.write_text("#!/usr/bin/env bash\n"
+                    "echo \"$SANDBOX_LLM_PORT $*\" >> \"$HOME/calls\"\n"
+                    + llm_call_body)
+    stub.chmod(0o755)
+    functions = "\n".join(
+        _extract_shell_function(ORCHESTRATE, name)
+        for name in ("resolve_llm_endpoint", "seat_model", "em_smoke_probe"))
+    env = dict(os.environ, HOME=str(tmp_path), SANDBOX_LLM_PORT="8302",
+               PLANE_DIR=str(tmp_path / "plane"))
+    env.pop("SANDBOX_LLM_HOST", None)
+    env.pop("SWBP_EM_MODEL", None)
+    script = ('die() { echo "FAIL: $*" >&2; exit 1; }\n' + functions
+              + "\nresolve_llm_endpoint\nem_smoke_probe\n"
+              "echo \"after=$SANDBOX_LLM_PORT\"\n")
+    r = subprocess.run(["bash", "-c", script], env=env,
+                       capture_output=True, text=True)
+    calls = (tmp_path / "calls").read_text() if (tmp_path / "calls").exists() else ""
+    return r, calls
+
+
+def test_em_smoke_probe_keeps_the_runs_exported_port(tmp_path):
+    r, calls = _smoke_harness(tmp_path, "echo SMOKE_OK\n")
+    assert r.returncode == 0, r.stderr
+    assert calls.startswith("8302 em "), calls
+    assert "--expect-model qwen4-em" in calls
+    assert "after=8302" in r.stdout
+
+
+def test_em_smoke_probe_failure_names_the_url_and_port_source(tmp_path):
+    r, calls = _smoke_harness(
+        tmp_path, "echo 'llm-call FAIL: cannot reach http://x' >&2; exit 1\n")
+    assert r.returncode == 1
+    assert calls.startswith("8302 em "), calls
+    assert "http://localhost:8302/v1/chat/completions" in r.stderr
+    assert "exported SANDBOX_LLM_PORT" in r.stderr
+    assert "llm-call FAIL: cannot reach" in r.stderr
+
+
+def test_seat_model_reads_models_env_without_touching_the_endpoint(tmp_path):
+    config = tmp_path / ".config" / "sw-dev-blueprint"
+    config.mkdir(parents=True)
+    (config / "models.env").write_text(
+        "SANDBOX_LLM_HOST=stale\nSANDBOX_LLM_PORT=8301\n"
+        "SWBP_CODER_MODEL=file-coder\n")
+    function = _extract_shell_function(ORCHESTRATE, "seat_model")
+    env = dict(os.environ, HOME=str(tmp_path), SANDBOX_LLM_HOST="live",
+               SANDBOX_LLM_PORT="8302", SWBP_EM_MODEL="env-em")
+    env.pop("SWBP_CODER_MODEL", None)
+    r = subprocess.run(
+        ["bash", "-c", function + "\nseat_model coder; seat_model em\n"
+         "echo \"$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT\""],
+        env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == "file-coder\nenv-em\nlive:8302\n"
+
+
+def test_orchestrate_never_sources_models_env_into_its_own_shell():
+    """Only resolve_llm_endpoint and seat_model read the file, both in
+    subshells; llm-call.sh keeps a caller's exported host and port."""
+    sourced = [ln.strip() for ln in ORCHESTRATE.read_text().splitlines()
+               if re.match(r"\s*(\.|source)\s+.*(models\.env|\$cfg)", ln)]
+    assert sourced == ['. "$cfg"', '. "$cfg" >/dev/null 2>&1'], sourced
+
+
 class _LlmCallServer:
     """Tiny local HTTP server serving canned completion replies in order."""
 
@@ -11095,6 +11171,141 @@ def test_synthesize_plan_chain_dag_and_edge_dedupe(synth_repo):
     assert t2["depends_on"] == ["T1"]
 
 
+# --- D-261: an over-long verbatim brief halts, never falls back to the EM ---
+# Everything v92: a 2591-char TPM brief passed the freeze; the synthesized plan
+# failed the plan gate and the EM fallback paraphrased every brief.
+
+def test_synthesize_plan_oversized_brief_exits_3_naming_the_brief(synth_repo):
+    (synth_repo / "scripts" / ".approved" / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a="a" * (MAX_BRIEF + 1)))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert r.stdout == ""
+    assert f"T1 — src/a.py is {MAX_BRIEF + 1} chars" in r.stderr
+    assert "src/b.py" not in r.stderr
+
+
+def test_synthesize_plan_brief_at_limit_still_synthesizes(synth_repo):
+    """Negative space: exactly MAX_BRIEF_CHARS is accepted."""
+    (synth_repo / "scripts" / ".approved" / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a="a" * MAX_BRIEF))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+
+
+def test_synthesize_plan_accumulated_briefs_over_limit_exit_3(synth_repo):
+    """Two behavioral freezes each under the limit accumulate (D-230) past it:
+    the run halts for the TPM instead of asking the EM to shorten them."""
+    approved = synth_repo / "scripts" / ".approved"
+    half = MAX_BRIEF // 2 + 10
+    (approved / "ERD-DELTA-v6.md").write_text(_synth_erd(brief_a="x" * half))
+    (approved / "ERD-DELTA-v7.md").write_text(_synth_erd(brief_a="y" * half))
+    _write_delta(synth_repo, "DELTA-v6.json")
+    _write_delta(synth_repo, "DELTA-v7.json")
+    r = run_synthesize(synth_repo, "DELTA-v6.json", "DELTA-v7.json")
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert "T1 — src/a.py" in r.stderr
+
+
+def test_check_brief_lengths_names_each_oversized_brief(tmp_path):
+    erd = tmp_path / "ERD-DELTA.md"
+    erd.write_text(_synth_erd(brief_a="a" * (MAX_BRIEF + 91),
+                              brief_b="b" * MAX_BRIEF))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", str(erd)],
+        capture_output=True, text=True)
+    assert r.returncode == 1
+    assert f"T1 — src/a.py is {MAX_BRIEF + 91} chars (max {MAX_BRIEF})" in r.stderr
+    assert "src/b.py" not in r.stderr
+    erd.write_text(_synth_erd(brief_a="a" * MAX_BRIEF))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", str(erd)],
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_refreeze_rejects_oversized_verbatim_brief(freezable_repo):
+    """The freeze itself refuses the brief (in --diff mode, before approval)."""
+    (freezable_repo / "scripts" / ".approved" / "incoming"
+     / "ERD-DELTA.md").write_text(
+        VALID_ERD_DELTA + "\n## Coder briefs (verbatim)\n\n"
+        "### T1 — src/app.py (long)\n" + "z" * (MAX_BRIEF + 1) + "\n")
+    r = _run_refreeze_diff(freezable_repo)
+    assert r.returncode != 0, (r.stdout, r.stderr)
+    out = r.stdout + r.stderr
+    assert f"T1 — src/app.py is {MAX_BRIEF + 1} chars" in out
+    assert "D-261" in out
+
+
+# --- D-262: a `depends on` line may list several dependencies ---------------
+
+def _three_file_synth_repo(repo, dag):
+    approved = repo / "scripts" / ".approved"
+    contracts = dict(SYNTH_CONTRACTS, files=["src/a.py", "src/b.py", "src/c.py"])
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    erd = _synth_erd(dag=dag).replace(
+        "## Dependencies",
+        "### T3 — src/c.py (module c)\nImplement module c.\n\n## Dependencies")
+    (approved / "ERD-DELTA.md").write_text(erd)
+    _write_delta(repo, changed_files=("src/a.py", "src/b.py", "src/c.py"))
+
+
+@pytest.mark.parametrize("dag", [
+    "`src/c.py` depends on `src/a.py`, `src/b.py`",
+    "`src/c.py` depends on `src/a.py` and `src/b.py`.",
+    "- `src/c.py` depends on `src/b.py`, and `src/a.py`",
+])
+def test_synthesize_plan_keeps_every_edge_of_a_list_line(synth_repo, dag):
+    """Everything M3.5: only the first file of a list became an edge."""
+    _three_file_synth_repo(synth_repo, dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    by_file = {t["file"]: t for t in json.loads(r.stdout)["tasks"]}
+    assert by_file["src/c.py"]["depends_on"] == ["T1", "T2"]
+
+
+def test_synthesize_plan_list_line_with_unknown_file_is_refused(synth_repo):
+    """Every listed file is an edge, so an unknown one is a loud refusal."""
+    _three_file_synth_repo(
+        synth_repo, "`src/c.py` depends on `src/a.py`, `src/ghost.py`")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "src/ghost.py" in r.stderr
+
+
+def test_active_erd_context_lists_every_edge_of_a_list_line(synth_repo):
+    """The EM's compacted packet strips raw DAG lines and re-emits parsed
+    edges, so a dropped edge vanished from its view as well."""
+    _three_file_synth_repo(
+        synth_repo, "`src/c.py` depends on `src/a.py`, `src/b.py`")
+    approved = synth_repo / "scripts" / ".approved"
+    erd = (approved / "ERD-DELTA.md").read_text()
+    (approved / "ERD-DELTA-v6.md").write_text(erd)
+    (approved / "ERD-DELTA-v7.md").write_text(erd.replace("module c.", "module c!"))
+    names = ("src/a.py", "src/b.py", "src/c.py")
+    _write_delta(synth_repo, "DELTA-v6.json", changed_files=names)
+    _write_delta(synth_repo, "DELTA-v7.json", changed_files=names)
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--active-erd-context",
+         "DELTA-v6.json", "DELTA-v7.json"],
+        cwd=synth_repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "## Task DAG (active, deduplicated)" in r.stdout
+    assert "`src/c.py` depends on `src/a.py`" in r.stdout
+    assert "`src/c.py` depends on `src/b.py`" in r.stdout
+
+
+def test_orchestrate_halts_on_oversized_brief_before_em_fallback():
+    """ensure_plan dies on synthesis exit 3; only other refusals reach the
+    'falling back to EM planning' line."""
+    body = _extract_shell_function(ORCHESTRATE, "ensure_plan")
+    halt = body.index('if [ "$synth_rc" -eq 3 ]; then')
+    assert "die " in body[halt:body.index("fi", halt)]
+    assert halt < body.index("falling back to EM planning")
+
+
 # --- 2a teeth: violating-fixture tests for the three PARTIAL gates
 # (gate audit pass 2, 2026-08-24; report: tasks/AUDIT-gates-2026-08-24.md in
 # the vortex child) ---
@@ -12005,6 +12216,134 @@ done
         assert r.returncode == 4 and "weak repair" in r.stdout
     else:
         assert r.returncode == 5 and "changed" in r.stderr
+
+
+# --- D-264: passing files stay locked when a repair re-plans ----------------
+
+def _lock_fixture(repo, t1_bytes="A = 1\n"):
+    plan = good_plan()
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    state = repo / ".pipeline-state" / "tasks"
+    state.mkdir(parents=True)
+    (repo / ".pipeline-state" / "plan-validated.json").write_text(json.dumps(plan))
+    (repo / "src").mkdir()
+    for task, accepted in zip(plan["tasks"], ("A = 1\n", "B = 1\n")):
+        (repo / task["file"]).write_text(accepted)
+        (state / f"{task['id']}.status").write_text("done\n")
+        # The re-plan reworded both entries: no stamp matches the new plan.
+        (state / f"{task['id']}.fp").write_text("entry-before-the-replan\n")
+        (state / f"{task['id']}.sha256").write_text(
+            hashlib.sha256(accepted.encode()).hexdigest())
+    (repo / "src/a.py").write_text(t1_bytes)
+    approved = repo / "scripts" / ".approved"
+    (approved / "DELTA-v2.json").write_text(json.dumps({
+        "changed_files": ["src/b.py"], "changed_tests": [],
+        "changed_contract_ids": []}))
+    helper = _extract_shell_function(ORCHESTRATE, "lock_candidates")
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+    return subprocess.run(
+        ["bash", "-c", f"set -eu\nPLANE_DIR={SCRIPTS.parent}\n"
+         "APPROVED=scripts/.approved STATE_DIR=.pipeline-state\n"
+         "TASK_STATE=.pipeline-state/tasks LAST_V=1 FROZEN_V=2\n"
+         f"COMPLETION_LEDGER_TOOL={COMPLETION_LEDGER}\n"
+         + helper + "\nlock_candidates\n"],
+        cwd=repo, env=env, capture_output=True, text=True)
+
+
+def test_lock_candidates_keep_accepted_files_the_new_freeze_does_not_name(repo):
+    """T1 passed earlier and v2 does not name it; T2's file is in v2."""
+    r = _lock_fixture(repo)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["T1"]
+
+
+def test_lock_candidates_skip_files_changed_since_acceptance(repo):
+    r = _lock_fixture(repo, t1_bytes="A = 2\n")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == []
+
+
+def test_reusable_any_entry_ignores_only_the_plan_entry(tmp_path):
+    _completion_fixture(tmp_path)
+    state = tmp_path / ".pipeline-state/tasks"
+    (state / "T1.fp").write_text("reworded")
+    (tmp_path / "src/b.py").write_text("changed")
+    run = lambda *extra: subprocess.run(  # noqa: E731
+        [sys.executable, str(COMPLETION_LEDGER), "reusable", *extra],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert run().stdout.split() == []
+    assert run("--any-entry").stdout.split() == ["T1"]
+
+
+@pytest.mark.parametrize("marker", ["lock", "stale-entry"])
+def test_locked_task_rechecks_without_coding_after_a_replan(repo, marker):
+    """A lock rechecks despite a changed plan entry; an ordinary recheck
+    marker with a stale entry still goes to the coder (D-249 unchanged)."""
+    plan = good_plan()
+    plan["tasks"] = plan["tasks"][:1]
+    spec = repo / "scripts/.approved"
+    (spec / "test-nodeids").write_text(NODEIDS[0] + "\n")
+    (spec / "contracts.json").write_text(json.dumps({
+        "files": ["src/a.py"], "entry_points": ["src.a"],
+        "smoke_checks": {"src/a.py": "test -s src/a.py"}}))
+    (repo / "src").mkdir()
+    (repo / "src/a.py").write_text("A = 2\n")
+    r = run_validate(repo, plan, "--validated")
+    assert r.returncode == 0, r.stderr
+    state = repo / ".pipeline-state/tasks"
+    state.mkdir(parents=True)
+    (state / "T1.status").write_text("pending\n")
+    (state / "T1.recheck").write_text(marker + "\n")
+    (state / "T1.sha256").write_text(hashlib.sha256(b"A = 2\n").hexdigest())
+    _init_git(repo)
+    source = ORCHESTRATE.read_text()
+    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    script = r'''
+set -eu
+STATE_DIR=.pipeline-state
+TASK_STATE="$STATE_DIR/tasks"
+COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
+tstat() { cat "$TASK_STATE/$1.status"; }
+set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
+task_no_edit() { echo 0; }
+task_attempt_brief() { echo brief; }
+counter() { echo 0; }
+set_counter() { :; }
+die() { echo "$*" >&2; exit 5; }
+check_budget() { :; }
+mark() { :; }
+clear_dependent_failures() { :; }
+module_gate() { :; }
+run_coder() { echo CODER; exit 6; }
+MAX_TASK_STRIKES=3
+prefetch_launch() { exit 6; }
+run_tests() { echo mapped; TESTS_RC=0; }
+smoke_gate() { :; }
+''' + loop + '''
+  echo "failed: $evidence"; exit 4
+done
+'''
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True,
+                       text=True, timeout=10,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent)})
+    if marker == "lock":
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert "Rechecking T1" in r.stdout and "CODER" not in r.stdout
+        assert (state / "T1.status").read_text().strip() == "done"
+    else:
+        # The coding path starts (attempt 1); the harness stubs stop there.
+        assert "--- Task T1 -> src/a.py (attempt 1" in r.stdout, (r.stdout, r.stderr)
+        assert "Rechecking" not in r.stdout
+
+
+def test_reset_marks_lock_candidates_after_the_d249_recheck_copy():
+    body = _extract_shell_function(ORCHESTRATE, "reset_active_delta_tasks")
+    assert body.index('cp "$TASK_STATE/$id.fp"') < body.index("printf 'lock\\n'")
+    source = ORCHESTRATE.read_text()
+    block = source[source.index('if [ "$SPEC_ADVANCED" = "1" ]; then\n  RECHECK_TASKS=""'):]
+    block = block[:block.index("\nfi\n")]
+    assert block.index("LOCK_TASKS=$(lock_candidates)") < block.index("reset_active_delta_tasks")
+    assert block.rstrip().endswith('LOCK_TASKS=""')
 
 
 def test_reuse_only_matching_accepted_task(tmp_path):

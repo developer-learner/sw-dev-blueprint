@@ -494,6 +494,15 @@ if [ -f "$IN/contracts.json" ]; then
     || { record_catch validate-plan; die "spec preflight rejected the delta (D-78/D-179) — repair the named inventory mismatch or implementing-file gap and restage"; }
 fi
 
+# --- D-261: every verbatim coder brief fits the plan gate's MAX_BRIEF_CHARS ---
+# Everything v92: a 2591-char brief passed the freeze, mechanical synthesis
+# produced a plan the gate rejected, and the EM fallback paraphrased every
+# brief. Reject it here, in --diff mode too, naming the brief and its length.
+if [ -f "$IN/ERD-DELTA.md" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-brief-lengths "$IN/ERD-DELTA.md" \
+    || { record_catch validate-plan; die "a verbatim coder brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split the named brief and restage"; }
+fi
+
 # --- Item 1: every changed test function must carry an owning-file pin ---
 # testchat v99: the AC-161 oracle was a genuinely NEW test riding no
 # test_mapping pin — the file-granular milestone slice emptied its task and

@@ -149,13 +149,16 @@ def accepted_digest(state, task):
 
 
 def reusable(args: argparse.Namespace) -> None:
-    """Schedule acceptance again only when both task and output still match."""
+    """Schedule acceptance again only when both task and output still match.
+    --any-entry (D-264) drops the plan-entry match: a re-plan that rewords a
+    passing task's brief must not by itself send its file back to the coder."""
     for task in load_plan(args.plan):
         tid = task["id"]
         state = args.task_state
         try:
             if ((state / f"{tid}.status").read_text().strip() == "done"
-                    and (state / f"{tid}.fp").read_text().strip() == task_fingerprint(task)
+                    and (args.any_entry
+                         or (state / f"{tid}.fp").read_text().strip() == task_fingerprint(task))
                     and accepted_digest(state, task)):
                 print(tid)
         except (FileNotFoundError, LedgerError):
@@ -313,6 +316,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest", "reusable", "restore-rejected"))
     parser.add_argument("--output")
+    parser.add_argument("--any-entry", action="store_true")
     parser.add_argument("--spec-version", type=int)
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
     parser.add_argument("--plan", type=Path, default=DEFAULT_PLAN)
