@@ -31,9 +31,9 @@
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
-**Priority:** P1 for items 1, 4 and 5; P2 for the rest
+**Priority:** P1 for items 1, 4, 5 and 9; P2 for the rest
 **Why:** Each one cost Everything one or more failed or wasted freezes, and none is guarded today.
-**Rough size:** Small each (1, 2, 4, 5, 8); Medium (3, 6, 7)
+**Rough size:** Small (1, 2, 4, 5, 8, 11, 12); Medium (3, 6, 7, 9, 13, 14); 10 unknown
 **Depends on:** Nothing. Land between app milestones, not during a pinned one.
 
 1. **Over-long brief silently hands planning to the EM.** A verbatim brief over `MAX_BRIEF_CHARS` (2500) made mechanical synthesis fall back to EM planning, which paraphrased every brief and committed that plan (Everything v92 T14 brief at 2591 chars). Fail the refreeze with the brief name and length instead of degrading.
@@ -44,6 +44,14 @@
 6. **Docs-only commits force a full-suite reseal.** Readiness (D-247) counts only `tasks/CURRENT.md` and ledgers as bookkeeping, so each docs commit cost a ~5 minute full run (six times in M3.5). Consider treating `docs/**` changes as non-runtime for readiness when no runtime, test or spec file changed.
 7. **contracts.json keeps only the latest delta's `test_mapping`.** Older tests lose a visible owner and fall to D-64's final-task acceptance; the TPM must reconstruct owners when rewriting old tests. Keep a cumulative owner map, or expose one via a command.
 8. **Refreeze rules surface only on failure.** S6 (a re-freeze may not re-introduce acceptance criteria), the red-smoke-check gate, INV-4's ban on raw selectors and new testids missing from `contracts.ui`, and the "Repair strategy for `<file>`:" line after repeated failure each cost a failed freeze. Add them to `docs/TPM-ROLE.md` with a minimal example.
+9. **Passing work is not preserved across repairs and cancellations.** A halted or re-planned run can leave earlier passing files changed or reset; Everything v92 regressed passing sync files and needed a manual restore commit. Lock files that already pass their pins when a repair re-plans. (Recorded from another session's list.)
+10. **Dashboard reports "waiting for a person" when no person is needed.** Reported by another session; not reproduced here. Confirm and fix the state mapping.
+11. **No container-level test timeout.** A hanging browser test can stall a run indefinitely. Add a per-run sandbox timeout with a clear failure.
+12. **Readiness evidence does not move between VM and host.** After VM runs, `.measurement/readiness*.json` had to be copied to the Mac by hand (six times in M3.5) before host readiness agreed. Transfer it with the landing step.
+13. **Cross-module contracts are not checked before coding.** Mismatched UI test ids and a wrong database column reached the coder in M3.5 and later versions. Validate briefs against `contracts.ui` and declared schemas at refreeze.
+14. **Failure classification is coarse.** Edit-block mismatches, model-endpoint failures and real test failures look alike in summaries. Classify them in the run summary and the escalation bundle.
+
+**Status (2026-12-19):** all fourteen items are open on `main`. Related work exists but is not merged: D-259 (repair notes reach the coder) and D-260 (failed coder attempts capped across refreezes) on branch `fix/verified-repair-delivery`. D-257 on `main` partly covers EM replanning, but items 1 and 3 remain. When an item lands, mark it here with the decision number and commit.
 
 ## Parked (CEO decisions)
 
