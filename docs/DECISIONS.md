@@ -21,6 +21,14 @@
 
 ## Decisions
 
+## D-261 — 2026-12-19 — Halt on an over-long verbatim brief
+
+Everything v92 froze a 2591-char brief. The synthesized plan failed the
+plan gate and the EM fallback paraphrased every brief. Refreeze now rejects
+a staged verbatim brief over `MAX_BRIEF_CHARS`, naming it and its length.
+Synthesis exits 3 when an accumulated brief exceeds the limit, and the run
+halts for the TPM. Other synthesis refusals still fall back to the EM.
+
 ## D-258 — 2026-12-17 — Follow main at milestone boundaries
 
 Apps adopt origin/main on the first freeze following success or explicit

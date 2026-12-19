@@ -2489,16 +2489,23 @@ $audit" "-"
       if [ "${SUBTREE_MODE:-0}" = "1" ]; then
         synth_args+=(--repair "$STATE_DIR/plan-prior.json" "$STATE_DIR/subtree-scope.json")
       fi
-      if python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1; then
+      local synth_rc=0
+      python3 "$PLANE_DIR/scripts/validate-plan.py" "${synth_args[@]}" "${ACTIVE_DELTA_FILES[@]}" > "$synth_tmp" 2>&1 || synth_rc=$?
+      if [ "$synth_rc" -eq 0 ]; then
         mv "$synth_tmp" tasks/plan.json
         PLAN_MECHANICAL=1  # no EM produced this plan: its commit carries no model evidence
         echo "=== B3: plan synthesized mechanically from the TPM's ERD-DELTA briefs/DAG/pins (no EM call); full gate judges it next ==="
         continue
-      else
-        synth_err=$(cat "$synth_tmp" 2>/dev/null || true)
-        rm -f "$synth_tmp"
-        echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
       fi
+      synth_err=$(cat "$synth_tmp" 2>/dev/null || true)
+      rm -f "$synth_tmp"
+      # D-261: an over-long verbatim brief is a spec defect for the TPM. The
+      # EM fallback would paraphrase every brief to fit (Everything v92).
+      if [ "$synth_rc" -eq 3 ]; then
+        printf '%s\n' "$synth_err" >&2
+        die "a TPM verbatim brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split it, mark a restated brief '(replaces)', and refreeze; EM planning was not attempted"
+      fi
+      echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
     fi
     check_budget "plan revision $((revs + 1))"
     write_state plan_revisions $((revs + 1))

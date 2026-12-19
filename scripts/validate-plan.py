@@ -75,10 +75,17 @@ Modes:
                                             when any piece is missing (unbriefed
                                             file, self/reference edges, unpinned
                                             scope id); the orchestrator then falls
-                                            back to the EM full emission. The plan
+                                            back to the EM full emission. Exits 3
+                                            (D-261) when a verbatim brief exceeds
+                                            MAX_BRIEF_CHARS: the orchestrator halts
+                                            for the TPM instead. The plan
                                             still faces the FULL validate() gate —
                                             this command is a producer, never an
                                             authority.
+  validate-plan.py --check-brief-lengths ERD-DELTA.md
+                                            D-261 refreeze gate: every verbatim
+                                            coder brief fits MAX_BRIEF_CHARS;
+                                            exit 0/1 naming each oversized brief.
   validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
@@ -2598,6 +2605,30 @@ def _file_defined_symbols(path):
     return out
 
 
+BRIEF_TOO_LONG_RC = 3
+
+
+def oversized_brief_errors(briefs):
+    """D-261: a TPM verbatim brief longer than MAX_BRIEF_CHARS can never
+    pass the plan gate. Name each one (task id, file, length) so the TPM
+    tightens or splits it; the EM must never paraphrase it into a plan.
+    `briefs` is {file: (task_id, brief)}."""
+    return [
+        f"verbatim brief {tid} — {file_path} is {len(brief)} chars "
+        f"(max {MAX_BRIEF_CHARS}); tighten or split it and restage"
+        for file_path, (tid, brief) in sorted(briefs.items())
+        if len(brief) > MAX_BRIEF_CHARS
+    ]
+
+
+def cmd_check_brief_lengths(erd_path):
+    """Refreeze gate (D-261): every verbatim brief block in the staged
+    ERD-DELTA fits MAX_BRIEF_CHARS."""
+    errs = oversized_brief_errors(_parse_brief_blocks(Path(erd_path).read_text()))
+    if errs:
+        fail(errs)
+
+
 def _parse_delta_dag(text, brief_files):
     """Dependency edges from the delta's DAG prose, in two forms:
       - "`<file> depends on <file>`" statements
@@ -2937,6 +2968,16 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         for file_path, segs in active_brief_segments(
             erd_texts, deltas_by_version).items()
     }
+    # D-261: an over-long verbatim brief (single or accumulated across the
+    # active range) is a TPM spec defect. Refuse with a distinct exit code so
+    # the orchestrator halts instead of handing planning to the EM, which
+    # would paraphrase every brief to fit (Everything v92).
+    oversized = oversized_brief_errors(
+        {f: briefs[f] for f in files if f in briefs})
+    if oversized:
+        for m in oversized:
+            print(f"PLAN GATE FAIL: --synthesize-plan: {m}", file=sys.stderr)
+        sys.exit(BRIEF_TOO_LONG_RC)
     missing = [f for f in files if f not in briefs]
     if missing:
         fail(["--synthesize-plan: no verbatim coder brief for "
@@ -3746,6 +3787,9 @@ def main(argv):
         return
     if argv[0] == "--diagnosis" and len(argv) == 2:
         cmd_diagnosis(argv[1])
+        return
+    if argv[0] == "--check-brief-lengths" and len(argv) == 2:
+        cmd_check_brief_lengths(argv[1])
         return
     if argv[0] == "--spec-preflight" and len(argv) == 3:
         spec_preflight(argv[1], argv[2])

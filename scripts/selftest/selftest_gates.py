@@ -11095,6 +11095,83 @@ def test_synthesize_plan_chain_dag_and_edge_dedupe(synth_repo):
     assert t2["depends_on"] == ["T1"]
 
 
+# --- D-261: an over-long verbatim brief halts, never falls back to the EM ---
+# Everything v92: a 2591-char TPM brief passed the freeze; the synthesized plan
+# failed the plan gate and the EM fallback paraphrased every brief.
+
+def test_synthesize_plan_oversized_brief_exits_3_naming_the_brief(synth_repo):
+    (synth_repo / "scripts" / ".approved" / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a="a" * (MAX_BRIEF + 1)))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert r.stdout == ""
+    assert f"T1 — src/a.py is {MAX_BRIEF + 1} chars" in r.stderr
+    assert "src/b.py" not in r.stderr
+
+
+def test_synthesize_plan_brief_at_limit_still_synthesizes(synth_repo):
+    """Negative space: exactly MAX_BRIEF_CHARS is accepted."""
+    (synth_repo / "scripts" / ".approved" / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a="a" * MAX_BRIEF))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+
+
+def test_synthesize_plan_accumulated_briefs_over_limit_exit_3(synth_repo):
+    """Two behavioral freezes each under the limit accumulate (D-230) past it:
+    the run halts for the TPM instead of asking the EM to shorten them."""
+    approved = synth_repo / "scripts" / ".approved"
+    half = MAX_BRIEF // 2 + 10
+    (approved / "ERD-DELTA-v6.md").write_text(_synth_erd(brief_a="x" * half))
+    (approved / "ERD-DELTA-v7.md").write_text(_synth_erd(brief_a="y" * half))
+    _write_delta(synth_repo, "DELTA-v6.json")
+    _write_delta(synth_repo, "DELTA-v7.json")
+    r = run_synthesize(synth_repo, "DELTA-v6.json", "DELTA-v7.json")
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert "T1 — src/a.py" in r.stderr
+
+
+def test_check_brief_lengths_names_each_oversized_brief(tmp_path):
+    erd = tmp_path / "ERD-DELTA.md"
+    erd.write_text(_synth_erd(brief_a="a" * (MAX_BRIEF + 91),
+                              brief_b="b" * MAX_BRIEF))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", str(erd)],
+        capture_output=True, text=True)
+    assert r.returncode == 1
+    assert f"T1 — src/a.py is {MAX_BRIEF + 91} chars (max {MAX_BRIEF})" in r.stderr
+    assert "src/b.py" not in r.stderr
+    erd.write_text(_synth_erd(brief_a="a" * MAX_BRIEF))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", str(erd)],
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_refreeze_rejects_oversized_verbatim_brief(freezable_repo):
+    """The freeze itself refuses the brief (in --diff mode, before approval)."""
+    (freezable_repo / "scripts" / ".approved" / "incoming"
+     / "ERD-DELTA.md").write_text(
+        VALID_ERD_DELTA + "\n## Coder briefs (verbatim)\n\n"
+        "### T1 — src/app.py (long)\n" + "z" * (MAX_BRIEF + 1) + "\n")
+    r = _run_refreeze_diff(freezable_repo)
+    assert r.returncode != 0, (r.stdout, r.stderr)
+    out = r.stdout + r.stderr
+    assert f"T1 — src/app.py is {MAX_BRIEF + 1} chars" in out
+    assert "D-261" in out
+
+
+def test_orchestrate_halts_on_oversized_brief_before_em_fallback():
+    """ensure_plan dies on synthesis exit 3; only other refusals reach the
+    'falling back to EM planning' line."""
+    body = _extract_shell_function(ORCHESTRATE, "ensure_plan")
+    halt = body.index('if [ "$synth_rc" -eq 3 ]; then')
+    assert "die " in body[halt:body.index("fi", halt)]
+    assert halt < body.index("falling back to EM planning")
+
+
 # --- 2a teeth: violating-fixture tests for the three PARTIAL gates
 # (gate audit pass 2, 2026-08-24; report: tasks/AUDIT-gates-2026-08-24.md in
 # the vortex child) ---
