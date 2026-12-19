@@ -31,9 +31,9 @@
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
-**Priority:** P1 for items 1, 4, 5 and 9; P2 for the rest
+**Priority:** P1 for items 1, 4, 5, 9, 19 and 23; P3 for item 28; P2 for the rest
 **Why:** Each one cost Everything one or more failed or wasted freezes, and none is guarded today.
-**Rough size:** Small (1, 2, 4, 5, 8, 11, 12); Medium (3, 6, 7, 9, 13, 14); 10 unknown
+**Rough size:** Small (1, 2, 4, 5, 8, 11, 12, 15, 17, 18, 24, 25, 26, 28); Medium (3, 6, 7, 9, 13, 14, 16, 19, 21, 22, 23, 27, 29, 30, 31); 10 and 20 unknown
 **Depends on:** Nothing. Land between app milestones, not during a pinned one.
 
 1. **Over-long brief silently hands planning to the EM.** A verbatim brief over `MAX_BRIEF_CHARS` (2500) made mechanical synthesis fall back to EM planning, which paraphrased every brief and committed that plan (Everything v92 T14 brief at 2591 chars). Fail the refreeze with the brief name and length instead of degrading.
@@ -51,7 +51,30 @@
 13. **Cross-module contracts are not checked before coding.** Mismatched UI test ids and a wrong database column reached the coder in M3.5 and later versions. Validate briefs against `contracts.ui` and declared schemas at refreeze.
 14. **Failure classification is coarse.** Edit-block mismatches, model-endpoint failures and real test failures look alike in summaries. Classify them in the run summary and the escalation bundle.
 
-**Status (2026-12-19):** P1 items fixed on branch `fix/everything-m35-p1`, not yet merged to `main`: item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`). Items 2, 3, 6–8 and 10–14 are open. Related work exists but is not merged: D-259 (repair notes reach the coder) and D-260 (failed coder attempts capped across refreezes) on branch `fix/verified-repair-delivery`. D-257 on `main` partly covers EM replanning; item 3 remains. When an item lands, mark it here with the decision number and commit.
+
+Items 15–31 come from the Everything TPM's review of the same thread (2026-12-19), which also covered M1–M3.2. Its items already listed above are not repeated.
+
+15. **Briefs under any other heading are ignored without a warning.** Only `## Coder briefs (verbatim)` is read; a near-miss heading yields zero briefs and mechanical planning is skipped (v94 dry run). Warn or reject at refreeze when `### T<n> — <file>` blocks sit outside that section.
+16. **Locked dependents block the one-file repair path.** Downstream tasks of the changed file land in `reemit` even when they are in `no_edit_files`, so `trivial_construct` is false and Cut 2 never fires for a single-file repair with dependents (v94).
+17. **Brief-heading and DAG syntax errors surface after the freeze.** Multi-file `### T1` headings and `->` DAG lines are rejected only at planning (v65–v67, three refreezes). Check them at refreeze. (Item 4 covers comma lists only.)
+18. **Repair-strategy lines are parsed strictly.** `repair_history.py` needs the whole line to be `Repair strategy for ...`, so a leading `- ` bullet is ignored, and B3 ignores a `## Repair strategies` section (v71, v72–v85). Re-check against D-260 before fixing.
+19. **Cancel plus rebuild-from-scratch reverts verified files.** `swbp cancel` followed by `SWBP_REBUILD_FROM_SCRATCH=1` reset files to v63 and needed manual restore commit `ef08b20` (v92). The rebuild ignores task checkpoints by design, so D-264's lock does not apply. Keep accepted outputs unless their own tests fail.
+20. **Readiness stays open after a sandbox pass.** 216/216 passed, yet VM readiness stayed `full-run-needed`, host readiness `stale` and the verdict `clean: false`; a heading-only refreeze (v62) did not clear it (M3.2.1).
+21. **Every run resets and rechecks the whole active range.** `ACTIVE_AFFECTED` spans v64–v94, so all 15 tasks reset, and each unchanged task is rechecked in its own container (about 58 s per run) even when a full suite follows. Skip per-task rechecks the full suite will cover.
+22. **No test sharding.** One full suite takes about 63 s with no pytest-xdist sharding, and independent tasks rarely run in parallel in practice.
+23. **Load-only flakes halt runs as DRIFT.** A docs-only commit with no code change since 77ab523 halted: 4 UI tests failed under full-suite load (a `TargetClosedError` in a Playwright route callback) and passed 28/28 in isolation. An accepted flake also leaves readiness at "investigate". Re-run failures in isolation before a DRIFT halt and record the flake.
+24. **Context budgets only warn.** Standing summary 8,572 bytes against 8,192; EM context 86 KB against 64 KB (v94).
+25. **Model-call metadata lacks token usage and time to first token.** `llm-call.sh` meta records neither, so token counts were estimated from bytes.
+26. **The assessment counts every refreeze as corrective**, including productive ones, which overstates failure.
+27. **VM-to-host handoff requires `refs/heads/swbp-run`.** A workspace not started with `vm-sync start` has no supported path; the TPM re-bundled by hand and used `readiness.py import-vm`. Related to item 12.
+28. **Refreeze rejects staging directories outside the repository** (for example `/tmp`).
+29. **Contracts staging is hard to discover.** An unstaged `contracts.json` gives an empty inventory; the staged delta needs `erd_version` and `entry_points`, yet repeating an unchanged route is rejected as a no-op (D-136) (v64–v65, v94). Document the minimal staged contracts file and name the missing piece in the error.
+30. **Unpinned tests go to the wrong task.** Without `test_mapping` pins the EM put all seven unit tests on the cache task (M1, M2.1), masking failures. Related to item 7.
+31. **Closure repair can misorder tasks.** A `module_boundaries` consumer entry scheduled `sw.js` before a file it precaches existed (M2.2).
+
+Not Blueprint defects, from the same review: `gh` missing on the host (CI health always inconclusive) and GPG signing unavailable in one session.
+
+**Status (2026-12-19):** fixed on branch `fix/everything-m35-p1`, not yet merged to `main`: item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`; comma lists only, item 17 remains), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`; covers a repair re-plan with task state intact, not cancel plus rebuild-from-scratch, which is item 19). All other items are open. Fixed elsewhere: provenance for mechanical plans (D-257, on `main`); per-test repeat tracking and repair notes reaching the coder (D-260 and D-259 on `fix/verified-repair-delivery`, unmerged). When an item lands, mark it here with the decision number and commit.
 
 ## Parked (CEO decisions)
 
