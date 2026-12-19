@@ -156,6 +156,12 @@ lacks an output hash. Rechecking spends no model attempt. It includes
 module checks, applicable lint, mapped tests and smoke checks. An edit
 during acceptance or before ledger recording invalidates that evidence.
 
+D-264 extends that recheck to a refreeze that re-plans. A completed task
+whose accepted bytes are unchanged, and whose file, mapped tests and
+contracts no newer freeze names, is rechecked even when its plan entry
+changed. The coder runs only if the recheck fails. A failed recheck is
+counted against the task's strike budget, as under D-249.
+
 D-246 resolves Uvicorn module targets in argument lists, literal subprocess
 commands and uvicorn.run calls. Native C/C++ source references must match a
 literal filename in reachable Python code. Unresolved native sources, native

@@ -12218,6 +12218,134 @@ done
         assert r.returncode == 5 and "changed" in r.stderr
 
 
+# --- D-264: passing files stay locked when a repair re-plans ----------------
+
+def _lock_fixture(repo, t1_bytes="A = 1\n"):
+    plan = good_plan()
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    state = repo / ".pipeline-state" / "tasks"
+    state.mkdir(parents=True)
+    (repo / ".pipeline-state" / "plan-validated.json").write_text(json.dumps(plan))
+    (repo / "src").mkdir()
+    for task, accepted in zip(plan["tasks"], ("A = 1\n", "B = 1\n")):
+        (repo / task["file"]).write_text(accepted)
+        (state / f"{task['id']}.status").write_text("done\n")
+        # The re-plan reworded both entries: no stamp matches the new plan.
+        (state / f"{task['id']}.fp").write_text("entry-before-the-replan\n")
+        (state / f"{task['id']}.sha256").write_text(
+            hashlib.sha256(accepted.encode()).hexdigest())
+    (repo / "src/a.py").write_text(t1_bytes)
+    approved = repo / "scripts" / ".approved"
+    (approved / "DELTA-v2.json").write_text(json.dumps({
+        "changed_files": ["src/b.py"], "changed_tests": [],
+        "changed_contract_ids": []}))
+    helper = _extract_shell_function(ORCHESTRATE, "lock_candidates")
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+    return subprocess.run(
+        ["bash", "-c", f"set -eu\nPLANE_DIR={SCRIPTS.parent}\n"
+         "APPROVED=scripts/.approved STATE_DIR=.pipeline-state\n"
+         "TASK_STATE=.pipeline-state/tasks LAST_V=1 FROZEN_V=2\n"
+         f"COMPLETION_LEDGER_TOOL={COMPLETION_LEDGER}\n"
+         + helper + "\nlock_candidates\n"],
+        cwd=repo, env=env, capture_output=True, text=True)
+
+
+def test_lock_candidates_keep_accepted_files_the_new_freeze_does_not_name(repo):
+    """T1 passed earlier and v2 does not name it; T2's file is in v2."""
+    r = _lock_fixture(repo)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["T1"]
+
+
+def test_lock_candidates_skip_files_changed_since_acceptance(repo):
+    r = _lock_fixture(repo, t1_bytes="A = 2\n")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == []
+
+
+def test_reusable_any_entry_ignores_only_the_plan_entry(tmp_path):
+    _completion_fixture(tmp_path)
+    state = tmp_path / ".pipeline-state/tasks"
+    (state / "T1.fp").write_text("reworded")
+    (tmp_path / "src/b.py").write_text("changed")
+    run = lambda *extra: subprocess.run(  # noqa: E731
+        [sys.executable, str(COMPLETION_LEDGER), "reusable", *extra],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert run().stdout.split() == []
+    assert run("--any-entry").stdout.split() == ["T1"]
+
+
+@pytest.mark.parametrize("marker", ["lock", "stale-entry"])
+def test_locked_task_rechecks_without_coding_after_a_replan(repo, marker):
+    """A lock rechecks despite a changed plan entry; an ordinary recheck
+    marker with a stale entry still goes to the coder (D-249 unchanged)."""
+    plan = good_plan()
+    plan["tasks"] = plan["tasks"][:1]
+    spec = repo / "scripts/.approved"
+    (spec / "test-nodeids").write_text(NODEIDS[0] + "\n")
+    (spec / "contracts.json").write_text(json.dumps({
+        "files": ["src/a.py"], "entry_points": ["src.a"],
+        "smoke_checks": {"src/a.py": "test -s src/a.py"}}))
+    (repo / "src").mkdir()
+    (repo / "src/a.py").write_text("A = 2\n")
+    r = run_validate(repo, plan, "--validated")
+    assert r.returncode == 0, r.stderr
+    state = repo / ".pipeline-state/tasks"
+    state.mkdir(parents=True)
+    (state / "T1.status").write_text("pending\n")
+    (state / "T1.recheck").write_text(marker + "\n")
+    (state / "T1.sha256").write_text(hashlib.sha256(b"A = 2\n").hexdigest())
+    _init_git(repo)
+    source = ORCHESTRATE.read_text()
+    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    script = r'''
+set -eu
+STATE_DIR=.pipeline-state
+TASK_STATE="$STATE_DIR/tasks"
+COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
+tstat() { cat "$TASK_STATE/$1.status"; }
+set_tstat() { echo "$2" > "$TASK_STATE/$1.status"; }
+task_no_edit() { echo 0; }
+task_attempt_brief() { echo brief; }
+counter() { echo 0; }
+set_counter() { :; }
+die() { echo "$*" >&2; exit 5; }
+check_budget() { :; }
+mark() { :; }
+clear_dependent_failures() { :; }
+module_gate() { :; }
+run_coder() { echo CODER; exit 6; }
+MAX_TASK_STRIKES=3
+prefetch_launch() { exit 6; }
+run_tests() { echo mapped; TESTS_RC=0; }
+smoke_gate() { :; }
+''' + loop + '''
+  echo "failed: $evidence"; exit 4
+done
+'''
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True,
+                       text=True, timeout=10,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent)})
+    if marker == "lock":
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        assert "Rechecking T1" in r.stdout and "CODER" not in r.stdout
+        assert (state / "T1.status").read_text().strip() == "done"
+    else:
+        # The coding path starts (attempt 1); the harness stubs stop there.
+        assert "--- Task T1 -> src/a.py (attempt 1" in r.stdout, (r.stdout, r.stderr)
+        assert "Rechecking" not in r.stdout
+
+
+def test_reset_marks_lock_candidates_after_the_d249_recheck_copy():
+    body = _extract_shell_function(ORCHESTRATE, "reset_active_delta_tasks")
+    assert body.index('cp "$TASK_STATE/$id.fp"') < body.index("printf 'lock\\n'")
+    source = ORCHESTRATE.read_text()
+    block = source[source.index('if [ "$SPEC_ADVANCED" = "1" ]; then\n  RECHECK_TASKS=""'):]
+    block = block[:block.index("\nfi\n")]
+    assert block.index("LOCK_TASKS=$(lock_candidates)") < block.index("reset_active_delta_tasks")
+    assert block.rstrip().endswith('LOCK_TASKS=""')
+
+
 def test_reuse_only_matching_accepted_task(tmp_path):
     _completion_fixture(tmp_path)
     assert _run_completion(tmp_path, "reusable").stdout.split() == ["T1", "T2"]

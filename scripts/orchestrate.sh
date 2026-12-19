@@ -2939,6 +2939,25 @@ compute_active_delta_scope() {
   fi
 }
 
+# lock_candidates — D-264: done tasks whose accepted bytes are unchanged and
+# that no freeze newer than the run's last spec (LAST_V) names directly. A
+# repair freeze or a re-plan may reword their plan entries; their files still
+# pass their pins, so they get a free recheck before any coder call
+# (Everything v92 regressed passing sync files this way).
+lock_candidates() {
+  local v new_deltas=() reusable direct
+  case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
+  for v in $(seq $((LAST_V + 1)) "$FROZEN_V"); do
+    [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
+  done
+  [ "${#new_deltas[@]}" -gt 0 ] || return 0
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
+    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
+  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  [ -n "$reusable" ] || return 0
+  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) <<< "$reusable" || true
+}
+
 reset_active_delta_tasks() {
   if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     echo "=== Resetting active delta scope (baseline v$DELTA_BASELINE_V, frozen v$FROZEN_V) ==="
@@ -2950,6 +2969,13 @@ reset_active_delta_tasks() {
       echo "  reset: $id"
       set_tstat "$id" pending
       rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      if grep -Fxq -- "$id" <<< "${LOCK_TASKS:-}"; then
+        # D-264: accepted bytes, untouched by the new freeze: keep the file
+        # unless its current acceptance fails, even when the re-plan changed
+        # its plan entry.
+        printf 'lock\n' > "$TASK_STATE/$id.recheck"
+        echo "  locked until rechecked: $id"
+      fi
     done
   fi
   # escalated/blocked tasks get a fresh chance under the revised spec/plan
@@ -2992,9 +3018,11 @@ if [ "$SPEC_ADVANCED" = "1" ]; then
   if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
     RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
       --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+    LOCK_TASKS=$(lock_candidates) || die "cannot compute passing files to keep across the re-plan"
   fi
   reset_active_delta_tasks
   RECHECK_TASKS=""
+  LOCK_TASKS=""
 fi
 write_state spec_version "$FROZEN_V"
 
@@ -3080,7 +3108,8 @@ while :; do
   strikes=$(counter "$id" strikes)
   if [ -f "$TASK_STATE/$id.recheck" ]; then
     fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
-    if [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] && [ -f "$file" ] &&
+    if { [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] ||
+         [ "$(cat "$TASK_STATE/$id.recheck")" = lock ]; } && [ -f "$file" ] &&
        [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ]; then
       recheck=1
     fi

@@ -33,6 +33,9 @@ Modes:
   validate-plan.py --affected DELTA.json [DELTA.json ...]
                                             print ids invalidated across re-freezes
                                             delta, including transitive dependents
+  validate-plan.py --direct-hits DELTA.json [DELTA.json ...]
+                                            --affected without transitive
+                                            dependents (D-264 lock scope)
   validate-plan.py --dependent-ids   frozen node-ids NOT mapped by the plan
                                      whose test file reaches — directly or
                                      transitively through the import graph,
@@ -2341,7 +2344,7 @@ def cmd_dependent_ids():
     return 0
 
 
-def _hit_task_ids(tasks, delta, test_slice=None):
+def _hit_task_ids(tasks, delta, test_slice=None, transitive=True):
     """Task ids a delta invalidates: direct hits (a mapped test changed, a
     referenced contract changed, or the task's file is in the declared
     changed_files) plus transitive dependents.
@@ -2364,7 +2367,7 @@ def _hit_task_ids(tasks, delta, test_slice=None):
         or t["file"] in changed_files
     }
     # transitive dependents are invalidated too
-    grew = True
+    grew = transitive
     while grew:
         grew = False
         for tid, t in by_id.items():
@@ -2374,7 +2377,10 @@ def _hit_task_ids(tasks, delta, test_slice=None):
     return hit
 
 
-def cmd_affected(delta_paths):
+def cmd_affected(delta_paths, transitive=True):
+    """Print the task ids the deltas invalidate. transitive=False (D-264)
+    prints only direct hits: tasks whose file, mapped test or contract the
+    deltas name, not tasks reset only because a dependency changes."""
     plan, _ = validate()
     contracts = load_json(CONTRACTS, "frozen contracts")
     mapping = contracts.get("test_mapping") or {}
@@ -2397,7 +2403,7 @@ def cmd_affected(delta_paths):
         if "retired_tests" not in delta:
             invalidation_ids |= set(delta.get("changed_tests", [])) - current_ids
         hit.update(_hit_task_ids(
-            plan["tasks"], delta, sorted(invalidation_ids)))
+            plan["tasks"], delta, sorted(invalidation_ids), transitive))
     for tid in sorted(hit):
         print(tid)
 
@@ -3758,6 +3764,9 @@ def main(argv):
         return
     if argv[0] == "--affected" and len(argv) >= 2:
         cmd_affected(argv[1:])
+        return
+    if argv[0] == "--direct-hits" and len(argv) >= 2:
+        cmd_affected(argv[1:], transitive=False)
         return
     if argv == ["--verdict-only-ids"]:
         return cmd_verdict_only_ids()

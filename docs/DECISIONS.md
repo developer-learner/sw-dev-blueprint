@@ -21,6 +21,15 @@
 
 ## Decisions
 
+## D-264 — 2026-12-19 — Keep passing files through a repair re-plan
+
+Everything v92 regressed passing sync files after a repair re-plan reworded
+their tasks, and a manual restore was needed. D-249 rechecked a completed
+task only when its plan entry was unchanged. Now a refreeze also locks a
+completed task whose accepted bytes are unchanged and that no newer freeze
+names directly. It is rechecked first, and goes to the coder only if its
+current acceptance fails. A file the new freeze names is rebuilt as before.
+
 ## D-263 — 2026-12-19 — Resolve the model endpoint once per run
 
 Everything M3.5 EM consults failed their smoke test while the coder worked.
