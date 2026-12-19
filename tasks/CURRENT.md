@@ -19,11 +19,10 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-19.** Branch `fix/everything-m35-p1` (from the Everything
-findings docs branch) carries D-261–264, the P1 items of the Everything
-M3.4–M3.5 findings. It is local and unreviewed. It merges cleanly with
-`fix/verified-repair-delivery` (D-259/D-260) apart from the decision
-ledger, correction log and manifest. Land it between app milestones.
+**2026-12-19.** D-261–264 (Everything M3.4–M3.5 P1 findings) merged to
+main in PR #14. D-259 and D-260 follow on branch
+`fix/repair-delivery-d259-d260`, which merges `fix/verified-repair-delivery`
+with main. Active app runs keep their recorded Blueprint revision (D-258).
 
 **2026-12-17.** Branch `fix/blueprint-milestone-main` includes D-254–258.
 Automatic plan attribution and milestone adoption are staged for release.

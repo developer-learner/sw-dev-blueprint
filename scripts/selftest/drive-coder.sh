@@ -35,7 +35,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd -P)
 
 cd "$WORK"
 mkdir -p scripts
-cp "$REPO/scripts/source_paths.py" scripts/
+cp "$REPO/scripts/repair_history.py" "$REPO/scripts/source_paths.py" scripts/
 [ -f replies/1 ] || { echo "drive-coder: no replies/1 staged in $WORK" >&2; exit 64; }
 mkdir -p scripts/.approved .opencode/prompts prompts
 cp "$REPO/scripts/apply-edit-blocks.py" scripts/
@@ -86,6 +86,7 @@ mkdir -p "$STATE_DIR" "$TASK_STATE" "$LOG_DIR"
 die() { echo "FAIL: $*" >&2; exit 1; }
 read_state()  { [ -f "$STATE_DIR/$1" ] && cat "$STATE_DIR/$1" || true; }
 write_state() { printf '%s\n' "$2" > "$STATE_DIR/$1"; }
+set_counter() { printf "%s\n" "$3" > "$TASK_STATE/$1.$2"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 mark() { :; }
 
@@ -106,6 +107,7 @@ eval "$(extract build_context)"
 eval "$(extract interface_context)"
 eval "$(extract prototype_context)"
 eval "$(extract coder_conventions)"
+eval "$(extract coder_prompt)"
 eval "$(extract coder_instr)"
 eval "$(extract prefetch_take)"
 eval "$(extract run_coder)"

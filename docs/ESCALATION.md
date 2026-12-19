@@ -15,6 +15,36 @@ entries, task IDs and required tests. Incomplete or incompatible inputs fall
 back to the bounded EM planning path. Every candidate goes through the plan
 validator before it can run.
 
+## Cross-spec repair limits (D-259 and D-260)
+
+These limits apply before dispatch, including when an EM revision or
+progress rule would otherwise permit another attempt. Count failed coder
+attempts by output path across the active milestone. Passing checks, blocked
+calls and acceptance-only rechecks do not consume the budget. Preserve
+`.pipeline-state/repair-budget.json` on resume. It stores hashes and spec
+numbers. As with D-254, a fresh clone lacks this runtime history.
+
+* A single retry within the same spec may use new failure feedback. After
+  two failures, revise the actual brief or the owner-specific strategy.
+  Rewording the spec title or changing the task ID does not help.
+* After four failures, trace the whole lifecycle. Refreeze a new strategy
+  and a diagnosis with three fields separated by ` | `. For example, put
+  both lines in the active ERD-DELTA.md outside the task briefs.
+
+      Repair diagnosis for `src/session.js`: Approval fails after reveal | The requester clears session state too early | Exercise reveal, approval and restore
+      Repair strategy for `src/session.js`: Retain the pending session through reveal and clear it only on a terminal result.
+
+* After six failed coder attempts, the TPM receives a hard stop for that
+  file. Arrange an independent correction or address the upstream dependency.
+  On a subsequent repair freeze, an existing clean committed output with
+  mapped tests can be rechecked without calling the coder. A failed recheck
+  returns to the TPM. Never discard state to bypass the ceiling.
+
+The guard compares normalized text. The TPM still assesses whether the
+diagnosis is sound and the proposed approach is materially different.
+Only the active file's directions go into its prompt. Conflicting duplicate
+directions, unreadable history or a mismatched prompt stop dispatch.
+
 ## The ladder (all counters shell-owned, in `.pipeline-state/`)
 
 | Rung | Trigger | Actor | Bounded by |

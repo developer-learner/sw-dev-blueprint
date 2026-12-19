@@ -54,6 +54,25 @@ a staged verbatim brief over `MAX_BRIEF_CHARS`, naming it and its length.
 Synthesis exits 3 when an accumulated brief exceeds the limit, and the run
 halts for the TPM. Other synthesis refusals still fall back to the EM.
 
+## D-260 — 2026-12-17 — Bound automatic repairs by output within a milestone
+
+Everything M3.4 reached 33 attempts on one file. Accumulate failed coder
+attempts per output path in the active checkpoint. A new spec, task ID,
+error, dependency or test cannot reset this count. Allow one same-spec
+retry with fresh feedback. After two failures, require revised instructions.
+After four, require a later frozen diagnosis and a new strategy. At six,
+stop model edits on that path. Existing committed outputs may still pass
+the normal acceptance gates after a correction. See docs/ESCALATION.md.
+
+## D-259 — 2026-12-17 — Verify delivery of repair instructions
+
+Everything M3.4 v81 and v82 had owner-specific repair strategies outside
+the verbatim coder briefs. The repair gate read them but the prompts omitted
+them. Inject owner-specific directions at final prompt construction regardless
+of planner or brief override. Check the saved prompt against the current
+directions and brief before authorizing a normal or prefetched call.
+Only foreground admission may unlock an exhausted repair history.
+
 ## D-258 — 2026-12-17 — Follow main at milestone boundaries
 
 Apps adopt origin/main on the first freeze following success or explicit

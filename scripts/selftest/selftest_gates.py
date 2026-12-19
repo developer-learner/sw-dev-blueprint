@@ -12149,7 +12149,7 @@ def test_record_requires_output_accepted_at_task_pass(tmp_path, mode):
     assert not (tmp_path / ".pipeline-completions.json").exists()
 
 
-@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp", "refreeze"])
+@pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp", "refreeze", "ceiling"])
 def test_done_file_rechecked_without_coding(repo, mode):
     """Drive the actual DAG loop through acceptance. Fail if a coder, commit
     or prefetch is requested. Only a smoke check detects the bad repair."""
@@ -12170,6 +12170,10 @@ def test_done_file_rechecked_without_coding(repo, mode):
     (state / "T1.status").write_text("done\n")
     if mode != "missing_stamp":
         (state / "T1.sha256").write_text(hashlib.sha256(b"A = 1\n").hexdigest())
+    if mode == "ceiling":
+        (state / "T1.status").write_text("pending")
+        receipt = dict(version=7, brief="a"*64, diagnosis="b"*64, strategy="c"*64, evidence="d"*64)
+        (state.parent / "repair-budget.json").write_text(json.dumps({"src/a.py": [receipt]*6}))
     if mode == "refreeze":
         (state / "T1.recheck").write_text(r.stdout)
         (state / "T1.status").write_text("pending")
@@ -12180,6 +12184,7 @@ def test_done_file_rechecked_without_coding(repo, mode):
     script = r'''
 set -eu
 STATE_DIR=.pipeline-state
+FROZEN_V=8
 TASK_STATE="$STATE_DIR/tasks"
 COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 tstat() { cat "$TASK_STATE/$1.status"; }
@@ -12209,7 +12214,7 @@ done
                        env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "MODE": mode})
     assert r.stdout.count("smoke test -s src/a.py") == 1, (r.stdout, r.stderr)
     assert "mapped" in r.stdout and "module" in r.stdout
-    if mode in ("valid", "missing_stamp", "refreeze"):
+    if mode in ("valid", "missing_stamp", "refreeze", "ceiling"):
         assert r.returncode == 0, r.stderr
         assert _run_completion(repo, "record").returncode == 0
     elif mode == "smoke":

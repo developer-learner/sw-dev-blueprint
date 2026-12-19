@@ -544,6 +544,11 @@ evaluate whether it addresses the failure. A version bump or rewording
 the coder brief alone cannot unlock the same blocked test. A new owner
 has independent history. Keep all existing failing cases.
 
+D-259 verifies the final prompt before unlocking that history. D-260
+also applies the per-file limits in docs/ESCALATION.md. Test or dependency
+changes alone cannot buy additional identical coder calls. Regression
+coverage lives in selftest_repair_history.py and the DAG recheck harness.
+
 ### Basic cases
 
 Within a D-248 module boundary, the optional field below names two distinct

@@ -74,7 +74,7 @@ Items 15–31 come from the Everything TPM's review of the same thread (2026-12-
 
 Not Blueprint defects, from the same review: `gh` missing on the host (CI health always inconclusive) and GPG signing unavailable in one session.
 
-**Status (2026-12-19):** fixed on branch `fix/everything-m35-p1`, not yet merged to `main`: item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`; comma lists only, item 17 remains), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`; covers a repair re-plan with task state intact, not cancel plus rebuild-from-scratch, which is item 19). All other items are open. Fixed elsewhere: provenance for mechanical plans (D-257, on `main`); per-test repeat tracking and repair notes reaching the coder (D-260 and D-259 on `fix/verified-repair-delivery`, unmerged). When an item lands, mark it here with the decision number and commit.
+**Status (2026-12-19):** fixed on `main` (PR #14, merge `98ffb86`): item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`; comma lists only, item 17 remains), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`; covers a repair re-plan with task state intact, not cancel plus rebuild-from-scratch, which is item 19). All other items are open. Fixed elsewhere: provenance for mechanical plans (D-257, on `main`); per-test repeat tracking and repair notes reaching the coder (D-260 and D-259, branch `fix/repair-delivery-d259-d260`). When an item lands, mark it here with the decision number and commit.
 
 ## Parked (CEO decisions)
 
