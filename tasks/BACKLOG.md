@@ -30,6 +30,21 @@
 - D-213 through D-217 field check closed. Testchat attachments exercised large existing files, including T7 on app.js. Both runs recorded eight post-success fixes at v139 and zero on the next two freezes. This is field evidence for ordinary app work. Unusual build lanes and failure paths still rely on selftests.
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
+### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
+**Priority:** P1 for items 1, 4 and 5; P2 for the rest
+**Why:** Each one cost Everything one or more failed or wasted freezes, and none is guarded today.
+**Rough size:** Small each (1, 2, 4, 5, 8); Medium (3, 6, 7)
+**Depends on:** Nothing. Land between app milestones, not during a pinned one.
+
+1. **Over-long brief silently hands planning to the EM.** A verbatim brief over `MAX_BRIEF_CHARS` (2500) made mechanical synthesis fall back to EM planning, which paraphrased every brief and committed that plan (Everything v92 T14 brief at 2591 chars). Fail the refreeze with the brief name and length instead of degrading.
+2. **Briefs for one file accumulate across active deltas unless the label contains "replaces" (D-230).** v93's T9/T14 briefs reached 3252/3546 chars by stacking. Make replacement the default, or warn at refreeze when a file's combined brief grows.
+3. **Subtree repair refuses carried tasks whose briefs the EM paraphrased.** After (1), the committed plan held EM-worded briefs; v93's `--synthesize-plan --repair` failed "conflicts with carried task T1", fell back to the EM, and the EM reworded the new verbatim T9 brief. Repair should re-synthesize carried tasks from the frozen verbatim briefs (or replan fully) rather than fall back to EM paraphrase.
+4. **Multi-file dependency lines keep only the first edge.** The DAG regex matches one `` `a` depends on `b` `` per line; a comma-separated list silently drops the rest. Parse lists or reject the line at refreeze.
+5. **EM seat and coder resolve the model port differently.** The coder uses the run's exported `SANDBOX_LLM_PORT`; the EM consult reads `~/.config/sw-dev-blueprint/models.env`. Vortex reloads moved Qwen4 between :8301 and :8302 four times in two days, so the coder kept working while EM consults failed their smoke test with a message that does not mention the port ("could not complete the trivial probe within 240s"). Use one resolution for both seats, print the URL in the smoke failure, and consider reading the live port from Vortex `/api/status`.
+6. **Docs-only commits force a full-suite reseal.** Readiness (D-247) counts only `tasks/CURRENT.md` and ledgers as bookkeeping, so each docs commit cost a ~5 minute full run (six times in M3.5). Consider treating `docs/**` changes as non-runtime for readiness when no runtime, test or spec file changed.
+7. **contracts.json keeps only the latest delta's `test_mapping`.** Older tests lose a visible owner and fall to D-64's final-task acceptance; the TPM must reconstruct owners when rewriting old tests. Keep a cumulative owner map, or expose one via a command.
+8. **Refreeze rules surface only on failure.** S6 (a re-freeze may not re-introduce acceptance criteria), the red-smoke-check gate, INV-4's ban on raw selectors and new testids missing from `contracts.ui`, and the "Repair strategy for `<file>`:" line after repeated failure each cost a failed freeze. Add them to `docs/TPM-ROLE.md` with a minimal example.
+
 ## Parked (CEO decisions)
 
 > Not queued. Each needs a CEO decision to un-park.
