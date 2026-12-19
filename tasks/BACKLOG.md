@@ -51,7 +51,7 @@
 13. **Cross-module contracts are not checked before coding.** Mismatched UI test ids and a wrong database column reached the coder in M3.5 and later versions. Validate briefs against `contracts.ui` and declared schemas at refreeze.
 14. **Failure classification is coarse.** Edit-block mismatches, model-endpoint failures and real test failures look alike in summaries. Classify them in the run summary and the escalation bundle.
 
-**Status (2026-12-19):** all fourteen items are open on `main`. Related work exists but is not merged: D-259 (repair notes reach the coder) and D-260 (failed coder attempts capped across refreezes) on branch `fix/verified-repair-delivery`. D-257 on `main` partly covers EM replanning, but items 1 and 3 remain. When an item lands, mark it here with the decision number and commit.
+**Status (2026-12-19):** P1 items fixed on branch `fix/everything-m35-p1`, not yet merged to `main`: item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`). Items 2, 3, 6–8 and 10–14 are open. Related work exists but is not merged: D-259 (repair notes reach the coder) and D-260 (failed coder attempts capped across refreezes) on branch `fix/verified-repair-delivery`. D-257 on `main` partly covers EM replanning; item 3 remains. When an item lands, mark it here with the decision number and commit.
 
 ## Parked (CEO decisions)
 
