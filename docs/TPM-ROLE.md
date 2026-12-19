@@ -324,8 +324,9 @@ change. Split the responsibilities:
   - **DAG statement** — the task dependency order, in either or both forms the
     parser accepts (`scripts/validate-plan.py:_parse_delta_dag`): explicit
     `` `A` depends on `B` `` lines (each side a `contracts.files` path in
-    backticks), and/or a `Task order: T1 (a) -> T2 (b) -> ...` chain over the
-    brief block ids.
+    backticks; the right side may list several, `` `A` depends on `B`, `C`
+    and `D` ``, D-262), and/or a `Task order: T1 (a) -> T2 (b) -> ...` chain
+    over the brief block ids.
   - **ownership pins** — extend `## Test-to-file mapping` above: every NEW test
     this delta adds must be pinned here as `` `node-id` -> `src/owning/file.py` ``,
     family-granular (D-134), naming the source file whose behavior the test

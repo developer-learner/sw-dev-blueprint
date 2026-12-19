@@ -2629,16 +2629,24 @@ def cmd_check_brief_lengths(erd_path):
         fail(errs)
 
 
+# D-262: one statement may list several dependencies. The first edge alone
+# used to match, silently dropping the rest (Everything M3.5).
+_DAG_DEPENDS_RE = re.compile(
+    r"`([^`\n]+)`\s+depends on\s+"
+    r"(`[^`\n]+`(?:\s*(?:,\s*(?:and\s+)?|and\s+)`[^`\n]+`)*)")
+
+
 def _parse_delta_dag(text, brief_files):
     """Dependency edges from the delta's DAG prose, in two forms:
-      - "`<file> depends on <file>`" statements
+      - "`<file> depends on <file>`" statements, whose right side may list
+        several files: "`a` depends on `b`, `c` and `d`" (D-262)
       - "Task order: T1 (label) -> T2 (label) -> ..." chains
     Returns {file: [dep, ...]}. Files must resolve to brief blocks (only
     inventory files are tasks); unresolvable references are returned as
     (extra) refusals the caller reports."""
     edges = {}
-    for a, b in re.findall(r"`([^`]+)`\s+depends on\s+`([^`]+)`", text):
-        edges.setdefault(a, []).append(b)
+    for a, deps in _DAG_DEPENDS_RE.findall(text):
+        edges.setdefault(a, []).extend(re.findall(r"`([^`\n]+)`", deps))
     for chain in re.finditer(
             r"Task order:\s*((?:T\d+[^->]*->\s*)+T\d+[^->]*)", text):
         steps = [s.strip() for s in chain.group(1).split("->")]

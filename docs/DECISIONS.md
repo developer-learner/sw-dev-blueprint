@@ -21,6 +21,13 @@
 
 ## Decisions
 
+## D-262 — 2026-12-19 — Read every file in a dependency list
+
+An Everything M3.5 DAG line listed several dependencies and only the first
+became an edge. A `depends on` statement now accepts a list joined by commas
+or "and", and every listed file is an edge for synthesis and the EM's
+compacted packet. A listed file outside the inventory is refused loudly.
+
 ## D-261 — 2026-12-19 — Halt on an over-long verbatim brief
 
 Everything v92 froze a 2591-char brief. The synthesized plan failed the

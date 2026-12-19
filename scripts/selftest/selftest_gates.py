@@ -11163,6 +11163,64 @@ def test_refreeze_rejects_oversized_verbatim_brief(freezable_repo):
     assert "D-261" in out
 
 
+# --- D-262: a `depends on` line may list several dependencies ---------------
+
+def _three_file_synth_repo(repo, dag):
+    approved = repo / "scripts" / ".approved"
+    contracts = dict(SYNTH_CONTRACTS, files=["src/a.py", "src/b.py", "src/c.py"])
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    erd = _synth_erd(dag=dag).replace(
+        "## Dependencies",
+        "### T3 — src/c.py (module c)\nImplement module c.\n\n## Dependencies")
+    (approved / "ERD-DELTA.md").write_text(erd)
+    _write_delta(repo, changed_files=("src/a.py", "src/b.py", "src/c.py"))
+
+
+@pytest.mark.parametrize("dag", [
+    "`src/c.py` depends on `src/a.py`, `src/b.py`",
+    "`src/c.py` depends on `src/a.py` and `src/b.py`.",
+    "- `src/c.py` depends on `src/b.py`, and `src/a.py`",
+])
+def test_synthesize_plan_keeps_every_edge_of_a_list_line(synth_repo, dag):
+    """Everything M3.5: only the first file of a list became an edge."""
+    _three_file_synth_repo(synth_repo, dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    by_file = {t["file"]: t for t in json.loads(r.stdout)["tasks"]}
+    assert by_file["src/c.py"]["depends_on"] == ["T1", "T2"]
+
+
+def test_synthesize_plan_list_line_with_unknown_file_is_refused(synth_repo):
+    """Every listed file is an edge, so an unknown one is a loud refusal."""
+    _three_file_synth_repo(
+        synth_repo, "`src/c.py` depends on `src/a.py`, `src/ghost.py`")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "src/ghost.py" in r.stderr
+
+
+def test_active_erd_context_lists_every_edge_of_a_list_line(synth_repo):
+    """The EM's compacted packet strips raw DAG lines and re-emits parsed
+    edges, so a dropped edge vanished from its view as well."""
+    _three_file_synth_repo(
+        synth_repo, "`src/c.py` depends on `src/a.py`, `src/b.py`")
+    approved = synth_repo / "scripts" / ".approved"
+    erd = (approved / "ERD-DELTA.md").read_text()
+    (approved / "ERD-DELTA-v6.md").write_text(erd)
+    (approved / "ERD-DELTA-v7.md").write_text(erd.replace("module c.", "module c!"))
+    names = ("src/a.py", "src/b.py", "src/c.py")
+    _write_delta(synth_repo, "DELTA-v6.json", changed_files=names)
+    _write_delta(synth_repo, "DELTA-v7.json", changed_files=names)
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--active-erd-context",
+         "DELTA-v6.json", "DELTA-v7.json"],
+        cwd=synth_repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "## Task DAG (active, deduplicated)" in r.stdout
+    assert "`src/c.py` depends on `src/a.py`" in r.stdout
+    assert "`src/c.py` depends on `src/b.py`" in r.stdout
+
+
 def test_orchestrate_halts_on_oversized_brief_before_em_fallback():
     """ensure_plan dies on synthesis exit 3; only other refusals reach the
     'falling back to EM planning' line."""
