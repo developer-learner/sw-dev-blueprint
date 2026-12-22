@@ -293,7 +293,6 @@ def apply_recovery(
         changes = report["changes"]
         assert isinstance(changes, dict)
         if int(changes["commit_count"]) > 0:
-            ws_sha = str(report["workspace_sha"])
             vm_land.git(
                 workspace,
                 "bundle",
