@@ -29,7 +29,8 @@ numbers. As with D-254, a fresh clone lacks this runtime history.
   Rewording the spec title or changing the task ID does not help.
 * After four failures, trace the whole lifecycle. Refreeze a new strategy
   and a diagnosis with three fields separated by ` | `. For example, put
-  both lines in the active ERD-DELTA.md outside the task briefs.
+  both lines in the active ERD-DELTA.md outside the task briefs. A bullet,
+  bold or a wrapped line is fine (D-272).
 
       Repair diagnosis for `src/session.js`: Approval fails after reveal | The requester clears session state too early | Exercise reveal, approval and restore
       Repair strategy for `src/session.js`: Retain the pending session through reveal and clear it only on a terminal result.
@@ -147,7 +148,8 @@ scripts/refreeze.sh scripts/.approved/incoming
 refreeze checks that newly introduced AC ids and `contracts.changed_files`
 are represented there. Refreeze then runs every mechanical preflight
 (D-56/D-78/D-87/D-88/D-107/INV-4
-plus staged-test parse+lint+determinism), prints the diff and DIFF-SHA for
+plus staged-test parse+lint+determinism, and the D-270 to D-272 instruction
+checks), reports every finding before it stops (D-269), prints the diff and DIFF-SHA for
 review, and — on preflight-green — applies automatically (D-95/D-121):
 `--approve` and `--interactive` no longer exist — there is no human
 approval flag on the refreeze lane; `--diff` stays a read-only preview.

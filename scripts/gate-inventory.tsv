@@ -15,6 +15,7 @@ spec-artifacts	scripts/spec_artifacts.py	hard	proven
 validate-plan	scripts/validate-plan.py	hard	proven
 apply-edit-blocks	scripts/apply-edit-blocks.py	hard	proven
 lint-changed	scripts/lint-changed.py	hard	proven
+instruction-checks	scripts/instruction_checks.py	hard	proven
 mypy	scripts/orchestrate.sh	hard	proven
 test-verdict	scripts/test-verdict.py	hard	proven
 smoke-check	scripts/orchestrate.sh	hard	proven

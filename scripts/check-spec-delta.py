@@ -247,17 +247,21 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
     delta_path = staging / "ERD-DELTA.md"
     if not behavior_delta and not delta_path.is_file():
         return "nonbehavioral"
-    if not delta_path.is_file():
-        raise ValueError(
+    errors: list[str] = []
+    missing_sections: list[str] = []
+    missing_acs: list[str] = []
+    missing_files: list[str] = []
+    if delta_path.is_file():
+        text = delta_path.read_text()
+        missing_sections = [section for section in REQUIRED_SECTIONS if section not in text]
+        missing_acs = sorted(introduced_acs - set(AC_ID.findall(text)))
+        missing_files = sorted(path for path in changed_files if path not in text)
+    else:
+        # The contract checks below do not need the file: report them too (D-269).
+        errors.append(
             "a behavioral re-freeze must stage ERD-DELTA.md; tests, test "
             "removals, or substantive contracts changed"
         )
-
-    text = delta_path.read_text()
-    missing_sections = [section for section in REQUIRED_SECTIONS if section not in text]
-    missing_acs = sorted(introduced_acs - set(AC_ID.findall(text)))
-    missing_files = sorted(path for path in changed_files if path not in text)
-    errors: list[str] = []
     if contract_delta:
         incoming = load_json(contracts_path)
         files = {
@@ -366,7 +370,7 @@ def validate(staging: Path, approved: Path, repo: Path, current_version: int,
         )
     errors += delta_completeness(staging, approved, repo, contracts_path)
     if errors:
-        raise ValueError("; ".join(errors))
+        raise ValueError("\nSPEC DELTA FAIL: ".join(errors))
     return "behavioral"
 
 

@@ -181,7 +181,7 @@ def test_passing_or_absent_smoke_check_leaves_the_task_green(tmp_path):
 def test_every_runtime_catch_label_is_in_the_gate_inventory():
     """A catch recorded under a name the inventory lacks is invisible in the
     tiering report — the whole point of recording it."""
-    text = ORCHESTRATE.read_text()
+    text = ORCHESTRATE.read_text() + (SCRIPTS / "refreeze.sh").read_text()
     labels = set(re.findall(r'record_catch ([a-z][a-z-]+)', text))
     labels |= set(re.findall(r'CODER_CATCH="([a-z-]+)"', text))
     labels |= set(re.findall(r'task_catch="([a-z-]+)"', text))

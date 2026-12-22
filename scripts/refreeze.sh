@@ -84,6 +84,19 @@ IN="${IN:-$APPROVED/incoming}"
 
 die() { echo "REFREEZE FAIL: $*" >&2; exit 1; }
 
+# D-269: every preflight reports before the freeze stops. A gate that used to
+# end the run on its own finding hid the findings of every gate after it, so
+# one staging could cost a failed freeze per mistake. `reject` records a
+# finding, `rejected` one whose checker already printed it; finish_preflights
+# ends the run if there were any. Nothing is applied before that line.
+REJECTED=0
+rejected() { REJECTED=$((REJECTED + 1)); }
+reject() { echo "REFREEZE FAIL: $*" >&2; rejected; }
+finish_preflights() {
+  [ "$REJECTED" -eq 0 ] \
+    || die "$REJECTED check(s) rejected this staging; every finding is listed above. Nothing was applied. Fix them together and restage"
+}
+
 # D-151: refreeze MUTATES the tree (installs docs/tests, deletes REMOVED
 # files, bumps VERSION) before committing; a commit failure on a missing git
 # identity would leave the tree half-applied with no recovery. orchestrate.sh
@@ -150,7 +163,7 @@ if ! BAD=$(python3 "$PLANE_DIR/scripts/spec_artifacts.py" invalid-under "$IN"); 
   die "shared spec-artifact policy could not validate staging"
 fi
 if [ -n "$BAD" ]; then
-  die "staging contains unexpected files (allowed: $ALLOWED_ARTIFACTS):
+  reject "staging contains unexpected files (allowed: $ALLOWED_ARTIFACTS):
 $BAD"
 fi
 
@@ -181,31 +194,39 @@ CHANGED_PROTOTYPE=$(cd "$IN" && find prototype -type f 2>/dev/null | sed 's|^\./
 # lane-cross forced by the tool).
 REMOVED_FILES=""
 if [ -f "$IN/REMOVED" ]; then
-  REMOVED_FILES=$(grep -vE '^\s*(#|$)' "$IN/REMOVED" || true)
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     # Bash case-globs match '/', so a literal `tests/*.py` accepts
     # `tests/../scripts/foo.py` — a whitelist the TPM could bypass to
     # rm -f arbitrary paths at apply. Reject traversal before the pattern.
+    # A rejected entry never joins REMOVED_FILES, so no later step sees it.
     case "$f" in
-      /*|*/../*|../*|*/..|..) die "REMOVED entries must be repo-relative tests/*.py paths (no traversal), got: $f" ;;
+      /*|*/../*|../*|*/..|..) reject "REMOVED entries must be repo-relative tests/*.py paths (no traversal), got: $f"; continue ;;
       tests/*.py) ;;
-      *) die "REMOVED entries must be tests/*.py paths, got: $f" ;;
+      *) reject "REMOVED entries must be tests/*.py paths, got: $f"; continue ;;
     esac
-    [ -f "$f" ] || die "REMOVED lists a file that does not exist in the repo: $f"
-    [ ! -f "$IN/$f" ] || die "REMOVED lists a file also present in staging (conflict — pick one): $f"
-  done <<< "$REMOVED_FILES"
+    [ -f "$f" ] || { reject "REMOVED lists a file that does not exist in the repo: $f"; continue; }
+    [ ! -f "$IN/$f" ] || { reject "REMOVED lists a file also present in staging (conflict — pick one): $f"; continue; }
+    REMOVED_FILES="${REMOVED_FILES}${REMOVED_FILES:+
+}$f"
+  done < <(grep -vE '^\s*(#|$)' "$IN/REMOVED" || true)
 fi
-[ -n "$CHANGED_DOCS$CHANGED_TEST_FILES$CHANGED_CAPTURES$CHANGED_PROTOTYPE$REMOVED_FILES" ] || die "staging dir is empty — nothing to freeze"
+[ -n "$CHANGED_DOCS$CHANGED_TEST_FILES$CHANGED_CAPTURES$CHANGED_PROTOTYPE$REMOVED_FILES" ] || {
+  finish_preflights
+  die "staging dir is empty — nothing to freeze"
+}
 
 # --- Staged tests must at least parse (testchat M4: TPM shipped tests with
 # broken indentation and bare `---` lines; discovering it post-freeze cost a
 # full refreeze cycle v4->v5). ast.parse is the cheapest possible gate and
 # needs none of the suite's imports to exist.
+# Files that do not parse skip the gates that read their syntax (lint, pins):
+# those would only restate the same error.
+READABLE_TEST_FILES=""
 for f in $CHANGED_TEST_FILES; do
   case "$f" in
     *.py)
-      SWBP_STAGED="$IN/$f" python3 - <<'PYEOF' || exit 1
+      SWBP_STAGED="$IN/$f" python3 - <<'PYEOF' || { rejected; continue; }
 import ast, os, sys
 p = os.environ["SWBP_STAGED"]
 try:
@@ -215,6 +236,8 @@ except SyntaxError as e:
 PYEOF
       ;;
   esac
+  READABLE_TEST_FILES="${READABLE_TEST_FILES}${READABLE_TEST_FILES:+
+}$f"
 done
 
 # --- Lint gate for staged tests (D-67): frozen files cannot be lint-fixed
@@ -230,11 +253,11 @@ if [ -n "$CHANGED_TEST_FILES" ]; then
   # shellcheck disable=SC2086  # intentional word splitting of the rule args
   RUFF_RULE_ARGS=$(python3 "$PLANE_DIR/scripts/lint-changed.py" --rule-args) \
     || die "could not resolve the staged-test lint rules (D-208)"
-  for f in $CHANGED_TEST_FILES; do
+  for f in $READABLE_TEST_FILES; do
     case "$f" in
       *.py)
         LINT_OUT=$(ruff check --no-cache $RUFF_RULE_ARGS "$IN/$f" 2>&1) \
-          || die "staged test $f fails lint (D-67 gate):
+          || reject "staged test $f fails lint (D-67 gate):
 $LINT_OUT
   -> fix the TPM output and restage; frozen lint debt outlives the freeze"
         ;;
@@ -256,7 +279,7 @@ for f in $CHANGED_TEST_FILES; do
         # purpose: a false positive blocks a freeze loudly; a false
         # negative freezes a flake factory silently.
         BAD=$(grep -nE '(^|[^a-zA-Z_])sleep[[:space:]]*\(|wait_for_timeout' "$IN/$f" || true)
-        [ -z "$BAD" ] || die "staged UI test $f uses sleep/timeout waits (D-58 determinism gate):
+        [ -z "$BAD" ] || reject "staged UI test $f uses sleep/timeout waits (D-58 determinism gate):
 $BAD
   -> rely on Playwright auto-waiting (expect(), locator actions); fix the TPM output and restage"
       fi
@@ -272,9 +295,9 @@ done
 # spec cycle, not a machinery requirement.
 if [ "$V" -eq 0 ]; then
   for f in PRD.md ERD.md contracts.json; do
-    [ -f "$IN/$f" ] || die "initial freeze (v1) requires $f in $IN"
+    [ -f "$IN/$f" ] || reject "initial freeze (v1) requires $f in $IN"
   done
-  [ -n "$CHANGED_TEST_FILES" ] || die "initial freeze (v1) requires the TPM test suite under $IN/tests/"
+  [ -n "$CHANGED_TEST_FILES" ] || reject "initial freeze (v1) requires the TPM test suite under $IN/tests/"
 fi
 
 # --- D-107: current-milestone spec consistency ------------------------------
@@ -301,20 +324,70 @@ fi
 # gates see the same full contracts a return would have produced. At v1 (no
 # standing) the staged file IS the full spec, so no merge runs. Runs in --diff
 # too, so the CEO never previews a merge the pipeline will reject.
+# --- Sanity-check incoming contracts against the schema's structural core ---
+CONTRACTS_USABLE=1
+if [ -f "$IN/contracts.json" ]; then
+  # Exit 2: unreadable or misshapen, so no gate that reads contracts can run.
+  contracts_rc=0
+  python3 - "$IN/contracts.json" "$NEW" <<'PYEOF' || contracts_rc=$?
+import json, sys
+p, new_v = sys.argv[1], int(sys.argv[2])
+try:
+    c = json.load(open(p))
+except json.JSONDecodeError as e:
+    print(f"REFREEZE FAIL: contracts.json is not valid JSON: {e}", file=sys.stderr)
+    sys.exit(2)
+if not isinstance(c, dict):
+    print("REFREEZE FAIL: contracts.json must be a JSON object", file=sys.stderr)
+    sys.exit(2)
+errs = []
+if not isinstance(c.get("files"), list):
+    errs.append("contracts.files must be an array (empty means no behavioral build work)")
+if not isinstance(c.get("entry_points"), list):
+    errs.append("contracts.entry_points must be an array")
+misshapen = bool(errs)
+if c.get("erd_version") != new_v:
+    errs.append(f"contracts.erd_version must be {new_v} (the version being frozen), got {c.get('erd_version')!r}")
+for key in ("routes", "schemas", "errors"):
+    if not isinstance(c.get(key, []), list):
+        errs.append(f"contracts.{key} must be an array")
+        misshapen = True
+        continue
+    for e in c.get(key, []):
+        if not isinstance(e, dict) or not e.get("id"):
+            errs.append(f"every entry in contracts.{key} needs an 'id'")
+            misshapen = misshapen or not isinstance(e, dict)
+            break
+if errs:
+    for err in errs:
+        print(f"REFREEZE FAIL: {err}", file=sys.stderr)
+    sys.exit(2 if misshapen else 1)
+PYEOF
+  [ "$contracts_rc" -eq 0 ] || rejected
+  [ "$contracts_rc" -le 1 ] || CONTRACTS_USABLE=0
+fi
+
 MERGED_CONTRACTS="$IN/contracts.json"
-if [ -f "$IN/contracts.json" ] && [ "$V" -gt 0 ] && [ -f "$APPROVED/contracts.json" ]; then
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$IN/contracts.json" ] && [ "$V" -gt 0 ] && [ -f "$APPROVED/contracts.json" ]; then
   mkdir -p .pipeline-state
   MERGED_CONTRACTS=".pipeline-state/refreeze-merged-contracts.json"
   python3 "$PLANE_DIR/scripts/contracts-merge.py" "$APPROVED/contracts.json" "$IN/contracts.json" \
     > "$MERGED_CONTRACTS" \
-    || die "staged contracts merge rejected (D-136/D-137) — see the id named above; the TPM stages only changed/new entries or explicit removals onto the standing contracts.json"
+    || reject "staged contracts merge rejected (D-136/D-137) — see the id named above; the TPM stages only changed/new entries or explicit removals onto the standing contracts.json"
+  # A recoverable mistake still leaves a merged file for the gates below.
+  [ -s "$MERGED_CONTRACTS" ] || CONTRACTS_USABLE=0
+fi
+[ -f "$IN/contracts.json" ] || [ -f "$APPROVED/contracts.json" ] || CONTRACTS_USABLE=0
+if [ "$CONTRACTS_USABLE" = 0 ]; then
+  echo "NOT CHECKED: contracts.json cannot be read, so the checks that use it (spec delta, externals, prototype, test surface, inventory, instructions, test owners) did not run. Expect them on the next attempt." >&2
 fi
 
-if ! SPEC_DELTA_KIND=$(python3 "$PLANE_DIR/scripts/check-spec-delta.py" \
+SPEC_DELTA_KIND=""
+if [ "$CONTRACTS_USABLE" = 1 ] && ! SPEC_DELTA_KIND=$(python3 "$PLANE_DIR/scripts/check-spec-delta.py" \
   --staging "$IN" --approved "$APPROVED" --repo . --current-version "$V" \
   --contracts "$MERGED_CONTRACTS"); then
   record_catch check-spec-delta
-  die "current-milestone ERD delta rejected (D-107)"
+  reject "current-milestone ERD delta rejected (D-107)"
 fi
 RETIRE_ERD_DELTA=0
 if [ "$SPEC_DELTA_KIND" = "nonbehavioral" ] \
@@ -337,7 +410,7 @@ for _s5f in PRD.md ERD-DELTA.md; do
 done
 if [ -n "$S5_FILES" ]; then
   python3 "$PLANE_DIR/scripts/check-ac-postconditions.py" $S5_FILES \
-    || { record_catch check-ac-postconditions; die "S5 rejected: state-changing AC(s) without 'such that' post-condition clause — every AC that spawns/terminates/kills/unloads/evicts/deletes/releases/clears/cancels MUST name an observable check"; }
+    || { record_catch check-ac-postconditions; reject "S5 rejected: state-changing AC(s) without 'such that' post-condition clause — every AC that spawns/terminates/kills/unloads/evicts/deletes/releases/clears/cancels MUST name an observable check"; }
 fi
 
 # --- D-136: PRD additive-only guard ------------------------------------------
@@ -349,33 +422,7 @@ fi
 # fires in --diff too, so the CEO never previews a lossy PRD.
 if [ -f "$IN/PRD.md" ] && [ -f "$APPROVED/PRD.md" ]; then
   python3 "$PLANE_DIR/scripts/check-prd-additive.py" "$APPROVED/PRD.md" "$IN/PRD.md" \
-    || { record_catch check-prd-additive; die "PRD additive guard rejected the delta (D-136) — a staged PRD must carry the standing product capsule and every historical AC id; record supersessions in ERD-DELTA.md, do not delete the criterion"; }
-fi
-
-# --- Sanity-check incoming contracts against the schema's structural core ---
-if [ -f "$IN/contracts.json" ]; then
-  python3 - "$IN/contracts.json" "$NEW" <<'PYEOF' || exit 1
-import json, sys
-p, new_v = sys.argv[1], int(sys.argv[2])
-try:
-    c = json.load(open(p))
-except json.JSONDecodeError as e:
-    sys.exit(f"REFREEZE FAIL: contracts.json is not valid JSON: {e}")
-errs = []
-if not isinstance(c.get("files"), list):
-    errs.append("contracts.files must be an array (empty means no behavioral build work)")
-if not isinstance(c.get("entry_points"), list):
-    errs.append("contracts.entry_points must be an array")
-if c.get("erd_version") != new_v:
-    errs.append(f"contracts.erd_version must be {new_v} (the version being frozen), got {c.get('erd_version')!r}")
-for key in ("routes", "schemas", "errors"):
-    for e in c.get(key, []):
-        if not isinstance(e, dict) or not e.get("id"):
-            errs.append(f"every entry in contracts.{key} needs an 'id'")
-            break
-if errs:
-    sys.exit("REFREEZE FAIL: " + "; ".join(errs))
-PYEOF
+    || { record_catch check-prd-additive; reject "PRD additive guard rejected the delta (D-136) — a staged PRD must carry the standing product capsule and every historical AC id; record supersessions in ERD-DELTA.md, do not delete the criterion"; }
 fi
 
 # --- D-56: declared externals must carry captured reality ---
@@ -386,8 +433,8 @@ fi
 # rejected (dead weight in the frozen spec).
 EXT_CONTRACTS="$APPROVED/contracts.json"
 [ -f "$IN/contracts.json" ] && EXT_CONTRACTS="$MERGED_CONTRACTS"
-if [ -f "$EXT_CONTRACTS" ]; then
-  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD56' || exit 1
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$EXT_CONTRACTS" ]; then
+  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD56' || rejected
 import json, os, sys
 from pathlib import Path
 c = json.load(open(sys.argv[1]))
@@ -417,13 +464,13 @@ if orphans:
 if errs:
     sys.exit("REFREEZE FAIL (D-56): " + "; ".join(errs))
 PYD56
-elif [ -n "$CHANGED_CAPTURES" ]; then
-  die "staging has captures/ but no contracts.json declares them (D-56: captures enter only via contracts.externals)"
+elif [ -n "$CHANGED_CAPTURES" ] && [ ! -f "$EXT_CONTRACTS" ]; then
+  reject "staging has captures/ but no contracts.json declares them (D-56: captures enter only via contracts.externals)"
 fi
 
 # --- D-235: every contracts.prototype_refs path names a frozen prototype file ---
-if [ -f "$EXT_CONTRACTS" ]; then
-  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD235' || exit 1
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$EXT_CONTRACTS" ]; then
+  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD235' || rejected
 import json, os, sys
 from pathlib import Path
 c = json.load(open(sys.argv[1]))
@@ -458,8 +505,9 @@ mkdir -p "$PREVIEW/tests"
 while IFS= read -r f; do [ -n "$f" ] || continue; rm -f "$PREVIEW/$f"; done <<< "$REMOVED_FILES"   # preview reflects the post-delta suite
 INV4_CONTRACTS="$APPROVED/contracts.json"
 [ -f "$IN/contracts.json" ] && INV4_CONTRACTS="$MERGED_CONTRACTS"
-python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
-  || { record_catch check-test-surface; die "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
+[ "$CONTRACTS_USABLE" = 0 ] \
+  || python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
+  || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
 # --- S6: reverse-direction test lint (live tests vs NEW ACs) ------------
 # The v58 defect class (correction log 2026-07-25): the forward lints check
@@ -474,7 +522,7 @@ python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" 
 # exist in testchat's live suite as of this writing).
 python3 "$PLANE_DIR/scripts/check-test-direction.py" --tests-dir "$PREVIEW/tests" \
   --staging "$IN" --approved "$APPROVED" --repo-tests tests \
-  || { record_catch check-test-direction; die "S6 rejected the delta (reverse-direction lint) — see findings above; restage a URL-scoped test or re-attribute the AC"; }
+  || { record_catch check-test-direction; reject "S6 rejected the delta (reverse-direction lint) — see findings above; restage a URL-scoped test or re-attribute the AC"; }
 
 # --- D-78/D-179: freeze-time satisfiability + inventory preflight ---
 # The plan gate's exact plan↔inventory bijection means a new route or
@@ -489,9 +537,9 @@ python3 "$PLANE_DIR/scripts/check-test-direction.py" --tests-dir "$PREVIEW/tests
 # entry must still name a member of the new contracts.files inventory. Vortex
 # v27 passed the freeze with stale manager.py entries and failed only after the
 # first plan call; this check rejects that merged state before the cycle starts.
-if [ -f "$IN/contracts.json" ]; then
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$IN/contracts.json" ]; then
   python3 "$PLANE_DIR/scripts/validate-plan.py" --spec-preflight "$APPROVED/contracts.json" "$MERGED_CONTRACTS" \
-    || { record_catch validate-plan; die "spec preflight rejected the delta (D-78/D-179) — repair the named inventory mismatch or implementing-file gap and restage"; }
+    || { record_catch validate-plan; reject "spec preflight rejected the delta (D-78/D-179) — repair the named inventory mismatch or implementing-file gap and restage"; }
 fi
 
 # --- D-261: every verbatim coder brief fits the plan gate's MAX_BRIEF_CHARS ---
@@ -500,7 +548,20 @@ fi
 # brief. Reject it here, in --diff mode too, naming the brief and its length.
 if [ -f "$IN/ERD-DELTA.md" ]; then
   python3 "$PLANE_DIR/scripts/validate-plan.py" --check-brief-lengths "$IN/ERD-DELTA.md" \
-    || { record_catch validate-plan; die "a verbatim coder brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split the named brief and restage"; }
+    || { record_catch validate-plan; reject "a verbatim coder brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split the named brief and restage"; }
+fi
+
+# --- D-270..D-272: every staged instruction must be one the build can use ---
+# A brief under a near-miss heading, an unreadable dependency line and a
+# mistyped repair note used to be skipped in silence and surface at planning
+# or mid-build. Names shared between parts (test ids, table columns) are
+# compared here too. At v1 the briefs live in ERD.md. Runs in --diff mode.
+INSTRUCTIONS="$IN/ERD-DELTA.md"
+if [ "$V" -eq 0 ] && [ ! -f "$INSTRUCTIONS" ]; then INSTRUCTIONS="$IN/ERD.md"; fi
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$INSTRUCTIONS" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-instructions \
+    "$INSTRUCTIONS" "$INV4_CONTRACTS" "$PREVIEW/tests" \
+    || { record_catch instruction-checks; reject "staged instructions would be ignored or cannot be satisfied (D-270/D-271/D-272) — each line above names the text and the accepted form"; }
 fi
 
 # --- Item 1: every changed test function must carry an owning-file pin ---
@@ -524,11 +585,64 @@ elif [ -f "$APPROVED/contracts.json" ]; then
   PIN_GATE_ARGS+=(--test-mapping "$APPROVED/contracts.json")
 fi
 [ -f "$IN/ERD-DELTA.md" ] && PIN_GATE_ARGS+=(--erd-delta "$IN/ERD-DELTA.md")
-if ! python3 "$PLANE_DIR/scripts/refreeze_delta.py" pin-gate "${PIN_GATE_ARGS[@]}" \
-    $CHANGED_TEST_FILES; then
+if [ "$CONTRACTS_USABLE" = 1 ] && ! python3 "$PLANE_DIR/scripts/refreeze_delta.py" pin-gate "${PIN_GATE_ARGS[@]}" \
+    $READABLE_TEST_FILES; then
   record_catch refreeze_delta-pin-gate
-  die "owning-file pin gate rejected the delta — every added or modified test function must name its owner file in contracts.test_mapping (or the ERD-DELTA '## Test-to-file mapping' section); see the listing above and restage"
+  reject "owning-file pin gate rejected the delta — every added or modified test function must name its owner file in contracts.test_mapping (or the ERD-DELTA '## Test-to-file mapping' section); see the listing above and restage"
 fi
+
+# --- Checks that can only be settled after the apply, previewed (D-269) -------
+# The smoke red-check (M35) depends on which new tests already pass, and the
+# boundary check (D-248) on the collected node-ids. When this staging is going
+# back anyway, or is a preview, say now what they are likely to reject. These
+# lines are warnings: the real checks below still decide.
+changed_smoke_checks() {  # $1 frozen contracts  $2 merged contracts
+  python3 - "$1" "$2" <<'PYEOF'
+import json, sys
+
+def load(path):
+    # First freeze (v0->v1): no standing contracts.json exists yet. Treat
+    # missing prior contracts as {} — every staged smoke check is then
+    # new/red-checked, the correct semantics for a greenfield freeze.
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+old = load(sys.argv[1]).get("smoke_checks", {})
+new = load(sys.argv[2]).get("smoke_checks", {})
+no_edit = set(load(sys.argv[2]).get("no_edit_files", []))
+for f, cmd in sorted(new.items()):
+    if f in no_edit:
+        continue
+    if old.get(f) != cmd:
+        print(f + "\t" + cmd)
+PYEOF
+}
+preview_late_checks() {
+  if [ "$READABLE_TEST_FILES" = "$CHANGED_TEST_FILES" ]; then
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-boundaries "$PREVIEW" "$INV4_CONTRACTS" \
+      || echo "WARNING: could not preview the module boundary check" >&2
+  fi
+  [ -f "$IN/contracts.json" ] || return 0
+  local smoke file cmd
+  smoke=$(changed_smoke_checks "$APPROVED/contracts.json" "$MERGED_CONTRACTS") || return 0
+  [ -n "$smoke" ] || return 0
+  if ! "$PLANE_DIR/scripts/sandbox-run.sh" -- true >/dev/null 2>&1; then
+    echo "NOT CHECKED: the sandbox is unavailable here, so new smoke checks were not previewed. The apply runs them." >&2
+    return 0
+  fi
+  while IFS=$'\t' read -r file cmd; do
+    if [ -n "$cmd" ] && "$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$cmd" >/dev/null 2>&1 </dev/null; then
+      echo "WARNING: the smoke check for $file already passes, so the apply will reject it unless tests pinned to $file already pass too (M35): $cmd" >&2
+    fi
+  done <<< "$smoke"
+}
+if [ "$CONTRACTS_USABLE" = 1 ] && { [ "$REJECTED" -gt 0 ] || [ "$MODE" = diff ]; }; then
+  preview_late_checks
+fi
+finish_preflights
 
 # --- Build the full diff (deterministic — its hash is the approval token) ---
 # Advisory on both preview and apply, using the post-overlay suite.
@@ -921,7 +1035,8 @@ rm -f "$COLLECTED_FILES" "$TMP/refreeze-old-nodeids" "$TMP/refreeze-changed-file
 
 # D-248: check carried references too, including a tests-only removal.
 if [ -f "$APPROVED/contracts.json" ]; then
-  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-boundaries
+  # Report beside the smoke red-check below rather than instead of it (D-269).
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-boundaries || rejected
   python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-collected-pins "$NEW" \
     || echo "WARNING: could not preview runtime test ownership" >&2
 fi
@@ -977,30 +1092,7 @@ fi
 # (the D-75 evidence must name this file, D-244 — then the
 # warning is the verdict, not a halt).
 if [ "$CONTRACTS_STAGED" = "1" ] && [ -f "$IN/contracts.json" ]; then
-  NEW_SMOKE=$(python3 - ".pipeline-state/refreeze-old-contracts.json" "$MERGED_CONTRACTS" <<'PYEOF'
-import json, sys
-
-def load(path):
-    # First freeze (v0->v1): no standing contracts.json exists yet, so the
-    # pre-apply snapshot at :587 was never created. Treat missing prior
-    # contracts as {} — every staged smoke check is then new/red-checked,
-    # which is the correct semantics for a greenfield freeze.
-    try:
-        with open(path) as fh:
-            return json.load(fh)
-    except FileNotFoundError:
-        return {}
-
-old = load(sys.argv[1]).get("smoke_checks", {})
-new = load(sys.argv[2]).get("smoke_checks", {})
-no_edit = set(load(sys.argv[2]).get("no_edit_files", []))
-for f, cmd in sorted(new.items()):
-    if f in no_edit:
-        continue
-    if old.get(f) != cmd:
-        print(f + "\t" + cmd)
-PYEOF
-)
+  NEW_SMOKE=$(changed_smoke_checks ".pipeline-state/refreeze-old-contracts.json" "$MERGED_CONTRACTS")
   if [ -n "$NEW_SMOKE" ]; then
     echo "smoke red-check (M35): running new/changed smoke check(s) against the current tree..."
     SMOKE_RED_FAIL=0
@@ -1019,11 +1111,12 @@ PYEOF
       fi
     done <<< "$NEW_SMOKE"
     if [ "$SMOKE_RED_FAIL" = "1" ]; then
-      die "a staged smoke check passes on the pre-implementation tree — it gates nothing (M35: a vacuous app.js smoke check accepted T1 with zero evidence). Reauthor the check to probe the delta's new behavior so it is red before the milestone runs, or pin real tests."
+      reject "a staged smoke check passes on the pre-implementation tree — it gates nothing (M35: a vacuous app.js smoke check accepted T1 with zero evidence). Reauthor the check to probe the delta's new behavior so it is red before the milestone runs, or pin real tests."
     fi
     rm -f .pipeline-state/redcheck-already-green
   fi
 fi
+[ "$REJECTED" -eq 0 ] || die "$REJECTED check(s) rejected the applied freeze, listed above. It is being rolled back"
 
 # --- Re-freeze: hash-pin every frozen artifact, bump VERSION ---
 {

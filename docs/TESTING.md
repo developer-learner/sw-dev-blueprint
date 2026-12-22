@@ -547,7 +547,9 @@ like this in the active ERD-DELTA.md, outside the coder briefs.
 
     Repair strategy for `src/store.js`: First create loses text before any edit. Check initial projection separately from later merge.
 
-The guard checks the change in test, dependency or note. The TPM must
+A leading bullet, bold or a wrapped line still counts as the note (D-272).
+Refreeze rejects one it cannot read. The guard checks the change in test,
+dependency or note. The TPM must
 evaluate whether it addresses the failure. A version bump or rewording
 the coder brief alone cannot unlock the same blocked test. A new owner
 has independent history. Keep all existing failing cases.

@@ -98,7 +98,7 @@ def merge_keyed_map(name: str, standing_map: object, staged_map: object,
         die(f"staged contracts.{name} must be an object")
     if staged_map == {}:
         if removed:
-            die(f"contracts.{name} is staged empty (clear every entry) and "
+            problem(f"contracts.{name} is staged empty (clear every entry) and "
                 f"also names remove.{name} tombstones — use one")
         return {}
     staged_map = staged_map or {}
@@ -107,10 +107,11 @@ def merge_keyed_map(name: str, standing_map: object, staged_map: object,
     for key in sorted(removed):
         ident = key_of(key)
         if ident in staged_ids:
-            die(f"contracts.{name} entry {key} is both staged and removed")
+            problem(f"contracts.{name} entry {key} is both staged and removed")
+            continue
         matches = [k for k in merged if key_of(k) == ident]
         if not matches:
-            die(f"remove.{name} names {key}, which is not present in "
+            problem(f"remove.{name} names {key}, which is not present in "
                 f"standing contracts.{name}")
         for k in matches:
             del merged[k]
@@ -123,6 +124,16 @@ def merge_keyed_map(name: str, standing_map: object, staged_map: object,
 
 def die(msg: str) -> None:
     sys.exit(f"REFREEZE FAIL (D-136 contracts merge): {msg}")
+
+
+PROBLEMS: list[str] = []
+
+
+def problem(msg: str) -> None:
+    """D-269: record a staged mistake and keep merging. The run still fails,
+    but the merged file is written so every later check can report too."""
+    PROBLEMS.append(msg)
+    print(f"REFREEZE FAIL (D-136 contracts merge): {msg}", file=sys.stderr)
 
 
 def load(path: str) -> dict:
@@ -147,19 +158,21 @@ def removal_directives(staged: dict) -> dict[str, set[str]]:
         die("staged remove directive must be an object")
     unknown = sorted(set(raw) - set(REMOVE_KEYS))
     if unknown:
-        die("staged remove directive names unknown family/families: "
+        problem("staged remove directive names unknown family/families: "
             + ", ".join(unknown))
     parsed: dict[str, set[str]] = {}
     for key in REMOVE_KEYS:
         values = raw.get(key, [])
         if not isinstance(values, list):
-            die(f"staged remove.{key} must be an array")
+            problem(f"staged remove.{key} must be an array")
+            values = []
         seen: set[str] = set()
         for value in values:
             if not isinstance(value, str) or not value.strip():
-                die(f"staged remove.{key} entries must be non-empty strings")
+                problem(f"staged remove.{key} entries must be non-empty strings")
+                continue
             if value in seen:
-                die(f"staged remove.{key} names {value} twice")
+                problem(f"staged remove.{key} names {value} twice")
             seen.add(value)
         parsed[key] = seen
     return parsed
@@ -216,7 +229,7 @@ def main() -> int:
         removed_set = removals[key]
         for eid in sorted(removed_set):
             if eid not in standing_by_id:
-                die(f"remove.{key} names {eid}, which is not present in "
+                problem(f"remove.{key} names {eid}, which is not present in "
                     f"standing contracts.{key}")
 
         # The delta's changed set for this array is the ids it stages.
@@ -224,15 +237,17 @@ def main() -> int:
         staged_order: list[str] = []
         for entry in staged_entries:
             if not isinstance(entry, dict) or not entry.get("id"):
-                die(f"staged contracts.{key} has an entry with no id")
+                problem(f"staged contracts.{key} has an entry with no id")
+                continue
             eid = entry["id"]
             if eid in staged_by_id:
-                die(f"staged contracts.{key} names {eid} twice")
+                problem(f"staged contracts.{key} names {eid} twice")
+                continue
             if eid in removed_set:
-                die(f"contracts.{key} entry {eid} is both staged and removed")
+                problem(f"contracts.{key} entry {eid} is both staged and removed")
             # G2: a staged entry identical to standing changed nothing.
             if eid in standing_by_id and canon(entry) == canon(standing_by_id[eid]):
-                die(f"{key} entry {eid} is staged but byte-identical to "
+                problem(f"{key} entry {eid} is staged but byte-identical to "
                     f"standing — the delta must carry only changed/new "
                     f"entries (drop it, or it is a no-op)")
             staged_by_id[eid] = entry
@@ -290,10 +305,10 @@ def main() -> int:
     removed_eps = removals["entry_points"]
     for ep in sorted(removed_eps):
         if ep not in standing_eps:
-            die(f"remove.entry_points names {ep}, which is not present in "
+            problem(f"remove.entry_points names {ep}, which is not present in "
                 "standing contracts.entry_points")
         if ep in staged_eps:
-            die(f"entry point {ep} is both staged and removed")
+            problem(f"entry point {ep} is both staged and removed")
     seen: set[str] = set()
     eps: list[str] = []
     for ep in list(standing_eps) + list(staged_eps):
@@ -303,7 +318,7 @@ def main() -> int:
     merged["entry_points"] = eps
 
     sys.stdout.write(json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
-    return 0
+    return 1 if PROBLEMS else 0
 
 
 if __name__ == "__main__":

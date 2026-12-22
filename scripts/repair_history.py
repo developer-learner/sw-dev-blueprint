@@ -16,14 +16,89 @@ STATE = Path(".pipeline-state/repair-history.json")
 APPROVED = Path("scripts/.approved")
 
 
+# D-272: one reader for every spelling a TPM uses. Bullets, numbering, bold and
+# a missing pair of backticks are style, and a wrapped line is still the note.
+_NOTE = re.compile(
+    r"^(\s*)((?:[-*+]|\d+[.)]|>)\s+)?(?:\*\*|__)?Repair (diagnosis|strategy) for "
+    r"(?:`([^`]+)`|([^\s`:*]+))(?:\*\*|__)?\s*:(?:\*\*|__)?(.*)$", re.I)
+_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
+_NOTE_SECTION = re.compile(r"^#{2,6}\s+Repair (?:strateg(?:y|ies)|diagnos[ei]s|notes?)\b[^`]*$", re.I)
+_NOTE_WORDS = re.compile(r"^([\s>*_#+\-\d.)]*)(repair) (?:strateg|diagnos)\w*(.*)$", re.I)
+NOTE_FORM = "`Repair strategy for `<file>`: <observation and different fix>`"
+
+
+def _attempted_note(line):
+    """A line written as a repair note, well formed or not. Prose that merely
+    wraps onto "repair strategy for ..." names a file but has no colon."""
+    match = _NOTE_WORDS.match(line)
+    if not match:
+        return False
+    mark, word, rest = match.groups()
+    if re.match(r"[\s`*_]*[:—–]", rest):
+        return True
+    names_file = re.match(r" for \S*[/`.]", rest)
+    return bool(names_file and (mark.strip() or word[0] == "R" or ":" in rest))
+
+
+def notes_in(text):
+    """[(line, kind, file, note)] plus the line numbers those notes span."""
+    notes, used = [], set()
+    lines = text.splitlines()
+    open_note = None
+    for number, line in enumerate(lines, 1):
+        if match := _NOTE.match(line):
+            indent, bullet, kind, quoted, bare, value = match.groups()
+            open_note = [number, kind.lower(), quoted or bare, [value.strip()]]
+            notes.append(open_note)
+            depth = len(indent) if bullet else None
+            used.add(number)
+            continue
+        item = _ITEM.match(line)
+        if (not line.strip() or line.lstrip().startswith(("#", "```", "~~~"))
+                or _attempted_note(line)
+                or (item and open_note and depth is not None and len(item[1]) <= depth)):
+            open_note = None
+        elif open_note:
+            open_note[3].append(line.strip())
+            used.add(number)
+    return [(n, kind, owner, " ".join(v for v in parts if v))
+            for n, kind, owner, parts in notes], used
+
+
+def note_errors(text, inventory=()):
+    """Repair notes that would not reach the coder of the file they name."""
+    notes, used = notes_in(text)
+    errors, seen, in_section = [], {}, False
+    for number, kind, owner, value in notes:
+        if not value:
+            errors.append(f"line {number}: the repair {kind} for {owner} is empty; put the "
+                          "text on the same line, after the colon")
+        if (owner, kind) in seen:
+            errors.append(f"line {number}: a second repair {kind} for {owner} (first at line "
+                          f"{seen[owner, kind]}); the run stops on duplicates, so merge them")
+        seen.setdefault((owner, kind), number)
+        if inventory and owner not in inventory:
+            errors.append(f"line {number}: the repair {kind} names {owner}, which is not in "
+                          "this milestone's files, so no task would receive it")
+    for number, line in enumerate(text.splitlines(), 1):
+        section = _NOTE_SECTION.match(line)
+        if re.match(r"^#{1,2}\s", line):
+            in_section = bool(section)
+        if section or number in used or not line.strip():
+            continue
+        if _attempted_note(line) or (in_section and not re.match(r"^\W*none\b", line, re.I)):
+            errors.append(f"line {number}: `{line.strip()[:120]}` is not a readable repair "
+                          f"note, so it would be ignored; write {NOTE_FORM}")
+    return errors
+
+
 def directed_files(text):
-    return set(re.findall(r"^\s*Repair (?:diagnosis|strategy) for `([^`]+)`:", text, re.M))
+    return {owner for _, _, owner, _ in notes_in(text)[0]}
 
 
 def directive_in(text, owner, kind):
-    prefix = f"Repair {kind} for `{owner}`:"
-    values = [line.strip()[len(prefix):].strip() for line in text.splitlines()
-              if line.strip().startswith(prefix)]
+    values = [value for _, k, file, value in notes_in(text)[0]
+              if k == kind and file == owner]
     if len(values) > 1 or (values and not values[0]):
         raise ValueError(f"expected one nonempty {kind} for {owner}")
     return values[0] if values else ""
