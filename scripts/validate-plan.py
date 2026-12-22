@@ -2687,26 +2687,57 @@ _DAG_DEPENDS_RE = re.compile(
     r"(`[^`\n]+`(?:\s*(?:,\s*(?:and\s+)?|and\s+)`[^`\n]+`)*)")
 
 
-def _parse_delta_dag(text, brief_files):
-    """Dependency edges from the delta's DAG prose, in two forms:
+# D-270: a step's label may hold hyphens (`T1 (proof-client.js) -> T2`). The old
+# pattern stopped at the first one and dropped the rest of the chain. A chain
+# may wrap onto the next line, but never past a blank line, list item or heading.
+_ORDER_STEP = r"T\d+(?:[^->\n]|-(?!>)|\n(?!\s*(?:\n|[-*#])))*"
+_TASK_ORDER_RE = re.compile(
+    rf"Task order:\s*((?:{_ORDER_STEP}->\s*)+T\d+(?:\s*\([^)\n]*\))?)")
+_STEP_LABEL_RE = re.compile(r"\s*(T\d+)(?:\s*\(\s*`?([^\s`)]+)`?\s*\))?")
+
+
+def _read_delta_dag(text, brief_files):
+    """(edges, unplaced step ids, spans read) from the delta's DAG prose:
       - "`<file> depends on <file>`" statements, whose right side may list
         several files: "`a` depends on `b`, `c` and `d`" (D-262)
       - "Task order: T1 (label) -> T2 (label) -> ..." chains
-    Returns {file: [dep, ...]}. Files must resolve to brief blocks (only
-    inventory files are tasks); unresolvable references are returned as
-    (extra) refusals the caller reports."""
+    A step is the file its id briefs in this delta. A repair freeze orders
+    tasks it does not re-brief, so such a step is the file its label names:
+    a path, or a file name that only one file in this delta has (D-270)."""
     edges = {}
-    for a, deps in _DAG_DEPENDS_RE.findall(text):
-        edges.setdefault(a, []).extend(re.findall(r"`([^`\n]+)`", deps))
-    for chain in re.finditer(
-            r"Task order:\s*((?:T\d+[^->]*->\s*)+T\d+[^->]*)", text):
-        steps = [s.strip() for s in chain.group(1).split("->")]
-        ids = [re.match(r"T\d+", s).group(0) for s in steps if re.match(r"T\d+", s)]
-        by_id = {tid: f for f, (tid, _) in brief_files.items()}
-        for prev, cur in zip(ids, ids[1:]):
-            if cur in by_id and prev in by_id:
-                edges.setdefault(by_id[cur], []).append(by_id[prev])
-    return edges
+    spans = []
+    for m in _DAG_DEPENDS_RE.finditer(text):
+        edges.setdefault(m.group(1), []).extend(re.findall(r"`([^`\n]+)`", m.group(2)))
+        spans.append(m.span())
+    ids = [tid for tid, _ in brief_files.values()]
+    by_id = {tid: f for f, (tid, _) in brief_files.items() if ids.count(tid) == 1}
+    named = set(brief_files) | set(edges) | {d for deps in edges.values() for d in deps}
+
+    def step_file(tid, label):
+        if tid in by_id or not label:
+            return by_id.get(tid)
+        if "/" in label:
+            return label
+        same_name = [f for f in named if f.rsplit("/", 1)[-1] == label]
+        return same_name[0] if len(same_name) == 1 else None
+
+    unplaced = []
+    for chain in _TASK_ORDER_RE.finditer(text):
+        spans.append(chain.span())
+        steps = [m.groups() for s in chain.group(1).split("->")
+                 if (m := _STEP_LABEL_RE.match(s))]
+        files = [step_file(*step) for step in steps]
+        unplaced += [tid for (tid, _), f in zip(steps, files) if f is None]
+        for prev, cur in zip(files, files[1:]):
+            if prev and cur:
+                edges.setdefault(cur, []).append(prev)
+    return edges, unplaced, spans
+
+
+def _parse_delta_dag(text, brief_files):
+    """Dependency edges {file: [dep, ...]} from the delta's DAG prose. Files
+    must resolve to inventory files; the callers refuse the others."""
+    return _read_delta_dag(text, brief_files)[0]
 
 
 def _parse_mapping_pins(text):
