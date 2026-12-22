@@ -236,6 +236,9 @@ def _builder_repo(tmp_path: Path) -> tuple[Path, str, str]:
                               capture_output=True, text=True, check=True).stdout.strip()
 
     subprocess.run(["git", "init", "-q", "-b", "main", str(builder)], check=True)
+    # Git packs a repository of this size in the background after a commit, which
+    # deletes loose objects while a test is cloning it.
+    subprocess.run(["git", "-C", str(builder), "config", "maintenance.auto", "false"], check=True)
     old = commit("old")
     swbp.write_bytes(held)
     swbp.chmod(0o755)
