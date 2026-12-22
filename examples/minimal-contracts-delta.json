@@ -1,0 +1,10 @@
+{
+  "erd_version": 2,
+  "files": [
+    "src/services/example.py",
+    "tests/services/test_example.py"
+  ],
+  "entry_points": [
+    "src.services.example:run"
+  ]
+}

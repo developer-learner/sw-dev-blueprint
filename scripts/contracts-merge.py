@@ -249,7 +249,7 @@ def main() -> int:
             if eid in standing_by_id and canon(entry) == canon(standing_by_id[eid]):
                 problem(f"{key} entry {eid} is staged but byte-identical to "
                     f"standing — the delta must carry only changed/new "
-                    f"entries (drop it, or it is a no-op)")
+                    f"entries (omit unchanged entries; see examples/minimal-contracts-delta.json)")
             staged_by_id[eid] = entry
             staged_order.append(eid)
         changed_set = set(staged_order) | removed_set
@@ -301,7 +301,10 @@ def main() -> int:
     standing_eps = standing.get("entry_points") or []
     staged_eps = staged.get("entry_points") or []
     if not isinstance(standing_eps, list) or not isinstance(staged_eps, list):
-        die("contracts.entry_points must be an array in both files")
+        die("contracts.entry_points must be an array in both files (see examples/minimal-contracts-delta.json)")
+    if "erd_version" not in staged:
+        problem("staged contracts delta is missing required field 'erd_version' "
+                "(restate the target ERD version; see examples/minimal-contracts-delta.json)")
     removed_eps = removals["entry_points"]
     for ep in sorted(removed_eps):
         if ep not in standing_eps:

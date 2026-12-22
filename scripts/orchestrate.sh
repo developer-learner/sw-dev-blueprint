@@ -1267,6 +1267,14 @@ em_call() {
     if [ -n "$budget_warning" ]; then
       printf '%s\n' "$budget_warning" | tee -a "$LOG_DIR/em-last.err" >&2
     fi
+    if [ "${SWBP_STRICT_CONTEXT_BUDGET:-1}" = "1" ]; then
+      local budget_enforce_err=""
+      if ! budget_enforce_err=$(python3 "$budget_tool" enforce em-context --dedupe \
+        "$sys_prompt" "$schema" "$LOG_DIR/em-last.prompt" 2>&1); then
+        printf '%s\n' "$budget_enforce_err" | tee -a "$LOG_DIR/em-last.err" >&2
+        die "EM context exceeded budget (set SWBP_STRICT_CONTEXT_BUDGET=0 only with explicit operator override)"
+      fi
+    fi
   fi
   # T7 M1 (D-174): meta sidecar — the provider-returned model/call id the
   # [plan] broker commit prefers over the mapped env var (never fabricated).
