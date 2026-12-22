@@ -266,7 +266,8 @@ cd "$_toplevel"
 #   task_target          file the in-flight coder task writes
 #   spec_version         frozen VERSION last seen (re-freeze detection)
 #   plan_revisions       EM plan re-emit counter (cap: MAX_PLAN_REVISIONS)
-#   tasks/<id>.status    pending|done|escalated|blocked
+#   tasks/<id>.status    pending|done|escalated|blocked (a recheck whose tests
+#                        are still due reads "deferred", in memory only, D-280)
 #   tasks/<id>.strikes|.revisions|.fp|.lastfail   per-task counters/fingerprint
 #   repair-budget.json   failed coder calls by output across refreezes (D-260)
 #   repair-history.json  exhausted mapped tests across refreezes (D-254)
@@ -341,21 +342,24 @@ record_catch() {
 legacy_regression() {
   LEGACY_RECORD="-"
   LEGACY_NOTE=""
-  local tool="$PLANE_DIR/scripts/legacy-regression.py" files rc=0 line
+  local tool="$PLANE_DIR/scripts/legacy-regression.py" files rc=0 line hung
   files=$(python3 "$tool" targets 2>/dev/null) || { LEGACY_NOTE=" Existing tests: NOT RUN — unreadable legacy pin."; return 0; }
   [ -n "$files" ] || return 0
   local -a targets=()
   while IFS= read -r line; do targets+=("$line"); done <<< "$files"
   mkdir -p .cache
-  rm -f .cache/legacy-report.json
+  rm -f .cache/legacy-report.json .cache/running-test.json .cache/hung-trace.txt
   mark "existing-suite regression run (${#targets[@]} files, report-only)"
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. -q --json-report \
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_hung_test --rootdir=. -q --json-report \
     --json-report-file=.cache/legacy-report.json "${targets[@]}" >/dev/null 2>&1 || rc=$?
   if line=$(python3 "$tool" report --report .cache/legacy-report.json --pytest-rc "$rc" \
     --spec "$FROZEN_V" --out "$MEAS_DIR/legacy-v$FROZEN_V.json" 2>&1); then
     LEGACY_RECORD="$MEAS_DIR/legacy-v$FROZEN_V.json"
   else
     line="Existing tests: NOT RUN — $line"
+  fi
+  if [ ! -f .cache/legacy-report.json ] && hung=$(python3 "$PLANE_DIR/scripts/test-verdict.py" interrupted) && [ -n "$hung" ]; then
+    line="$line ($hung)"
   fi
   echo "  $line"
   meas "legacy spec=$FROZEN_V $line"
@@ -427,7 +431,7 @@ write_state() { printf '%s\n' "$2" > "$STATE_DIR/$1"; }
 # preflight failures that die before the plan phase is ever reached — an
 # undefined function there corrupted the metrics row and noised the log.
 plan_revisions_used() { read_state plan_revisions | grep . || echo 0; }
-tstat()       { [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }
+tstat()       { case " ${DEFERRED:-} " in *" $1 "*) echo deferred; return ;; esac; [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }
 set_tstat()   { printf '%s\n' "$2" > "$TASK_STATE/$1.status"; }
 counter()     { [ -f "$TASK_STATE/$1.$2" ] && cat "$TASK_STATE/$1.$2" || echo 0; }
 set_counter() { printf '%s\n' "$3" > "$TASK_STATE/$1.$2"; }
@@ -2093,14 +2097,17 @@ PYEOF
 # report always carried this text; only the node-ids ever reached the evidence
 # string, and an EM diagnosing from bare ids misdiagnosed twice in the
 # 2026-07-16 drill).
+# RUN_TESTS_TYPES_ONLY=1 stops after the type check (see types_only).
 run_tests() {
-  LAST_PYTEST_RC=-1
-  if [ -n "${READINESS_KEY:-}" ]; then READINESS_TRIES=$((READINESS_TRIES + 1)); fi
-  local prepare_out
-  if ! prepare_out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" prepare); then
-    die "unsafe pytest cache — $prepare_out"
+  if [ "${RUN_TESTS_TYPES_ONLY:-0}" != 1 ]; then
+    LAST_PYTEST_RC=-1
+    if [ -n "${READINESS_KEY:-}" ]; then READINESS_TRIES=$((READINESS_TRIES + 1)); fi
+    local prepare_out
+    if ! prepare_out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" prepare); then
+      die "unsafe pytest cache — $prepare_out"
+    fi
+    mark "tests start ($# node-id(s); 0 = full suite)"
   fi
-  mark "tests start ($# node-id(s); 0 = full suite)"
   local test_args=("$@")
   [ "${#test_args[@]}" -gt 0 ] || test_args=(tests/)
   # A sandbox launch/build/timeout failure may produce no report. Remove the
@@ -2119,7 +2126,7 @@ run_tests() {
   # Scoped per-change (audit 2026-08-11 item 2): the whole-tree `src/` check
   # let a type error in a file the task never touched block its verdict. A
   # targeted task acceptance checks the current task file when the shell sets
-  # MYPY_TASK_FILE; mypy follows imports, so errors in its dependency closure
+  # MYPY_TASK_FILE (one path per line for a group of rechecks, D-280); mypy follows imports, so errors in its dependency closure
   # still surface, while a later DAG task's not-yet-edited file cannot block
   # the current task. Other targeted verdict runs check the active delta's
   # changed source files. The full-suite regression check (no
@@ -2134,16 +2141,17 @@ run_tests() {
   MYPY_RC=0
   # Extracted on its own (selftest harnesses) the lane may be unset: src/.
   [ "${BUILD_DIRS+set}" = set ] || BUILD_DIRS=("src/")
-  local mypy_targets=() _bd _in_lane=0
+  local mypy_targets=() _bd _in_lane _mt
   if [ "$#" -gt 0 ] && [ -n "${MYPY_TASK_FILE:-}" ]; then
-    for _bd in "${BUILD_DIRS[@]}"; do
-      case "$MYPY_TASK_FILE" in "${_bd%/}"/*.py) _in_lane=1 ;; esac
-    done
-    [ "$_in_lane" = 1 ] \
-      || die "invalid task-scoped mypy target: $MYPY_TASK_FILE"
-    [ -f "$MYPY_TASK_FILE" ] \
-      || die "task-scoped mypy target missing: $MYPY_TASK_FILE"
-    mypy_targets=("$MYPY_TASK_FILE")
+    while IFS= read -r _mt; do
+      _in_lane=0
+      for _bd in "${BUILD_DIRS[@]}"; do
+        case "$_mt" in "${_bd%/}"/*.py) _in_lane=1 ;; esac
+      done
+      [ "$_in_lane" = 1 ] || die "invalid task-scoped mypy target: $_mt"
+      [ -f "$_mt" ] || die "task-scoped mypy target missing: $_mt"
+      mypy_targets+=("$_mt")
+    done <<< "$MYPY_TASK_FILE"
   elif [ "$#" -gt 0 ] && [ "${ACTIVE_DELTA_FILES+set}" = "set" ] \
      && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     while IFS= read -r _mf; do
@@ -2258,6 +2266,7 @@ PYMYPYHASH
     printf 'green\n' > "$mypy_green_tmp"
     mv "$mypy_green_tmp" "$mypy_green_marker"
   fi
+  if [ "${RUN_TESTS_TYPES_ONLY:-0}" = 1 ]; then TESTS_RC=0; return 0; fi
   local pytest_rc=0
   # D-229: per-task acceptance sets RUN_TESTS_MAXFAIL (others leave it
   # unset), so a red task run stops after that many failures instead of
@@ -2269,7 +2278,8 @@ PYMYPYHASH
   [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors --rootdir=. --json-report \
+  # D-278: -p swbp_hung_test stops the run at a hung test and names it.
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
   LAST_PYTEST_RC=$pytest_rc
   local out
@@ -2282,6 +2292,14 @@ PYMYPYHASH
     [[ "$out" == *$'\n'* ]] && FAIL_DETAIL="${out#*$'\n'}"
   fi
   mark "tests done (rc=$TESTS_RC)"
+}
+# types_only [nodeid...] — only the type check run_tests would start with. The
+# verdict variables and the last test report stay as they are.
+types_only() {
+  local TESTS_RC=0 FAILING="" FAIL_DETAIL=""
+  RUN_TESTS_TYPES_ONLY=1 run_tests "$@"
+  [ "$TESTS_RC" -eq 0 ] || echo "  type check failed: $FAILING — $FAIL_DETAIL"
+  return "$TESTS_RC"
 }
 
 # --- Plan phase: EM emits/revises, validator gates, bounded retries ----------
@@ -3182,11 +3200,106 @@ write_state spec_version "$FROZEN_V"
 # A file that does NOT yet exist is always editable: that is how greenfield
 # and genuinely new files get written, and it keeps an initial build (whose
 # delta touches nothing on disk) working unchanged.
+# --- D-280: rechecks of accepted files share one test run --------------------
+# BEGIN D-280 shared rechecks (selftest_efficiency.py extracts this block)
+# A recheck re-runs a file's own tests although its bytes, its plan entry or its
+# brief did not change. Each one used to start its own container, and the
+# milestone verdict then ran the same tests again. Now the per-file gates still
+# run in place, and the tests of all waiting rechecks run together:
+#   - before any coder call or stricter recheck, so no model builds on, or is
+#     blamed for, a file that no longer passes; or
+#   - in the milestone verdict, when nothing is left to build.
+# Red, or not covered: every one of them is rechecked alone, exactly as before.
+# A waiting task keeps its pending status and .recheck stamp on disk, so a
+# killed run resumes as if the recheck had not started.
+DEFERRED=""
+DEFER_RECHECKS=1
+# recheck_can_wait <id> — the tests this freeze changed are expected to fail
+# until the file is recoded, so they never wait for the others.
+recheck_can_wait() {
+  [ "$DEFER_RECHECKS" = 1 ] && [ -z "$ceiling" ] && [ "${#mapped[@]}" -gt 0 ] && [ "$strikes" = 0 ] || return 1
+  python3 - "$APPROVED/DELTA-v$FROZEN_V.json" "${mapped[@]}" <<'PYWAIT'
+import json, sys
+def family(node):
+    module, _, name = node.rpartition("::")
+    return module + "::" + name.split("[", 1)[0]
+try:
+    changed = json.load(open(sys.argv[1]))["changed_tests"]
+except (OSError, ValueError, KeyError):
+    sys.exit(1)
+files = {c for c in changed if "::" not in c}
+names = {family(c) for c in changed if "::" in c}
+sys.exit(any(family(n) in names or n.split("::")[0] in files for n in sys.argv[2:]))
+PYWAIT
+}
+deferred_field() {  # one field of every waiting task, without repeats
+  local d
+  for d in $DEFERRED; do
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$d" --field "$1" || return 1
+  done | awk 'NF && !seen[$0]++'
+}
+accept_deferred() {
+  local id file waiting="$DEFERRED"
+  DEFERRED=""
+  for id in $waiting; do
+    file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
+    [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ] \
+      || die "task $id output changed during acceptance"
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
+    set_tstat "$id" done
+    echo "task $id: PASS"
+    mark "task $id PASS"
+    rm -f "$TASK_STATE/$id.recheck"
+    clear_dependent_failures "$id"
+  done
+}
+recheck_alone() {
+  echo "  not all accepted files pass together — rechecking each on its own"
+  DEFERRED=""
+  DEFER_RECHECKS=0
+}
+# settle_deferred — run the waiting tests now. Returns 1 when they must be
+# rechecked one by one.
+settle_deferred() {
+  [ -n "$DEFERRED" ] || return 0
+  local out files line tests=()
+  out=$(deferred_field tests) || die "cannot read the tests of rechecked tasks"
+  while IFS= read -r line; do tests+=("$line"); done <<< "$out"
+  files=$(deferred_field file) || die "cannot read the files of rechecked tasks"
+  echo "--- Rechecking together:$DEFERRED (${#tests[@]} test(s)) ---"
+  MYPY_TASK_FILE=$(grep '\.py$' <<< "$files" || true) \
+    RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${tests[@]}"
+  if [ "$TESTS_RC" -ne 0 ]; then recheck_alone; return 1; fi
+  accept_deferred
+}
+# deferred_types — the verdict type-checks only files this milestone changed.
+deferred_types() {
+  local files
+  files=$(deferred_field file) || die "cannot read the files of rechecked tasks"
+  files=$(grep '\.py$' <<< "$files") || return 0
+  MYPY_TASK_FILE="$files" types_only waiting-rechecks
+}
+# verdict_covers_deferred — was every waiting test in the run just made?
+verdict_covers_deferred() {
+  [ "$LAST_PYTEST_RC" -eq 0 ] || return 1
+  [ "${#VERDICT_RUN_ARGS[@]}" -gt 0 ] || return 0
+  [ "${VERDICT_RUN_ARGS[*]}" != "tests/" ] || return 0
+  local out
+  out=$(deferred_field tests) || return 1
+  ! grep -Fvxq -f <(printf '%s\n' "${VERDICT_RUN_ARGS[@]}") <<< "$out"
+}
+# END D-280 shared rechecks
+
 echo "=== Phase: task DAG ==="
 SWBP_PARALLEL_CODERS=$(resolve_parallel_coders) || die "coder fan-out setting rejected (see above)"
 if [ "$SWBP_PARALLEL_CODERS" -gt 1 ]; then
   echo "  parallel coder calls: up to $SWBP_PARALLEL_CODERS at once (D-187)"
 fi
+RED_VERDICT_HEAD=""
+while :; do   # D-280: again only when a verdict with waiting rechecks is not green
 while :; do
   TOPO=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --topo) || die "plan invalidated mid-run"
 
@@ -3221,7 +3334,7 @@ while :; do
     deps_ok=1
     for d in $(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field depends_on); do
       case "$(tstat "$d")" in
-        done) ;;
+        done|deferred) ;;
         escalated|blocked) set_tstat "$id" blocked; deps_ok=0; break ;;
         *) deps_ok=0; break ;;
       esac
@@ -3243,12 +3356,14 @@ while :; do
   done <<< "$mapped_out"
   smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
   strikes=$(counter "$id" strikes)
+  recheck_stamp=""
   if [ -f "$TASK_STATE/$id.recheck" ]; then
     fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
     if { [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] ||
          [ "$(cat "$TASK_STATE/$id.recheck")" = lock ]; } && [ -f "$file" ] &&
        [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ]; then
       recheck=1
+      recheck_stamp=$(cat "$TASK_STATE/$id.recheck")
     fi
     rm -f "$TASK_STATE/$id.recheck"
   fi
@@ -3265,6 +3380,13 @@ while :; do
       fi
       recheck=1
     fi
+  fi
+  wait_for_group=0
+  if [ -n "$recheck_stamp" ] && recheck_can_wait; then
+    wait_for_group=1
+  elif ! settle_deferred; then
+    [ -z "$recheck_stamp" ] || printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+    continue
   fi
   if [ "$recheck" = 1 ]; then
     echo "--- Rechecking $id -> $file against current acceptance ---"
@@ -3383,6 +3505,16 @@ while :; do
     [ "$pass" = "1" ] && module_gate "$file"
     if [ "$pass" != "1" ] && [ "$no_edit" = "1" ]; then
       die "No-edit task $id requires TPM review: $evidence"
+    fi
+    if [ "$pass" = 1 ] && [ "$wait_for_group" = 1 ]; then
+      smoke_gate "$smoke"
+      if [ "$pass" = 1 ]; then
+        printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+        DEFERRED="$DEFERRED $id"
+        echo "  file checks pass; its ${#mapped[@]} test(s) run with the other rechecks"
+        continue
+      fi
+      pass=1; evidence=""; task_catch=""   # the ordinary path reports it
     fi
     if [ "$pass" != "1" ]; then
       :  # lint/module evidence set above; skip tests — the retry re-runs them
@@ -3558,9 +3690,27 @@ while :; do
   esac
 done
 
+# An escalation ends the run here, so waiting rechecks are settled first: the
+# next run must know which files are still accepted.
+if [ -n "$DEFERRED" ] && [ -n "$(find "$ESC_DIR" -name bundle.md)" ]; then
+  settle_deferred || continue
+fi
 # --- batch halt if anything escalated (batching goal: one operator round-trip) ---
 finalize_batch
 verify_frozen_modules
+if [ -n "$RED_VERDICT_HEAD" ]; then
+  if [ "$RED_VERDICT_HEAD" = "$(git rev-parse HEAD)" ]; then
+    # Every recheck passes alone and nothing was rebuilt: the first verdict
+    # stands and is judged below. A second try must not hide it.
+    TESTS_RC=$RED_VERDICT_RC; FAILING=$RED_VERDICT_FAILING; FAIL_DETAIL=$RED_VERDICT_DETAIL
+    break
+  fi
+  RED_VERDICT_HEAD=""
+fi
+if [ -n "$DEFERRED" ]; then
+  echo "=== $(wc -w <<< "$DEFERRED" | tr -d ' ') recheck(s) left and nothing to build — the verdict runs their tests (D-280) ==="
+  if ! deferred_types; then recheck_alone; continue; fi
+fi
 
 READINESS_KEY=""
 # D-247 is advisory. A lost report cannot mark a candidate ready.
@@ -3592,6 +3742,7 @@ VERDICT_IDS=()
 # the same order. Empty args = the full frozen suite.
 VERDICT_RUN_ARGS=()
 VERDICT_SKIP_TOLERATED=""
+WHOLE_SUITE=0
 if [ "$FULL_SUITE_CHECK" = "1" ]; then
   readiness_begin full
   echo "=== Full frozen suite (on-demand regression check, D-112) ==="
@@ -3647,13 +3798,29 @@ print('\n'.join(ids))")
   elif [ "${#VERDICT_IDS[@]}" -gt 0 ] || [ "${#DEP_IDS[@]}" -gt 0 ]; then
     readiness_begin scoped
     echo "=== Verdict: ${#VERDICT_IDS[@]} delta-mapped + ${#DEP_IDS[@]} dependent test(s) (D-112) ==="
+    VERDICT_RUN_ARGS=(${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} ${DEP_IDS[@]+"${DEP_IDS[@]}"})
+    # D-279: a scope that selects every frozen test runs exactly as --full-suite
+    # does, and can count as the full run it is.
+    if python3 - "${VERDICT_RUN_ARGS[@]}" <<'PYWHOLE'
+import sys
+from pathlib import Path
+path, args = Path("scripts/.approved/test-nodeids"), set(sys.argv[1:])
+frozen = path.read_text().split("\n") if path.is_file() else []
+frozen = [n.strip() for n in frozen if n.strip()]
+sys.exit(not frozen or not all(
+    n.startswith("tests/") and (n in args or n.split("[", 1)[0] in args) for n in frozen))
+PYWHOLE
+    then
+      echo "  that is every frozen test: running the whole suite (D-279)"
+      WHOLE_SUITE=1
+      VERDICT_RUN_ARGS=(tests/)
+    fi
     # D-215: a dependent test's SKIP is tolerated (it shows no breakage); a
     # mapped test's skip still fails. Scoped to this one verdict call.
     mkdir -p "${STATE_DIR:-.pipeline-state}"
     printf '%s\n' ${DEP_IDS[@]+"${DEP_IDS[@]}"} > "${STATE_DIR:-.pipeline-state}/skip-tolerated"
     export SWBP_SKIP_TOLERATED_FILE="${STATE_DIR:-.pipeline-state}/skip-tolerated"
     VERDICT_SKIP_TOLERATED="$SWBP_SKIP_TOLERATED_FILE"
-    VERDICT_RUN_ARGS=(${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} ${DEP_IDS[@]+"${DEP_IDS[@]}"})
     run_tests ${VERDICT_RUN_ARGS[@]+"${VERDICT_RUN_ARGS[@]}"}
     unset SWBP_SKIP_TOLERATED_FILE
   else
@@ -3664,9 +3831,24 @@ print('\n'.join(ids))")
 fi
 # END D-112 verdict scope
 if [ -n "$READINESS_KEY" ]; then
-  python3 "$PLANE_DIR/scripts/readiness.py" observe "$READINESS_KEY" "$TESTS_RC" "$LAST_PYTEST_RC" \
+  # D-279: --full-suite also type-checks the whole app; do the same here
+  # before the run may count as full. The milestone verdict does not depend on it.
+  whole=""
+  if [ "$WHOLE_SUITE" = 1 ] && [ "$TESTS_RC" -eq 0 ] && types_only; then whole=whole-suite; fi
+  python3 "$PLANE_DIR/scripts/readiness.py" observe "$READINESS_KEY" "$TESTS_RC" "$LAST_PYTEST_RC" $whole \
     || echo "WARNING: initial verification evidence incomplete" >&2
 fi
+# --- D-280: rechecks that waited for this verdict ---------------------------
+[ -n "$DEFERRED" ] || break
+if [ "$TESTS_RC" -eq 0 ]; then
+  if verdict_covers_deferred; then accept_deferred; break; fi
+  recheck_alone
+  continue
+fi
+RED_VERDICT_HEAD=$(git rev-parse HEAD)
+RED_VERDICT_RC=$TESTS_RC RED_VERDICT_FAILING=$FAILING RED_VERDICT_DETAIL=$FAIL_DETAIL
+recheck_alone
+done
 
 # --- D-77: flake triage before declaring drift -------------------------------
 # A failing node that is unmapped in the plan is carried-forward (D-57), but

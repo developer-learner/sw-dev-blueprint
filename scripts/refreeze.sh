@@ -1070,10 +1070,10 @@ if [ -n "$RED_IDS" ]; then
   RED_ARGS=()
   while IFS= read -r _t; do [ -n "$_t" ] && RED_ARGS+=("$_t"); done <<< "$RED_IDS"
   red_rc=0
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. --json-report \
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_hung_test --rootdir=. --json-report \
     --json-report-file=.cache/redcheck-report.json "${RED_ARGS[@]}" >/dev/null 2>&1 || red_rc=$?
   SWBP_REDCHECK_ERD="$VERSIONED_ERD_DELTA" python3 "$PLANE_DIR/scripts/test-verdict.py" redcheck "$red_rc" "${RED_ARGS[@]}" \
-    || die "red-before-green sandbox produced no safe readable report — run refreeze inside the Linux dev VM; staged tests are never executed on the host"
+    || die "red-before-green sandbox produced no safe readable report (a hung test is named above) — run refreeze inside the Linux dev VM; staged tests are never executed on the host"
   python3 "$PLANE_DIR/scripts/test-verdict.py" prepare-redcheck \
     || die "red-before-green cache cleanup is unsafe"
 else
