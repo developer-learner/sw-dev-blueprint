@@ -2362,6 +2362,9 @@ ensure_plan() {
     # when acyclic). Monotone and bounded — validate() runs next and is the
     # authority, so this can only turn a rejectable plan into a passing one it
     # was one edge away from, never mask a real defect. Prints each edge added.
+    # D-275: first put back approved wording the EM changed. A committed plan
+    # was accepted as it stands; rewording it would reopen finished tasks.
+    [ -f tasks/plan.json ] && [ -n "$(git status --porcelain -- tasks/plan.json)" ] && python3 "$PLANE_DIR/scripts/validate-plan.py" --repair-briefs tasks/plan.json || true
     [ -f tasks/plan.json ] && python3 "$PLANE_DIR/scripts/validate-plan.py" --repair-closures tasks/plan.json || true
     [ -f tasks/plan.json ] && python3 "$PLANE_DIR/scripts/validate-plan.py" --repair-contracts tasks/plan.json || true
     if [ -f tasks/plan.json ] && verrs=$(python3 "$PLANE_DIR/scripts/validate-plan.py" 2>&1); then

@@ -8667,7 +8667,9 @@ def test_plan_subtree_replan_one_em_call(tmp_path):
 
 @pytest.mark.parametrize("reordered", [False, True])
 @pytest.mark.parametrize("carried_brief", ["build a", "changes to carried work"])
-def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_brief, reordered):
+def test_repair_synthesis_preserves_carried_work(tmp_path, carried_brief, reordered):
+    """D-275: a carried brief that differs from the frozen one takes the frozen
+    wording. Refusing sent the whole plan to the EM (Everything v93)."""
     pins = {node: task["file"] for task in SUB_FULL_PLAN["tasks"] for node in task["tests"]}
     work = plan_workdir(tmp_path, dict(SUB_CONTRACTS, test_mapping=pins), [json.dumps(SUB_GOOD_REPLY)])
     approved = work / "scripts/.approved"
@@ -8685,11 +8687,10 @@ def test_repair_synthesis_preserves_carried_work_or_uses_em(tmp_path, carried_br
     (work / "tasks/plan.json").write_text(json.dumps(SUB_PRIOR))
     result = run_drive_plan(work)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    used_em = carried_brief != SUB_PRIOR["tasks"][0]["brief"]
-    assert f"CALLS={int(used_em)}" in result.stdout
+    assert "CALLS=0" in result.stdout
     plan = json.loads((work / "tasks/plan.json").read_text())
     assert plan["version"] == SUB_PRIOR["version"] + 1
-    assert plan["tasks"][0] == SUB_PRIOR["tasks"][0]
+    assert plan["tasks"][0] == dict(SUB_PRIOR["tasks"][0], brief=carried_brief)
     expected = [dict(t, tests=sorted(t["tests"])) for t in SUB_GOOD_REPLY["tasks"]]
     actual = [dict(t, tests=sorted(t["tests"])) for t in plan["tasks"][1:]]
     assert actual == expected

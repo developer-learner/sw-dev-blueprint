@@ -3171,20 +3171,11 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         }, indent=2))
         return
     erd_texts = active_erd_delta_texts(paths)
-    deltas_by_version = {
-        version: delta
-        for path, delta in zip(paths, deltas)
-        if (version := _delta_version(path)) is not None
-    }
     # A planning-only/doc-only repair, or a brief labeled `(replaces)`,
     # restates the complete brief and supersedes the historical copy;
     # behavioral freezes otherwise accumulate their incremental
     # instructions across the active range (active_brief_segments, D-230).
-    briefs = {
-        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
-        for file_path, segs in active_brief_segments(
-            erd_texts, deltas_by_version).items()
-    }
+    briefs = verbatim_briefs(paths, deltas)
     # D-261: an over-long verbatim brief (single or accumulated across the
     # active range) is a TPM spec defect. Refuse with a distinct exit code so
     # the orchestrator halts instead of handing planning to the EM, which
@@ -3277,23 +3268,23 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         carried_files = {t["file"] for t in scope["carried"]}
         if previous.keys() - set(files):
             fail(["repair synthesis cannot preserve a task outside the inventory"])
-        for i, task in enumerate(tasks):
+        for task in tasks:
             old = previous.get(task["file"])
             if old is None:
                 continue
             if old["id"] != task["id"]:
                 fail([f"repair synthesis would renumber {old['id']} ({task['file']})"])
+            # D-275: a carried task is rebuilt from the frozen brief and order.
+            # The prior plan's copy may hold EM wording or edges an earlier
+            # closure repair added; refusing over them sent planning to the EM.
             if task["file"] in carried_files:
-                if (task["brief"] != old["brief"]
-                        or set(task["depends_on"]) != set(old["depends_on"])
-                        or set(task["contracts"]) - set(old["contracts"])
-                        or set(task["tests"]) - set(old["tests"])):
-                    fail([f"repair synthesis conflicts with carried task {old['id']}"])
-                tasks[i] = old
+                task["contracts"] = sorted({*task["contracts"], *old["contracts"]})
         # The subtree also owes still-runnable tests from the previous plan.
         # Historical parameter spellings resolve against this freeze.
         required = runnable_milestone_ids(
-            [{"changed_tests": scope["map_nodeids"], "changed_tests_granularity": "function"}],
+            [{"changed_tests": scope["map_nodeids"]
+              + [n for file in carried_files for n in previous[file]["tests"]],
+              "changed_tests_granularity": "function"}],
             {}, current_ids)
         # Keep runnable cases on their prior owner unless this freeze
         # explicitly repins them. Never infer an owner for a new test.
@@ -3301,8 +3292,6 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         current_owners = synthesis_ownership(deltas, contracts, erd_texts, current_ids, required)
         assigned = {n for t in tasks for n in t["tests"]}
         for task in tasks:
-            if task["file"] in carried_files:
-                continue
             for node in sorted(required - assigned):
                 if (current_owners[node] or prior_owners.get(node)) == task["file"]:
                     task["tests"].append(node)
@@ -3311,6 +3300,11 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         missing = required - assigned
         if missing:
             fail([f"repair synthesis would drop carried tests: {sorted(missing)}"])
+        for i, task in enumerate(tasks):        # same content: keep its bytes
+            old = previous.get(task["file"])
+            if old and all(old[k] == task[k] if isinstance(old[k], str)
+                           else set(old[k]) == set(task[k]) for k in task):
+                tasks[i] = old
         version = prior["version"] + 1
     frozen_v = 1
     if VERSION.exists():
@@ -3882,6 +3876,45 @@ def cmd_repair_closures(plan_path=None):
         p.write_text(json.dumps(plan, indent=2) + "\n")
         for tid, add in repairs:
             print(f"closure-repair: {tid} depends_on += {add}")
+
+
+def verbatim_briefs(paths, deltas=None):
+    """{file: (task_id, brief)}: every active verbatim brief as the coder must
+    receive it, earlier additions included (active_brief_segments, D-230)."""
+    deltas = deltas or [load_json(path, f"delta {path}") for path in paths]
+    by_version = {version: delta for path, delta in zip(paths, deltas)
+                  if (version := _delta_version(path)) is not None}
+    return {
+        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
+        for file_path, segs in active_brief_segments(
+            active_erd_delta_texts(paths), by_version).items()
+    }
+
+
+def cmd_repair_briefs(plan_path=None):
+    """Put the TPM's verbatim brief back wherever a plan for this spec reworded
+    it (D-275). A file without one keeps the EM's brief. Exit 0 always —
+    validate() is the authority and runs after."""
+    p = Path(plan_path) if plan_path else PLAN
+    try:
+        plan = json.loads(p.read_text())
+        frozen_v = int(VERSION.read_text().strip())
+    except (OSError, ValueError):
+        return
+    if not isinstance(plan, dict) or plan.get("erd_version") != frozen_v:
+        return
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+        return
+    briefs = verbatim_briefs(active_delta_paths())
+    restored = [t for t in tasks if isinstance(t.get("file"), str)
+                and t["file"] in briefs and t.get("brief") != briefs[t["file"]][1]]
+    for t in restored:
+        t["brief"] = briefs[t["file"]][1]
+    if restored:
+        p.write_text(json.dumps(plan, indent=2) + "\n")
+        print("brief-repair: approved wording restored for "
+              + ", ".join(sorted(t["file"] for t in restored)))
 
 
 def cmd_repair_contracts(plan_path=None):
