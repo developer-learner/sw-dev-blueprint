@@ -12,12 +12,13 @@ as one JSON line so the harness can assert what the pipeline asked and when.
 The script deliberately misbehaves first, to drive every D-207 path:
   planner  : plan #1 omits a task (plan gate must reject), plan #2 is valid
   coder    : src/storage.py — a SPEC PROBLEM report; after the EM consult
-             revises the brief, prose with no file block (reply-format
-             gate), then the correct file
-             src/api.py — a file with two bugs (test verdict), an anchored
-             edit fixing one (fewer failures: a D-210 progress extension,
-             no EM consult), then an edit fixing the other
+             revises the brief, the correct file
+             src/api.py — prose with no file block (reply-format gate), then
+             a file with two bugs (test verdict); after the second failure
+             D-260 requires a revised brief, so the EM consult comes first,
+             then anchored edits fix both
   consults : always brief_wrong with a revised brief
+  --coder-script <json> replaces the coder's part: {file: [reply, ...]}
 """
 
 from __future__ import annotations
@@ -57,15 +58,13 @@ def build_state(ws: Path, src: Path) -> dict:
             "src/storage.py": [
                 "=== SPEC PROBLEM: the brief names the storage functions but not the "
                 "LINKBOX_DB environment variable the frozen tests set ===",
-                "Sure! Here is how I would implement the storage module.",
                 f"=== FILE: src/storage.py ===\n{storage}\n=== END FILE ===",
             ],
             "src/api.py": [
+                "Sure! Here is how I would implement the API module.",
                 f"=== FILE: src/api.py ===\n{buggy_api}\n=== END FILE ===",
-                # the buggy file is committed: fixes are anchored edits. The
-                # first fixes one bug (fewer failing tests = progress, D-210),
-                # the second fixes the other.
-                f"<<<<<<< SEARCH\n{BAD_ROUTE}\n=======\n{GOOD_ROUTE}\n>>>>>>> REPLACE",
+                # the buggy file is committed: fixes are anchored edits.
+                f"<<<<<<< SEARCH\n{BAD_ROUTE}\n=======\n{GOOD_ROUTE}\n>>>>>>> REPLACE\n"
                 f"<<<<<<< SEARCH\n{BAD_404}\n=======\n{GOOD_404}\n>>>>>>> REPLACE",
             ],
         },
@@ -167,8 +166,11 @@ def main() -> int:
     ap.add_argument("--ws", type=Path, required=True)
     ap.add_argument("--src", type=Path, required=True)
     ap.add_argument("--log", type=Path, required=True)
+    ap.add_argument("--coder-script", type=Path)
     a = ap.parse_args()
     Handler.state = build_state(a.ws, a.src)
+    if a.coder_script:
+        Handler.state["coder"] = json.loads(a.coder_script.read_text())
     Handler.log_path = a.log
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
     return 0
