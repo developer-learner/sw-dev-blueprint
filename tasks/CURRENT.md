@@ -34,8 +34,8 @@ version since. Active app runs keep their recorded revision (D-258).
 attribution and milestone adoption. Merge Blueprint branches with their
 history intact so apps can verify ancestry.
 
-**2026-12-17.** Everything M2.1 review (merged in PR #12). D-254 through D-256 cover cross-spec retries, baseline tests
-and repeat EM diagnosis. Qwen4 retains both roles. Verify on the next live
+**2026-12-17.** Everything M2.1 review (merged in PR #12). D-254 through
+D-256 cover cross-spec retries, baseline tests and repeat EM diagnosis. Qwen4 retains both roles. Verify on the next live
 repair before treating the operational improvement as measured.
 
 **2026-12-13.** D-250 merged in PR #10 at 38ffa15. D-251 and D-252
@@ -44,8 +44,7 @@ remains in both seats. See docs/TESTING.md for the strict handoff command.
 
 **Earlier on 2026-12-13.** D-249 merged in PR #9 at 82d0fbf. Qwen4 remains EM and
 coder. Testchat attachments closed the outstanding live observation requests.
-D-250 (merged in PR #10) addresses the repair failures
-reproduced from both archived freezes. Verification uses isolated copies of
+D-250 (merged in PR #10) addresses the repair failures reproduced from both archived freezes. Verification uses isolated copies of
 the plans. No app adoption or fresh model run is required for this check.
 
 ### Earlier verification notes
