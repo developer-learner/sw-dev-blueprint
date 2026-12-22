@@ -341,21 +341,24 @@ record_catch() {
 legacy_regression() {
   LEGACY_RECORD="-"
   LEGACY_NOTE=""
-  local tool="$PLANE_DIR/scripts/legacy-regression.py" files rc=0 line
+  local tool="$PLANE_DIR/scripts/legacy-regression.py" files rc=0 line hung
   files=$(python3 "$tool" targets 2>/dev/null) || { LEGACY_NOTE=" Existing tests: NOT RUN — unreadable legacy pin."; return 0; }
   [ -n "$files" ] || return 0
   local -a targets=()
   while IFS= read -r line; do targets+=("$line"); done <<< "$files"
   mkdir -p .cache
-  rm -f .cache/legacy-report.json
+  rm -f .cache/legacy-report.json .cache/running-test.json .cache/hung-trace.txt
   mark "existing-suite regression run (${#targets[@]} files, report-only)"
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider --rootdir=. -q --json-report \
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_hung_test --rootdir=. -q --json-report \
     --json-report-file=.cache/legacy-report.json "${targets[@]}" >/dev/null 2>&1 || rc=$?
   if line=$(python3 "$tool" report --report .cache/legacy-report.json --pytest-rc "$rc" \
     --spec "$FROZEN_V" --out "$MEAS_DIR/legacy-v$FROZEN_V.json" 2>&1); then
     LEGACY_RECORD="$MEAS_DIR/legacy-v$FROZEN_V.json"
   else
     line="Existing tests: NOT RUN — $line"
+  fi
+  if [ ! -f .cache/legacy-report.json ] && hung=$(python3 "$PLANE_DIR/scripts/test-verdict.py" interrupted) && [ -n "$hung" ]; then
+    line="$line ($hung)"
   fi
   echo "  $line"
   meas "legacy spec=$FROZEN_V $line"
@@ -2269,7 +2272,8 @@ PYMYPYHASH
   [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors --rootdir=. --json-report \
+  # D-278: -p swbp_hung_test stops the run at a hung test and names it.
+  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
   LAST_PYTEST_RC=$pytest_rc
   local out

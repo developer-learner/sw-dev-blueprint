@@ -5,6 +5,7 @@ prepare: refuse a symlinked cache and unlink the previous report safely.
 <runner-status> [selector...]: compare the untrusted report with host-observed
 status and frozen node IDs. Stdout is failure IDs then bounded detail; exit
 0 = pass, 1 = failed acceptance, 3 = unavailable/inconsistent evidence.
+interrupted: say which test a run without a report was on (D-278).
 copy <dest>: copy the report to a host-owned destination without following
 symlinks (the escalation bundle ships externally — a planted link would read
 a read-only mount and exfiltrate its target).
@@ -21,6 +22,7 @@ from collections import Counter
 from pathlib import Path
 
 MAX_REPORT_BYTES = 64 * 1024 * 1024
+RUNNING, TRACE = "running-test.json", "hung-trace.txt"   # D-278, swbp_hung_test
 OUTCOMES = ("passed", "failed", "error", "skipped", "xfailed", "xpassed")
 
 
@@ -35,15 +37,16 @@ def prepare(filename: str = "test-report.json") -> None:
         pass
     fd = cache_fd()
     try:
-        try:
-            os.unlink(filename, dir_fd=fd)
-        except FileNotFoundError:
-            pass
+        for name in (filename, RUNNING, TRACE):
+            try:
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                pass
     finally:
         os.close(fd)
 
 
-def read_report(filename: str = "test-report.json") -> dict:
+def read_cache(filename: str) -> bytes:
     directory = cache_fd()
     try:
         fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -55,28 +58,20 @@ def read_report(filename: str = "test-report.json") -> dict:
             data = stream.read(MAX_REPORT_BYTES + 1)
             if len(data) > MAX_REPORT_BYTES:
                 raise ValueError("report exceeds 64 MiB")
-            result = json.loads(data)
-            if not isinstance(result, dict):
-                raise ValueError("report is not an object")
-            return result
+            return data
     finally:
         os.close(directory)
+
+
+def read_report(filename: str = "test-report.json") -> dict:
+    result = json.loads(read_cache(filename))
+    if not isinstance(result, dict):
+        raise ValueError("report is not an object")
+    return result
 
 
 def copy_report(dest: Path) -> None:
-    directory = cache_fd()
-    try:
-        fd = os.open("test-report.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     dir_fd=directory)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("report must be a regular file with exactly one link")
-            data = stream.read(MAX_REPORT_BYTES + 1)
-            if len(data) > MAX_REPORT_BYTES:
-                raise ValueError("report exceeds 64 MiB")
-    finally:
-        os.close(directory)
+    data = read_cache("test-report.json")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + "." + secrets.token_hex(8) + ".tmp")
     try:
@@ -226,6 +221,45 @@ def skip_tolerated() -> set[str]:
         return {line.strip() for line in Path(path).read_text().splitlines() if line.strip()}
     except OSError:
         return set()
+
+
+def interrupted() -> tuple[str, str]:
+    """(test, what happened) for a run that ended without a report (D-278).
+
+    The sandbox writes both files, so they only explain a run that is already
+    red. `test` is set only when the time limit stopped a single test; a run
+    that was killed for another reason names the last test it started."""
+    try:
+        running = json.loads(read_cache(RUNNING))
+        test, limit = running["test"], running["limit"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", ""
+    if not isinstance(test, str) or type(limit) is not int:
+        return "", ""
+    try:
+        trace = read_cache(TRACE).decode(errors="replace")
+    except (OSError, ValueError):
+        trace = ""
+    if not trace.startswith("Timeout ("):
+        return "", f"the run ended without a report; last started: {test}"
+    lanes = (*build_dirs(), "tests/")
+    frames = [f"{path}:{line}" for path, line in
+              re.findall(rf'File "(?:/work/|{re.escape(os.getcwd())}/)?([^"]+)", line (\d+)', trace)
+              if path.startswith(lanes)]
+    at = f" [at {', '.join(dict.fromkeys(frames[:3]))}]" if frames else ""
+    reason = f"hung: still running after {limit} s, so the run was stopped{at}"
+    return ("" if test.startswith("(") else test), f"{test}: {reason}"
+
+
+def no_report(expected: set[str]) -> int:
+    """In a task's own run a hung frozen test is a failed test, so the coder
+    gets it back like any other. In a milestone verdict it stays "no verdict":
+    the rest of the suite never ran, so no flake rule may accept it."""
+    test, reason = interrupted()
+    cap = os.environ.get("SWBP_MAXFAIL", "0") or "0"
+    if test and cap != "0" and (test in expected or family(test) in expected):
+        return emit(1, f"{test}|MAXFAIL:{cap}", reason)
+    return emit(3, "HUNG_TEST" if test else "NO_REPORT", reason)
 
 
 def stopped_early(tests: list, runner: int) -> int:
@@ -409,9 +443,14 @@ def main() -> int:
         except (OSError, ValueError) as exc:
             return emit(3, "UNSAFE_CACHE", str(exc))
         return 0
+    if sys.argv[1:] == ["interrupted"]:
+        print(interrupted()[1])
+        return 0
     if sys.argv[1:2] == ["redcheck"]:
         try:
             redcheck(sys.argv[2:])
+        except FileNotFoundError as exc:
+            return emit(3, "INVALID_REDCHECK_REPORT", interrupted()[1] or str(exc))
         except (OSError, ValueError, TypeError) as exc:
             return emit(3, "INVALID_REDCHECK_REPORT", str(exc))
         return 0
@@ -424,7 +463,10 @@ def main() -> int:
     try:
         report = read_report()
     except FileNotFoundError:
-        return emit(3, "NO_REPORT")
+        try:
+            return no_report(expected_ids(sys.argv[2:]))
+        except (OSError, ValueError) as exc:
+            return emit(3, "NO_REPORT", str(exc))
     except (OSError, ValueError) as exc:
         return emit(3, "INVALID_REPORT", str(exc))
     try:
