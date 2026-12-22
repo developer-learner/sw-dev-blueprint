@@ -320,7 +320,8 @@ change. Split the responsibilities:
     file's whole change instead (a repair freeze rewriting a brief that did
     not work), label it `(replaces)`, e.g. `### T11 — src/static/app.js
     (replaces)`: the earlier briefs for that file then leave both the plan
-    and the EM's context (D-230).
+    and the EM's context (D-230). Refreeze names every brief that is added to
+    an earlier one and rejects a stack over the limit (D-276).
   - **DAG statement** — the task dependency order, in either or both forms the
     parser accepts (`scripts/validate-plan.py:_parse_delta_dag`): explicit
     `` `A` depends on `B` `` lines (each side a `contracts.files` path in
@@ -331,6 +332,12 @@ change. Split the responsibilities:
     this delta adds must be pinned here as `` `node-id` -> `src/owning/file.py` ``,
     family-granular (D-134), naming the source file whose behavior the test
     observes.
+    A test runs as soon as its stated owner is built, wherever you state the
+    owner (D-273). If it needs a later file, state that dependency or name the
+    later file. When you rewrite an older test, list its last stated owner from
+    the app directory with
+    `python3 <blueprint>/scripts/validate-plan.py --test-owners`; the pin gate
+    also prints it when an owner is missing.
 
 **What refreeze rejects, in one pass (D-269).** Every check runs and every
 finding is printed before the freeze stops, so fix the whole list together.
