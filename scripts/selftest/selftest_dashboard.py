@@ -196,6 +196,13 @@ def test_an_unanswered_escalation_stays(tmp_path, later):
     assert "Waiting for the TPM" in _page(app)[1]
 
 
+def test_an_escalation_for_the_frozen_spec_stays_whatever_its_file_time(tmp_path):
+    """A copied file or a VM clock can date it before the freeze it answers to."""
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 3, 2)
+    assert "Waiting for the TPM" in _page(app)[1]
+
+
 def test_an_escalation_raised_after_a_success_stays(tmp_path):
     app = _app(tmp_path, V3_BUILT)
     _escalate(app, 3, 20)
