@@ -188,6 +188,10 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-272**: Repair notes are read in every reasonable spelling; one that cannot arrive is rejected at refreeze
+- **D-271**: Refreeze compares test ids and table columns in briefs with what contracts and code declare
+- **D-270**: Refreeze rejects any brief, dependency or Task-order step the planner would drop, using the planner's own parsers
+- **D-269**: Every refreeze preflight reports before one final stop; nothing is applied before it
 - **D-268**: A mapped verdict failure that only occurs under full-run load halts red as load-only, not drift; it is never accepted on re-runs
 - **D-267**: A rebuild after a cancel rechecks previously accepted files and recodes only those that fail or that a later freeze touches
 - **D-266**: Changed briefs and repair notes reach the coder even when the file already passes; undeliverable ones are named

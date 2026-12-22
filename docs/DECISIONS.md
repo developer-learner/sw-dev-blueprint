@@ -21,6 +21,53 @@
 
 ## Decisions
 
+## D-272 — 2026-12-22 — Read every spelling of a repair note
+
+Everything v70 lost two repair notes to a leading `- `, and v72 to v85 kept
+notes under a `## Repair strategies` heading. A note is now read with a
+bullet, a number, bold, or no backticks, and a wrapped line belongs to it.
+Every note an earlier spec delivered reads the same. Refreeze rejects a line
+that looks like a note but cannot be read, an empty or second note for one
+file, and a note for a file outside the milestone. The D-260 attempt limits
+are untouched: a note still has to say something new.
+
+## D-271 — 2026-12-22 — Compare names shared between parts before coding
+
+Item 13 of the Everything findings: mismatched test ids and a wrong database
+column reached the coder. Refreeze now compares each brief with
+`contracts.ui` and with declared tables. A locked test id spelled another way
+is rejected; one that nothing knows is a warning. SQL naming a column its
+table lacks, or with unequal columns and values, is rejected. Tables come
+from CREATE and ALTER statements in the source, tests and briefs, and from
+`contracts.schemas` entries with the new optional `table` key. An undeclared
+table gives no signal. The checks read text only and call no model.
+Limit: in the archived M3.5 column failure the brief had every name right and
+the coder bound a value to the wrong column. Only a test catches that.
+
+## D-270 — 2026-12-22 — Reject an instruction the build would ignore
+
+Briefs under a near-miss heading (Vortex v18 and v19, an Everything v94 dry
+run), multi-file brief headings and `->` dependency lines (Everything v64 to
+v66) all froze, then failed at planning or went unread. Refreeze now runs
+`validate-plan.py --check-instructions` with the planner's own parsers and
+rejects any brief, dependency or Task-order step they would drop, naming the
+line and the accepted form. The same work found a parser fault: a hyphen in a
+Task-order label (`T1 (proof-client.js)`) ended the chain, and 16 archived
+freezes planned without an order their spec stated. The whole chain is now
+read. A step without a brief here is placed by its path or unique file name.
+Checked on 386 archived freezes: only the three that caused this are refused.
+
+## D-269 — 2026-12-22 — Report every rejected check in one refreeze
+
+Each preflight stopped the refreeze at its first finding, so one staging could
+cost a failed freeze per mistake. Every preflight now runs, prints its
+findings, and a single stop follows before anything is applied. A check whose
+input is unreadable is skipped and named as NOT CHECKED. No check was relaxed.
+Two checks can only be settled after the apply: a smoke check that already
+passes, and exact parametrized node ids. A rejected staging or `--diff` run
+previews them as warnings; after the apply both report together before the
+rollback, so a second round is rare but possible.
+
 ## D-268 — 2026-12-22 — Tell a load-only failure from spec drift
 
 Everything halted as drift on a docs-only commit: four mapped UI tests failed

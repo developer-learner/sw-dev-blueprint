@@ -332,6 +332,74 @@ change. Split the responsibilities:
     family-granular (D-134), naming the source file whose behavior the test
     observes.
 
+**What refreeze rejects, in one pass (D-269).** Every check runs and every
+finding is printed before the freeze stops, so fix the whole list together.
+These are the rules that have cost failed freezes:
+
+- **Briefs** sit under exactly `## Coder briefs (verbatim)`, one
+  `### T<n> — <file>` block per file. Two files in one heading, a second block
+  for the same file, an empty block, or a `##` or `###` line inside a brief
+  (code samples included) is rejected. Use `####` inside a brief (D-270).
+- **Dependencies** use one of the two DAG forms above. `T2 -> T1` bullets and
+  `T2 depends on T1` are rejected. A Task-order step with no brief in this
+  delta needs its path: `T1 (src/store.py)` (D-270).
+- **Repair notes** go outside the briefs, one per file, with the text after the
+  colon on the same line (D-272).
+- **Acceptance criteria:** give a new behavior a new AC id. If the id you add is
+  already cited by a test you are not restaging, S6 rejects it: restage that
+  test or pick an unused id. To restate an existing AC, keep its frozen id.
+- **Smoke checks** must fail before the code exists. A command the current tree
+  already passes gates nothing and is rejected after the apply (M35);
+  `--diff` warns about it first.
+- **UI tests** find elements only by a testid locked in `contracts.ui`, staged
+  in the same freeze (INV-4). Spell it the same way in the brief (D-271).
+- **SQL in a brief** uses column names the table declares, with one value per
+  column. For a table with no CREATE statement yet, add `"table": "<name>"` to
+  its `contracts.schemas` entry to have the names checked (D-271).
+
+A minimal `ERD-DELTA.md` that satisfies them (`contracts.ui` locks
+`note-count`, and `AC-7` is new):
+
+```markdown
+# ERD delta v5
+
+## Changed acceptance criteria
+
+- AC-7: WHEN a note is saved, the page SHALL show the new note count.
+
+## Superseded acceptance criteria
+
+None.
+
+## Changed files
+
+- `src/store.py`
+- `src/static/notes.js`
+
+Repair strategy for `src/static/notes.js`: read the count from the save response, not from the page
+
+## Test-to-file mapping
+
+- `tests/test_store.py::test_count` -> `src/store.py`
+- `tests/test_ui.py::test_count_shown` -> `src/static/notes.js`
+
+## Coder briefs (verbatim)
+
+### T1 — src/store.py (count)
+
+Add `count_notes() -> int`, using `SELECT id FROM notes`. Self-verify: a new
+database gives 0.
+
+### T2 — src/static/notes.js (show the count)
+
+After a save, write the returned count into `data-testid="note-count"`.
+Self-verify: saving one note shows 1.
+
+## DAG
+
+Task order: T1 (store.py) -> T2 (notes.js)
+```
+
 When these three sections are complete for every file in the inventory — a
 verbatim brief per file, a DAG statement, and an ownership pin for every new
 milestone node-id — the plan is fully determined: the orchestrator transcribes

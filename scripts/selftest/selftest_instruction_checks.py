@@ -263,6 +263,18 @@ def test_valid_specs_stay_valid(check):
     assert r.returncode == 0, r.stderr
 
 
+def test_the_tpm_role_example_is_accepted(check):
+    guide = (SCRIPTS.parent / "docs/TPM-ROLE.md").read_text()
+    example = guide.split("```markdown\n# ERD delta", 1)[1].split("\n```\n", 1)[0]
+    r = check("# ERD delta" + example, {
+        "files": ["src/store.py", "src/static/notes.js"], "entry_points": [],
+        "ui": [{"id": "ui:count", "testid": "note-count", "description": "count"}]},
+        tests="CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)")
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert "2 brief(s), 1 dependency edge(s)" in r.stdout
+    assert rh.directed_files("# ERD delta" + example) == {"src/static/notes.js"}
+
+
 def test_findings_do_not_depend_on_hash_order(check):
     text = brief("INSERT INTO devices(zeta,alpha,mid) VALUES (?,?)").replace(
         "Page.", 'data-testid="b-x" data-testid="a-x" data-testid="sync_reveal_key"')

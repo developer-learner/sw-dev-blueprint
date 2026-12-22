@@ -19,6 +19,13 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**2026-12-22, pre-build validation** (branch `feat/pre-build-validation`, not
+yet merged). D-269 to D-272 close P2 items 8, 13, 15, 17 and 18. Refreeze
+reports every problem in one pass and rejects instructions a build would
+ignore. Verified by the full selftest suite, 386 archived freezes and simulated
+milestones in the dev VM, not by a live app milestone. An app gets this at its
+next milestone, when its builder pin moves.
+
 **2026-12-22.** PR #17 (`fix/reliability-p1`) holds D-265 to D-268: milestone
 detection, delivery of corrected instructions, rebuilds after a cancel and
 load-only failures. It closes the last P1 backlog items (19 and 23).
