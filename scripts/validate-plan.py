@@ -3633,8 +3633,8 @@ def cmd_diagnosis(path):
 # ---------------------------------------------------------------------------
 def _closure_needs(tasks, contracts):
     """[(task_id, frozenset(owner_ids the task's closure must gain))] for every
-    mapped test whose route/import/browser closure is unsatisfied. Mirrors the
-    validate() closure checks (route ~L497, import ~L562, browser D-64 ~L603)."""
+    edge validate() would reject the plan for lacking: a mapped test's route or
+    import, a file the brief names, or one final task for browser tests (D-64)."""
     deps_of = {t["id"]: set(t.get("depends_on", [])) for t in tasks}
 
     def ancestors(tid):
@@ -3746,6 +3746,7 @@ def _closure_needs(tasks, contracts):
         return False
 
     needs = []
+    browser = False
     for t in tasks:
         closure = {t["id"]} | ancestors(t["id"])
         test_files = {n.split("::")[0] for n in t.get("tests", [])}
@@ -3759,8 +3760,22 @@ def _closure_needs(tasks, contracts):
                 owner = module_owner[mod]
                 if owner not in closure:
                     needs.append((t["id"], frozenset({owner})))
-        if closure != all_ids and any(is_browser(tf) for tf in test_files):
-            needs.append((t["id"], frozenset(all_ids - closure)))
+        browser = browser or any(is_browser(tf) for tf in test_files)
+        for other in tasks:
+            if (other["id"] not in closure and isinstance(t.get("brief"), str)
+                    and other["file"] in t["brief"]):
+                needs.append((t["id"], frozenset({other["id"]})))
+    # D-64 needs one final task: validate() moves unpinned browser tests to it.
+    # Only when the DAG has several ends does an order have to be added, and
+    # then the task that already runs last waits for the other ends. Making the
+    # tested task wait instead scheduled sync-keystore.js after the service
+    # worker that precaches it (Everything M2.2, D-274). Settle the edges above
+    # first: they can remove an end or change which task is last.
+    order = toposort(tasks)
+    if browser and not needs and order:
+        ends = all_ids - {d for deps in deps_of.values() for d in deps}
+        if len(ends) > 1:
+            needs.append((order[-1], frozenset(ends - {order[-1]})))
     return needs
 
 
@@ -3795,7 +3810,7 @@ def _repair_apply(tasks, needs_fn):
 
 def cmd_repair_closures(plan_path=None):
     """Best-effort closure auto-repair. Adds the depends_on edges the
-    route/import/browser closure checks would otherwise reject on (when
+    route/import/brief/browser checks would otherwise reject on (when
     acyclic), writes the repaired plan, and prints each edge added. Exit 0
     always — validate() is the authority and runs after."""
     p = Path(plan_path) if plan_path else PLAN
