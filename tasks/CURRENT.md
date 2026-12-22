@@ -19,13 +19,13 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-22.** Branch `fix/reliability-p1` holds D-265 to D-268: milestone
+**2026-12-22.** PR #17 (`fix/reliability-p1`) holds D-265 to D-268: milestone
 detection, delivery of corrected instructions, rebuilds after a cancel and
-load-only failures. It closes the last P1 backlog items (19 and 23). Not yet
-merged. Verified by the full selftest suite and by simulated milestones in the
+load-only failures. It closes the last P1 backlog items (19 and 23).
+Verified by the full selftest suite and by simulated milestones in the
 dev VM (build, merge, second milestone, cancel, repair freeze, rebuild), not by
-a live app milestone. After merging, update the VM's Blueprint checkout, which
-is still at PR #12. Vortex's leftover checkpoint then archives itself at its
+a live app milestone. Update the VM's Blueprint checkout after each merge;
+it had stayed at PR #12. Vortex's leftover checkpoint then archives itself at its
 next freeze.
 Two older branches are not on main: `feat/vortex-seat-identity` (D-243) and
 `fix/verification-gaps`, whose D-244 to D-248 landed separately in PR #8.
