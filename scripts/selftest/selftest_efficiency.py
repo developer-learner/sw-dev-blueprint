@@ -5,6 +5,7 @@ the rechecks through the shipped build loop with scripted test results.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -211,10 +212,84 @@ def test_a_document_the_code_may_read_still_needs_one(candidate, reader):  # noq
     assert status(candidate) == "stale"
 
 
-def test_a_changed_builder_still_needs_one(ready):
-    write(ready, docs__guide_md="new\n")
-    commit(ready, "docs: guide")
-    assert status(ready) == "ready" and status(ready, plane="b" * 40) != "ready"
+def files(repo, *versions):
+    """Commit each version of the files in turn; the first one is verified."""
+    for n, version in enumerate(versions):
+        for name, text in version.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        commit(repo, f"docs: {n}")
+        if n == 0:
+            finish(repo, observe(repo))
+            assert status(repo) == "ready"
+
+
+def test_code_under_docs_is_code(candidate):  # noqa: F811
+    """The independent review's case: the app breaks and readiness said ready."""
+    files(candidate, {"docs/helper.py": "VALUE = 1\n", "app.py": "from docs.helper import VALUE\n"},
+          {"docs/helper.py": "OTHER = 1\n"})
+    assert status(candidate) == "stale"
+
+
+@pytest.mark.parametrize("name", [
+    "docs/tool.py", "docs/a/conftest.py", "docs/build.sh", "docs/app.js", "docs/data.json", "docs/page.html",
+    "docs/conf.yml", "docs/Makefile", "docs/test_examples.txt", "docs/logo.svg", "docs/guide.mdx",
+    "docs/guide.MD", "docs/.env", "tasks/run.py", "tasks/deep/note.md", "notes.txt", "src/guide.md"])
+def test_only_markdown_is_documentation(candidate, name):  # noqa: F811
+    files(candidate, {name: "one\n"}, {name: "two\n"})
+    assert status(candidate) == "stale"
+
+
+HELPER = "from pathlib import Path\ndef get(n):\n    return (Path(__file__).parent / n).read_text()\n"
+
+
+@pytest.mark.parametrize("others", [
+    {"docs/helper.py": HELPER, "app.py": "from docs.helper import get\n"},
+    {"docs/helper.py": HELPER, "app.py": "import json, docs.helper\n"},
+    {"docs/helper.py": HELPER, "app.py": "m = __import__('docs.helper')\n"},
+    {"docs/helper.py": "T = open('guide.md').read()\n"},
+    {"app.py": "def f(n):\n    return open(f'docs/{n}.txt')\n"},
+    {"app.py": "def f(n):\n    return open('../docs/g' + n)\n"},
+    {"app.py": "def f(d, n):\n    return open(f'{d}/{n}.md')\n"},
+    {"app.py": 'def f():\n    """\n    >>> open("docs/guide.md").read()\n    """\n'},
+    {"app.py": "def f(d):\n    return list(d.rglob('*'))\n"},
+    {"app.js": "const f = n => fetch(`docs/${n}`)\n"},
+    {"mkdocs.yml": "site_name: x\n"}, {"docs/.nojekyll": ""}])
+def test_a_hidden_way_to_read_a_document_still_needs_one(candidate, others):  # noqa: F811
+    files(candidate, {"docs/guide.md": "one\n", **others}, {"docs/guide.md": "two\n"})
+    assert status(candidate) == "stale"
+
+
+@pytest.mark.parametrize("target", ["../docs/guide.md", "../docs"])
+def test_a_link_from_the_code_to_a_document_still_needs_one(candidate, target):  # noqa: F811
+    (candidate / "src").mkdir()
+    (candidate / "src/help").symlink_to(target)
+    files(candidate, {"docs/guide.md": "one\n"}, {"docs/guide.md": "two\n"})
+    assert status(candidate) == "stale"
+
+
+def test_ordinary_mentions_do_not_cost_a_run(candidate):  # noqa: F811
+    """Another file in the folder, a Markdown link, a CSS class, a comment."""
+    (candidate / "AGENTS.md").symlink_to("CLAUDE.md")
+    files(candidate, {"docs/guide.md": "one\n", "docs/mock.html": "<p>", "CLAUDE.md": "one\n",
+                      "app.js": "// see docs/mock.html.\n", "app.css": ".bubble .md p { margin: 0 }\n",
+                      "app.py": "x = {'tasks': 1}  # docs/guide.md\nfor f in d.rglob('*.py'):\n    pass\n"},
+          {"docs/guide.md": "two\n", "CLAUDE.md": "two\n"})
+    assert status(candidate) == "ready"
+
+
+def test_a_changed_builder_still_needs_one(candidate, tmp_path_factory):  # noqa: F811
+    """Without an app pin only the recorded identity can notice either change."""
+    (candidate / ".swbp").unlink()
+    files(candidate, {"docs/guide.md": "one\n"}, {"docs/guide.md": "two\n"})
+    assert status(candidate) == "ready" and status(candidate, plane="b" * 40) == "stale"
+    plane = tmp_path_factory.mktemp("plane")
+    shutil.copytree(SCRIPTS, plane / "scripts", ignore=shutil.ignore_patterns(".approved", "selftest", "__pycache__"))
+    for recipe, expected in (((SCRIPTS.parent / "Containerfile").read_text(), "ready"), ("FROM other\n", "stale")):
+        (plane / "Containerfile").write_text(recipe)
+        out = subprocess.run([sys.executable, str(plane / "scripts/readiness.py"), "show", "--json"], cwd=candidate,
+                             capture_output=True, text=True, env={**os.environ, "SWBP_PLANE_SHA": PLANE}).stdout
+        assert json.loads(out)["status"] == expected
 
 
 def test_a_published_docs_site_a_link_and_a_move_out_of_src_still_need_one(ready):
@@ -265,6 +340,16 @@ def test_a_scoped_verdict_that_ran_everything_is_ready(candidate):  # noqa: F811
     assert status(candidate) == "ready"
     finish(candidate, observe_scoped(candidate))
     assert status(candidate) == "full-run-needed"
+
+
+def test_a_scoped_verdict_is_not_judged_as_a_full_one(candidate):  # noqa: F811
+    """Without the whole app's type check: no clean mark, no mutation probes."""
+    write(candidate, **{"scripts__.approved__contracts.json": json.dumps({"critical_mutations": [
+        {"file": "app.py", "find": "1", "replace": "2", "test": NODE + "[one]"}]})})
+    commit(candidate, "critical test")
+    observe_scoped(candidate)
+    record = json.loads((candidate / ".measurement/readiness.json").read_text())["record"]
+    assert record["clean"] is False and "mutations" not in record
 
 
 def test_the_report_must_prove_the_whole_suite(candidate):  # noqa: F811

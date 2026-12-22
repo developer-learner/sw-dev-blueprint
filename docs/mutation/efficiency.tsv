@@ -7,10 +7,7 @@ scripts/test-verdict.py	and (test in expected or family(test) in expected):	and 
 scripts/test-verdict.py	        for name in (filename, RUNNING, TRACE):	        for name in (filename,):	old hang record survives
 scripts/readiness.py	            if whole_suite:	            if False:	whole-suite verdict still scoped
 scripts/readiness.py	        if data["clean"]:	        if True:	partial verdict recorded as full
-scripts/readiness.py	        if pattern.search(_code(file)):	        if False:	document the code reads is ignored
 scripts/readiness.py	if {old_mode, new_mode} - {"000000", "100644"}:	if False:	link accepted as a document
-scripts/readiness.py	for n in ("index.html", "CNAME", "_config.yml"))	for n in ())	published docs site accepted
-scripts/readiness.py	if not (path.startswith("docs/") or re.fullmatch(r"(?:tasks/)?[^/]+\.md", path)):	if False:	code change accepted as documentation
 scripts/orchestrate.sh	sys.exit(any(family(n) in names or n.split("::")[0] in files for n in sys.argv[2:]))	sys.exit(0)	tests this freeze changed wait
 scripts/orchestrate.sh	  if [ "$TESTS_RC" -ne 0 ]; then recheck_alone; return 1; fi	  :	red group accepted
 scripts/orchestrate.sh	  if verdict_covers_deferred; then accept_deferred; break; fi	  accept_deferred; break	uncovered rechecks accepted
@@ -19,3 +16,14 @@ scripts/orchestrate.sh	  if ! deferred_types; then recheck_alone; continue; fi	 
 scripts/orchestrate.sh	        printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"	        :	killed run forgets the recheck
 scripts/orchestrate.sh	RED_VERDICT_HEAD=$(git rev-parse HEAD)	RED_VERDICT_HEAD=""	first red verdict discarded
 scripts/orchestrate.sh	[ "$WHOLE_SUITE" = 1 ] && [ "$TESTS_RC" -eq 0 ] && types_only	[ "$WHOLE_SUITE" = 1 ] && [ "$TESTS_RC" -eq 0 ]	full run without whole-app types
+scripts/readiness.py	(data["scope"] != "scoped" or whole_suite) and runner in (0, 1)	True and runner in (0, 1)	partial verdict judged as full
+scripts/readiness.py	if k != "tree"):	if False):	builder or image change accepted
+scripts/readiness.py	        if not DOCUMENT.fullmatch(path):   # anything else may be code	        if False:	code change accepted as documentation
+scripts/readiness.py	(?:docs/(?:[^/]+/)*|tasks/)?[^/]+\.md")	(?:docs/(?:[^/]+/)*|tasks/)?[^/]+")	any file type is documentation
+scripts/readiness.py	tracked.intersection(DOCS_SITE)	False	published docs site accepted
+scripts/readiness.py	if named.search(code) or MAY_READ_DOCUMENTS.search(code):	if MAY_READ_DOCUMENTS.search(code):	document the code names is ignored
+scripts/readiness.py	if named.search(code) or MAY_READ_DOCUMENTS.search(code):	if named.search(code):	hidden read is ignored
+scripts/readiness.py	.rstrip(".") not in tracked:	.rstrip(".") not in tracked and False:	folder mention is ignored
+scripts/readiness.py	                if not DOCUMENT.fullmatch(path):	                if False:	link from the code is ignored
+scripts/readiness.py	or path.startswith((".githooks/", ".swbp-evidence/"))	or path.startswith(("docs/", ".githooks/", ".swbp-evidence/"))	code inside docs/ is not searched
+scripts/readiness.py	 and ">>>" not in n.value.value	 and True	docstring example is ignored
