@@ -130,20 +130,69 @@ def test_llm_call_records_tokens_latency_without_prompt(tmp_path: Path):
         assert "prompt_tokens=42" in meta_text
         assert "completion_tokens=11" in meta_text
         assert "total_tokens=53" in meta_text
-        assert "ttft_ms=18.5" in meta_text
+        assert "prompt_ms=18.5" in meta_text
+        assert "ttft_ms=\n" in meta_text
         assert "latency_ms=" in meta_text
 
         rec = json.loads(telemetry.read_text().strip())
         assert rec["prompt_tokens"] == 42
         assert rec["completion_tokens"] == 11
         assert rec["total_tokens"] == 53
-        assert rec["ttft_ms"] == 18.5
+        assert rec["prompt_ms"] == 18.5
+        assert rec["ttft_ms"] is None
         assert rec["outcome"] == "ok"
         assert rec["model"] == "mock-coder-v1"
         raw = telemetry.read_text()
         assert "SECRET_SYSTEM_PROMPT" not in raw
         assert "SECRET_USER_PROMPT" not in raw
         assert "OK_REPLY" not in raw
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_llm_call_records_explicit_ttft_when_provided(tmp_path: Path):
+    def ok_response():
+        return 200, {
+            "id": "chatcmpl-ttft",
+            "model": "mock-coder-v1",
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {"content": "OK"},
+            }],
+            "timings": {"prompt_ms": 12.0, "ttft_ms": 25.5},
+        }
+
+    server, port = _start_mock_server(ok_response)
+    try:
+        sys_prompt = tmp_path / "sys.md"
+        sys_prompt.write_text("sys")
+        meta = tmp_path / "ttft.meta"
+        telemetry = tmp_path / "ttft.jsonl"
+        env = os.environ.copy()
+        env.update({
+            "HOME": str(tmp_path),
+            "SWBP_CODER_MODEL": "mock-coder-v1",
+            "SANDBOX_LLM_HOST": "127.0.0.1",
+            "SANDBOX_LLM_PORT": str(port),
+            "SWBP_LLM_META_OUT": str(meta),
+            "SWBP_LLM_TELEMETRY_OUT": str(telemetry),
+        })
+        proc = subprocess.run(
+            [str(SCRIPTS / "llm-call.sh"), "coder", str(sys_prompt)],
+            input="hello",
+            text=True,
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        meta_text = meta.read_text()
+        assert "prompt_ms=12.0\n" in meta_text
+        assert "ttft_ms=25.5\n" in meta_text
+        rec = json.loads(telemetry.read_text().strip())
+        assert rec["prompt_ms"] == 12.0
+        assert rec["ttft_ms"] == 25.5
     finally:
         server.shutdown()
         server.server_close()

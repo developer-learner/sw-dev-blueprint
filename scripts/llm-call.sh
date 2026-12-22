@@ -111,7 +111,8 @@ def _extract_tokens(resp: dict | None) -> tuple[str, str, str]:
     return _val("prompt_tokens"), _val("completion_tokens"), _val("total_tokens")
 
 
-def _extract_ttft_ms(resp: dict | None) -> str:
+def _extract_prompt_ms(resp: dict | None) -> str:
+    """Return server-reported prompt-processing time in ms when available."""
     if not isinstance(resp, dict):
         return ""
     timings = resp.get("timings")
@@ -119,6 +120,18 @@ def _extract_ttft_ms(resp: dict | None) -> str:
         v = timings.get("prompt_ms")
         if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
             return f"{v:.1f}"
+    return ""
+
+
+def _extract_ttft_ms(resp: dict | None) -> str:
+    """Return actual TTFT in ms only when explicitly reported; never alias prompt_ms."""
+    if not isinstance(resp, dict):
+        return ""
+    for container in (resp, resp.get("timings"), resp.get("usage")):
+        if isinstance(container, dict):
+            v = container.get("ttft_ms")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                return f"{v:.1f}"
     return ""
 
 
@@ -132,6 +145,7 @@ def write_telemetry(
     served_model = (resp.get("model") or "") if isinstance(resp, dict) else ""
     call_id = (resp.get("id") or "") if isinstance(resp, dict) else ""
     prompt_tokens, completion_tokens, total_tokens = _extract_tokens(resp)
+    prompt_ms = _extract_prompt_ms(resp)
     ttft_ms = _extract_ttft_ms(resp)
     if meta_out:
         try:
@@ -142,6 +156,7 @@ def write_telemetry(
                 f.write(f"outcome={outcome}\n")
                 f.write(f"finish_reason={finish_reason}\n")
                 f.write(f"latency_ms={latency_ms}\n")
+                f.write(f"prompt_ms={prompt_ms}\n")
                 f.write(f"ttft_ms={ttft_ms}\n")
                 f.write(f"prompt_tokens={prompt_tokens}\n")
                 f.write(f"completion_tokens={completion_tokens}\n")
@@ -158,6 +173,7 @@ def write_telemetry(
             "outcome": outcome,
             "finish_reason": finish_reason or None,
             "latency_ms": latency_ms,
+            "prompt_ms": float(prompt_ms) if prompt_ms else None,
             "ttft_ms": float(ttft_ms) if ttft_ms else None,
             "prompt_tokens": int(prompt_tokens) if prompt_tokens else None,
             "completion_tokens": int(completion_tokens) if completion_tokens else None,

@@ -319,8 +319,20 @@ def test_llm_call_meta_sidecar_written_only_when_requested(tmp_path):
             input="hi", capture_output=True, text=True, env=env)
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "HELLO"
-        assert meta.read_text() == \
+        assert meta.read_text().startswith(
             "model=served-by-server\ncall_id=chatcmpl-test123\n"
+        )
+        meta_fields = dict(
+            line.split("=", 1) for line in meta.read_text().splitlines() if "=" in line
+        )
+        assert meta_fields["model"] == "served-by-server"
+        assert meta_fields["call_id"] == "chatcmpl-test123"
+        assert meta_fields["outcome"] == "ok"
+        assert "latency_ms" in meta_fields
+        assert "prompt_ms" in meta_fields
+        assert "prompt_tokens" in meta_fields
+        assert "completion_tokens" in meta_fields
+        assert "ttft_ms" in meta_fields
         # unset -> no file, same successful call
         env.pop("SWBP_LLM_META_OUT")
         r = subprocess.run(
