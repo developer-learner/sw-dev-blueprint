@@ -1,0 +1,14 @@
+scripts/dashboard.py	    elif escalation_outstanding(st):	    elif st.escalation:	any leftover escalation asks for the TPM
+scripts/dashboard.py	    elif escalation_outstanding(st):	    elif False:	a genuine escalation is hidden
+scripts/dashboard.py	        return version > st.version	        return True	an answered escalation stays
+scripts/dashboard.py	        return version > st.version	        return False	an escalation for a newer spec is hidden
+scripts/dashboard.py	    if state is None or (version is not None and state.kind == "freeze"):	    if state is None:	a same-spec escalation is judged by file time
+scripts/dashboard.py	        return st.escalation.stat().st_mtime >= state.when	        return False	an escalation raised after a success is hidden
+scripts/dashboard.py	        return st.escalation.stat().st_mtime >= state.when	        return True	a success never closes an escalation
+scripts/dashboard.py	    return ended >= state.when if state.kind == "freeze" else ended - ran > state.when	    return True	an old failure stays
+scripts/dashboard.py	    return ended >= state.when if state.kind == "freeze" else ended - ran > state.when	    return ended >= state.when	the run that landed the success reads as failed
+scripts/dashboard.py	    return ended >= state.when if state.kind == "freeze" else ended - ran > state.when	    return ended - ran > state.when	a failure right after a freeze is hidden
+scripts/dashboard.py	    elif newest and newest.kind == "success" and not failed:	    elif newest and newest.kind == "success":	a failure after a success is hidden
+scripts/dashboard.py	    elif milestone_state(st):	    elif False:	an unrecorded end reads as not started
+scripts/dashboard.py	 and a["stage"] != "Built":	:	an old failure explains a finished build
+scripts/dashboard.py	"waiting", "the TPM has to answer first"	"stuck", "waiting for a person"	the TPM is shown as a person
