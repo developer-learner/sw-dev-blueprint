@@ -20,7 +20,9 @@ The re-runs are evidence, not proof, and the cases below pin both sides:
 
 import json
 import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,14 +39,16 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
 shift
 case "$1" in
   mypy) exit 0 ;;
-  pytest) shift; PYTHONPATH="{plugins}${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m pytest "$@" ;;
+  pytest) shift; PYTHONPATH="{plugins}${PYTHONPATH:+:$PYTHONPATH}" exec {python} -m pytest "$@" ;;
   *) exec "$@" ;;
 esac
 """
 # D-232: acceptance runs load the builder's read-only pytest plugins; the
 # real sandbox puts them on PYTHONPATH, so the stand-in does too.
+# The interpreter running this suite has pytest; the host's `python3` may not.
 SANDBOX = SANDBOX.replace(
-    "{plugins}", str(Path(__file__).resolve().parents[1] / "pytest_plugins"))
+    "{plugins}", str(Path(__file__).resolve().parents[1] / "pytest_plugins")
+).replace("{python}", shlex.quote(sys.executable))
 
 DRIVER = r"""set -euo pipefail
 cd "$1"
