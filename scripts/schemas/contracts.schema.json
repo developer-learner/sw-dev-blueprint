@@ -96,6 +96,10 @@
       "type": "object",
       "description": "Field name -> type, as locked by the TPM."
      },
+     "table": {
+      "type": "string",
+      "description": "Optional: the database table these fields are the columns of (D-271). SQL in a coder brief that names another column of it is rejected at refreeze."
+     },
      "file": {
       "type": "string",
       "pattern": "^src/.*\\.py$",

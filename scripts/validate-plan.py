@@ -93,6 +93,12 @@ Modes:
                                             D-261 refreeze gate: every verbatim
                                             coder brief fits MAX_BRIEF_CHARS;
                                             exit 0/1 naming each oversized brief.
+  validate-plan.py --check-instructions ERD CONTRACTS TESTS_DIR
+                                            D-270..D-272 refreeze gate: every brief,
+                                            dependency and repair note is in a form
+                                            the build reads, and test ids and table
+                                            columns in briefs match what is declared;
+                                            exit 0/1 naming every problem.
   validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
@@ -2680,6 +2686,48 @@ def cmd_check_brief_lengths(erd_path):
         fail(errs)
 
 
+def cmd_check_instructions(erd_path, contracts_path, tests_dir):
+    """Refreeze gate (D-269..D-272): report every staged instruction the build
+    would drop or could not satisfy, all at once. `tests_dir` is the suite as
+    this freeze leaves it; a table its fixtures create is a declaration."""
+    from instruction_checks import (
+        brief_errors, column_errors, dag_errors, declared_columns, source_testids,
+        testid_findings)
+    from repair_history import note_errors
+
+    text = Path(erd_path).read_text()
+    contracts = load_json(Path(contracts_path), "contracts")
+    briefs = _parse_brief_blocks(text)
+    active = open_milestone_deltas()
+    inventory = set(contracts.get("files", []))
+    if active:
+        inventory.update(active_inventory_files(active, contracts))
+    edges, unplaced, spans = _read_delta_dag(text, briefs)
+    errors = brief_errors(text, _BRIEF_RE, inventory, contracts.get("no_edit_files", []))
+    errors += dag_errors(text, briefs, edges, spans, unplaced, inventory)
+    errors += note_errors(text, inventory)
+    files = [path for tree in (tests_dir, *build_dir().split())
+             for path in sorted(Path(tree).rglob("*"))
+             if path.is_file() and path.suffix in
+             {".py", ".js", ".mjs", ".html", ".sql", ".swift"}]
+    tables = declared_columns(
+        [path.read_text(errors="ignore") for path in files]
+        + [brief for _, brief in briefs.values()], contracts.get("schemas"))
+    errors += column_errors(briefs, tables)
+    locked = {entry["testid"] for entry in contracts.get("ui", [])
+              if isinstance(entry, dict) and isinstance(entry.get("testid"), str)}
+    unlocked, warnings = testid_findings(
+        briefs, locked, source_testids(p for p in files if Path(tests_dir) not in p.parents))
+    for warning in warnings:
+        print(f"WARNING: {warning}", file=sys.stderr)
+    for error in [*errors, *unlocked]:
+        print(f"INSTRUCTION FAIL: {error}", file=sys.stderr)
+    if errors or unlocked:
+        sys.exit(1)
+    print(f"instructions ok: {len(briefs)} brief(s), "
+          f"{sum(map(len, edges.values()))} dependency edge(s) read")
+
+
 # D-262: one statement may list several dependencies. The first edge alone
 # used to match, silently dropping the rest (Everything M3.5).
 _DAG_DEPENDS_RE = re.compile(
@@ -2967,13 +3015,39 @@ def preview_synthesis_pins(root, contracts_path, erd, *files):
     preview_ownership(delta, contracts, current, version, body)
 
 
-def preview_ownership(delta, contracts, current, version, body, runtime_only=False):
+def preview_boundaries(root, contracts_path):
+    """Advisory only (D-269): the D-248 check needs collected node-ids, which
+    exist after the apply. Static ids carry no parameter cases, so a critical
+    mutation's case is taken on trust when its test function exists."""
+    from refreeze_delta import static_nodeids
+
+    contracts = load_json(Path(contracts_path), "preview contracts")
+    current = static_nodeids(Path(root))
+    families = {_id_family(n) for n in current}
+    mutations = contracts.get("critical_mutations", [])
+    cases = {m["test"] for m in mutations if isinstance(m, dict)
+             and isinstance(m.get("test"), str) and _id_family(m["test"]) in families
+             } if isinstance(mutations, list) else set()
+    already = set(_boundary_errors(contracts))      # the spec preflight's findings
+    for error in _boundary_errors(contracts, current | cases):
+        if error not in already:
+            print(f"WARNING: the apply will reject this: {error}", file=sys.stderr)
+
+
+def open_milestone_deltas(version=None):
+    """Delta files frozen since the last completed spec, oldest first."""
+    if version is None:
+        version = int(VERSION.read_text()) if VERSION.exists() else 0
     ledger = Path(".pipeline-completions.json")
     baseline = 0
     if ledger.exists():
         baseline = max(map(int, load_json(ledger, "completion ledger")["specs"]), default=0)
     paths = [APPROVED / f"DELTA-v{i}.json" for i in range(baseline + 1, version + 1)]
-    paths = [p for p in paths if p.is_file()]
+    return [p for p in paths if p.is_file()]
+
+
+def preview_ownership(delta, contracts, current, version, body, runtime_only=False):
+    paths = open_milestone_deltas(version)
     history = active_erd_delta_texts(paths) if paths else []
     ownership = synthesis_ownership([delta], contracts, history + [(None, body)], current)
     inventory = set(contracts.get("files", []))
@@ -3778,6 +3852,9 @@ def main(argv):
         if errors:
             fail(errors)
         return
+    if argv[:1] == ["--preview-boundaries"] and len(argv) == 3:
+        preview_boundaries(argv[1], argv[2])
+        return
     if argv[:1] == ["--preview-collected-pins"]:
         version = int(argv[1])
         delta = load_json(APPROVED / f"DELTA-v{version}.json", "frozen delta")
@@ -3886,6 +3963,9 @@ def main(argv):
         return
     if argv[0] == "--check-brief-lengths" and len(argv) == 2:
         cmd_check_brief_lengths(argv[1])
+        return
+    if argv[0] == "--check-instructions" and len(argv) == 4:
+        cmd_check_instructions(*argv[1:])
         return
     if argv[0] == "--spec-preflight" and len(argv) == 3:
         spec_preflight(argv[1], argv[2])
