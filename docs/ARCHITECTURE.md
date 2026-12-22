@@ -189,7 +189,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
 - **D-280**: Rechecks of accepted files share one test run, or the milestone verdict; red means each is rechecked alone
-- **D-279**: A verdict that ran every frozen test counts as a full run; documentation-only commits keep readiness
+- **D-279**: A verdict that ran every frozen test counts as a full run; a commit that changes only Markdown no code can reach keeps readiness
 - **D-278**: One test may take 300 s; a hung test ends the run and is named
 - **D-277**: A locked file reached only through a dependency is rechecked, not re-planned
 - **D-276**: Refreeze names stacked briefs and rejects a stack too long to build; the one-file path delivers all of them

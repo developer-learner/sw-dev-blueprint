@@ -473,12 +473,14 @@ report (verified against its digest and spec version), and transfers
 results and any VM-side legacy disposition. When inputs change after a
 verified build, `readiness` reports `stale` along with the changed files,
 still-valid evidence (including actual mutation detection counts), and what
-needs rerunning. Commits that change only documentation (`docs/`, and Markdown
-at the top level or in `tasks/`) keep the result, and the ready message lists
-the files. This does not apply when code, tests, contracts or build settings
-name the file or its folder, or when `docs/` holds a published site (D-279). A
-path that code builds from parts at run time is not detected, so run the full
-suite after editing a document your app loads that way.
+needs rerunning. Commits that change only Markdown (under `docs/`, at the top
+level or in `tasks/`) keep the result, and the ready message lists the files.
+Any other file type in those folders needs a new full run. So does Markdown that
+code may reach: named by another tracked file, linked, found by a recursive
+folder search, or part of a built docs site (D-279). When in doubt the answer is
+`stale`. A path that comes from outside the repository, such as a setting on one
+machine, is not detected, so run the full suite after editing a document your
+app loads that way.
 Keep `.measurement/` ignored. The identity covers the pinned
 builder, tracked files and modes except `tasks/CURRENT.md` and the two pipeline
 ledgers, frozen manifest, and sandbox recipe tag. It does not attest to ignored

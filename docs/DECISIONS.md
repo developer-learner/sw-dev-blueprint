@@ -42,14 +42,21 @@ Two cases forced a full run that proved nothing new. A milestone verdict could
 run every frozen test and still count as partial (Everything v62, 8 mapped plus
 208 dependent tests, all 216). It now counts as full when the report shows a
 clean pass of every frozen test and the whole app type-checks. And a commit
-that changes only documentation no longer expires the result. Documentation is
-`docs/`, and Markdown at the top level or in `tasks/`. It is not exempt when
-code, tests, contracts or build settings name the file or its folder, or search
-the project root, when `docs/` holds a published site, or when anything else
-changed. A path that code assembles from parts at run time is not recognised.
-Replayed on past documentation commits: 49 of 52 in Everything and 51 of 56 in
-Vortex would have needed no new run.
-**Do not suggest:** exempting other folders by name. Code may read them.
+that changes only documentation no longer expires the result.
+Documentation is Markdown, and only Markdown: at the top level, in `tasks/`, or
+anywhere under `docs/`. The first version exempted every file under `docs/`. An
+independent review broke an app by changing `docs/helper.py`, which the app
+imports, and readiness still said ready. Location does not make a file a
+document. A Markdown file is not exempt either when anything suggests that code
+can reach it: its name or folder in any other tracked file (code inside `docs/`
+included), a path or `.md` name built at run time, an import from the folder, a
+link, a recursive search of any folder, or a built docs site. Every uncertain
+case asks for the full run. A path that arrives from outside the repository is
+not recognised.
+The cost is measured: of 52 past documentation commits in Everything, 38 need no
+new run. Vortex and Testchat search folders recursively, so theirs still do.
+**Do not suggest:** adding file types or folders for convenience. pytest runs
+`test*.txt` as doctests, and an SVG or HTML file may be served.
 
 ## D-278 — 2026-12-22 — A hung test is stopped and named
 
