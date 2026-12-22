@@ -680,10 +680,19 @@ record_exit() {
   # Recreate the dir so every exit (success included) is still recorded, and
   # guard the write so it can never itself fail the run.
   mkdir -p "$LOG_DIR" 2>/dev/null || true
+  local failure_class=""
+  if [ "$rc" -ne 0 ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
+    local last_err=""
+    if [ -f "$LOG_DIR/last-error.log" ]; then
+      last_err=$(tail -c 2000 "$LOG_DIR/last-error.log" 2>/dev/null || true)
+    fi
+    failure_class=$(python3 "${PLANE_DIR:-.}/scripts/failure_class.py" \
+      --category-only --kind "${phase:-}" --evidence "$last_err" 2>/dev/null || echo "unknown")
+  fi
   if [ -d "$LOG_DIR" ]; then
-    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tlast_mark=%s\n' \
+    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\n' \
       "$(date -u +%FT%TZ)" "$rc" "${phase:-<none>}" "${task:-<none>}" \
-      "$(run_elapsed)" "${last_ts:-<none>}" \
+      "$(run_elapsed)" "${failure_class:-none}" "${last_ts:-<none>}" \
       >> "$LOG_DIR/run-exit.log"
   fi
   # Success has already persisted the same terminal event before deleting its
@@ -1262,6 +1271,7 @@ em_call() {
   # T7 M1 (D-174): meta sidecar — the provider-returned model/call id the
   # [plan] broker commit prefers over the mapped env var (never fabricated).
   SWBP_LLM_META_OUT="$LOG_DIR/em-last.meta" \
+  SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
   timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" em "$sys_prompt" \
         --schema "$schema" --max-time "$AGENT_TIMEOUT" \
     < "$LOG_DIR/em-last.prompt" \
@@ -1469,6 +1479,7 @@ prefetch_launch() {
       trap - EXIT
       rc=0
       SWBP_MAX_OUTPUT="$ob" SWBP_LLM_META_OUT="$d/meta" \
+        SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
         timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
           --max-time "$AGENT_TIMEOUT" < "$d/prompt" > "$d/raw" 2> "$d/log" || rc=$?
       printf '%s\n' "$rc" > "$d/rc"
@@ -1944,6 +1955,7 @@ run_coder() {
     echo "  coder reply for $id arrived from a parallel prefetch (identical prompt)"
   else
     SWBP_MAX_OUTPUT="$out_budget" SWBP_LLM_META_OUT="$LOG_DIR/$id-a$attempt.meta" \
+      SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
       timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
         --max-time "$AGENT_TIMEOUT" \
       < "$LOG_DIR/$id-a$attempt.prompt" \
@@ -2748,8 +2760,18 @@ package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
   # ships without the report rather than with a foreign file. `:-.` keeps the
   # extracted-function selftest (no PLANE_DIR) alive under set -u.
   python3 "${PLANE_DIR:-.}/scripts/test-verdict.py" copy "$dir/test-report.json" || true
+  local esc_class="unknown — insufficient evidence to classify failure"
+  if [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
+    local diag_verdict=""
+    if [ "$diag" != "-" ] && [ -f "$diag" ]; then
+      diag_verdict=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('verdict',''))" "$diag" 2>/dev/null || true)
+    fi
+    esc_class=$(python3 "${PLANE_DIR:-.}/scripts/failure_class.py" \
+      --kind "$kind" --verdict "$diag_verdict" --evidence "$evidence" 2>/dev/null || echo "unknown")
+  fi
   {
     echo "## Escalation: $kind — $id (spec v$FROZEN_V)"
+    echo "**Failure class:** $esc_class"
     echo
     if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ]; then
       echo "### Task entry (tasks/plan.json)"

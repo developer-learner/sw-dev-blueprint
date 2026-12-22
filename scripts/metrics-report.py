@@ -551,25 +551,102 @@ def em_intervention_stats(
     return stats
 
 
+REFREEZE_KINDS = (
+    "planned_progression",
+    "correction",
+    "scope_change",
+    "clarification",
+    "unknown",
+)
+
+_REFREEZE_TRAILER_MAP: dict[str, str] = {
+    "planned_progression": "planned_progression",
+    "planned": "planned_progression",
+    "initial": "planned_progression",
+    "correction": "correction",
+    "corrective": "correction",
+    "fix": "correction",
+    "scope_change": "scope_change",
+    "scope": "scope_change",
+    "clarification": "clarification",
+    "clarify": "clarification",
+}
+
+_REFREEZE_HEURISTICS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(fix(?:ed|es)?|repair|correct(?:ion|ive)?|bug|regression|broken|typo|hotfix)\b", re.I), "correction"),
+    (re.compile(r"\b(clarif(?:y|ication)|wording|comment|docs?|documentation|rename)\b", re.I), "clarification"),
+    (re.compile(r"\b(scope|feature|new\s+requirement|follow[- ]?up|add\s+)\b", re.I), "scope_change"),
+    (re.compile(r"\b(planned|progression|next\s+slice|milestone)\b", re.I), "planned_progression"),
+]
+
+
+def classify_refreeze(
+    subject: str, body: str = "", trailer_kind: str = "", index: int = 0
+) -> tuple[str, str]:
+    """Classify a refreeze commit into a standardized kind and source (#26)."""
+    raw_trailer = trailer_kind.strip().lower().replace("-", "_").replace(" ", "_")
+    if raw_trailer in _REFREEZE_TRAILER_MAP:
+        return _REFREEZE_TRAILER_MAP[raw_trailer], "trailer"
+    if index == 0:
+        return "planned_progression", "initial"
+    text = f"{subject}\n{body}".strip()
+    # Strip the boilerplate [refreeze vN] prefix before heuristic matching.
+    cleaned = re.sub(r"^\[refreeze v\d+\]\s*", "", text, flags=re.I).strip()
+    if cleaned:
+        for pattern, kind in _REFREEZE_HEURISTICS:
+            if pattern.search(cleaned):
+                return kind, "heuristic"
+    return "unknown", "unknown"
+
+
 def tpm_corrective_stats(root: Path, milestone: str, prev: str) -> dict[str, object]:
-    """Count TPM corrective refreezes after the initial refreeze of the milestone."""
+    """Classify refreezes in the milestone instead of counting all as corrective (#26)."""
+    empty_counts = {k: 0 for k in REFREEZE_KINDS}
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
-        return {"count": 0, "refreezes_in_milestone": 0, "corrective_commits": []}
+        return {
+            "count": 0,
+            "correction_count": 0,
+            "unknown_count": 0,
+            "refreezes_in_milestone": 0,
+            "by_kind": empty_counts,
+            "classified_commits": [],
+            "corrective_commits": [],
+        }
     window = f"{prev}..{milestone}" if prev else milestone
     out = sh(
         root, "git", "log", "--reverse", "--no-merges",
-        "--format=%h%x1f%s", "-E", r"--grep=^\[refreeze v", window,
+        "--format=%h%x1f%s%x1f%(trailers:key=Swbp-Refreeze-Kind,valueonly,separator=%x2c)%x1f%b%x1e",
+        "-E", r"--grep=^\[refreeze v", window,
     )
-    commits: list[dict[str, str]] = []
-    for line in out.splitlines():
-        if "\x1f" not in line:
+    classified: list[dict[str, str]] = []
+    by_kind = {k: 0 for k in REFREEZE_KINDS}
+    # Legacy corrective_commits keeps confirmed corrections plus unknown subsequent
+    # refreezes for backward compatibility, while productive kinds are excluded.
+    corrective: list[dict[str, str]] = []
+    idx = 0
+    for record in out.split("\x1e"):
+        record = record.strip()
+        if not record or "\x1f" not in record:
             continue
-        sha, subj = line.split("\x1f", 1)
-        commits.append({"sha": sha.strip(), "subject": subj.strip()})
-    corrective = commits[1:] if len(commits) > 1 else []
+        parts = record.split("\x1f", 3)
+        sha = parts[0].strip()
+        subj = parts[1].strip() if len(parts) > 1 else ""
+        trailer = parts[2].strip() if len(parts) > 2 else ""
+        body = parts[3].strip() if len(parts) > 3 else ""
+        kind, source = classify_refreeze(subj, body, trailer, index=idx)
+        by_kind[kind] += 1
+        entry = {"sha": sha, "subject": subj, "kind": kind, "source": source}
+        classified.append(entry)
+        if kind in ("correction", "unknown"):
+            corrective.append({"sha": sha, "subject": subj})
+        idx += 1
     return {
         "count": len(corrective),
-        "refreezes_in_milestone": len(commits),
+        "correction_count": by_kind["correction"],
+        "unknown_count": by_kind["unknown"],
+        "refreezes_in_milestone": len(classified),
+        "by_kind": by_kind,
+        "classified_commits": classified,
         "corrective_commits": corrective,
     }
 

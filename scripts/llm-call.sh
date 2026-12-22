@@ -75,12 +75,15 @@ SWBP_LLM_SCHEMA="$SCHEMA" SWBP_LLM_MAXTIME="$MAX_TIME" SWBP_LLM_ROLE="$ROLE" \
 SWBP_LLM_USER_FILE="$USER_FILE" SWBP_LLM_PROFILES="$PROFILES" \
 SWBP_LLM_EXPECT_MODEL="$EXPECT_MODEL" \
 python3 - <<'PYEOF'
+from __future__ import annotations
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 url = os.environ["SWBP_LLM_URL"]
 model = os.environ["SWBP_LLM_MODEL"]
@@ -90,6 +93,84 @@ system = open(os.environ["SWBP_LLM_SYS"]).read()
 schema_path = os.environ.get("SWBP_LLM_SCHEMA") or ""
 user = open(os.environ["SWBP_LLM_USER_FILE"]).read()
 profiles_path = os.environ.get("SWBP_LLM_PROFILES") or ""
+meta_out = os.environ.get("SWBP_LLM_META_OUT") or ""
+telemetry_out = os.environ.get("SWBP_LLM_TELEMETRY_OUT") or ""
+call_start_ns = time.monotonic_ns()
+call_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _extract_tokens(resp: dict | None) -> tuple[str, str, str]:
+    if not isinstance(resp, dict):
+        return "", "", ""
+    usage = resp.get("usage")
+    if not isinstance(usage, dict):
+        return "", "", ""
+    def _val(key: str) -> str:
+        v = usage.get(key)
+        return str(v) if isinstance(v, int) and not isinstance(v, bool) else ""
+    return _val("prompt_tokens"), _val("completion_tokens"), _val("total_tokens")
+
+
+def _extract_ttft_ms(resp: dict | None) -> str:
+    if not isinstance(resp, dict):
+        return ""
+    timings = resp.get("timings")
+    if isinstance(timings, dict):
+        v = timings.get("prompt_ms")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            return f"{v:.1f}"
+    return ""
+
+
+def write_telemetry(
+    outcome: str,
+    resp: dict | None = None,
+    finish_reason: str = "",
+) -> None:
+    """Persist call metadata without prompt or reply contents (#25)."""
+    latency_ms = max(0, (time.monotonic_ns() - call_start_ns) // 1_000_000)
+    served_model = (resp.get("model") or "") if isinstance(resp, dict) else ""
+    call_id = (resp.get("id") or "") if isinstance(resp, dict) else ""
+    prompt_tokens, completion_tokens, total_tokens = _extract_tokens(resp)
+    ttft_ms = _extract_ttft_ms(resp)
+    if meta_out:
+        try:
+            with open(meta_out, "w") as f:
+                f.write(f"model={served_model}\n")
+                f.write(f"call_id={call_id}\n")
+                f.write(f"role={role}\n")
+                f.write(f"outcome={outcome}\n")
+                f.write(f"finish_reason={finish_reason}\n")
+                f.write(f"latency_ms={latency_ms}\n")
+                f.write(f"ttft_ms={ttft_ms}\n")
+                f.write(f"prompt_tokens={prompt_tokens}\n")
+                f.write(f"completion_tokens={completion_tokens}\n")
+                f.write(f"total_tokens={total_tokens}\n")
+        except OSError as exc:
+            print(f"llm-call: warning: could not write meta {meta_out}: {exc}", file=sys.stderr)
+    if telemetry_out:
+        record = {
+            "ts": call_ts,
+            "role": role,
+            "requested_model": model,
+            "model": served_model or None,
+            "call_id": call_id or None,
+            "outcome": outcome,
+            "finish_reason": finish_reason or None,
+            "latency_ms": latency_ms,
+            "ttft_ms": float(ttft_ms) if ttft_ms else None,
+            "prompt_tokens": int(prompt_tokens) if prompt_tokens else None,
+            "completion_tokens": int(completion_tokens) if completion_tokens else None,
+            "total_tokens": int(total_tokens) if total_tokens else None,
+        }
+        try:
+            parent = os.path.dirname(telemetry_out)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(telemetry_out, "a") as f:
+                f.write(json.dumps(record, sort_keys=True) + "\n")
+        except OSError as exc:
+            print(f"llm-call: warning: could not append telemetry {telemetry_out}: {exc}", file=sys.stderr)
 
 # Load model profile (settings from model-profiles.toml override defaults)
 profile: dict = {}
@@ -157,29 +238,35 @@ except urllib.error.HTTPError as e:
         try:
             resp = call(body)
         except urllib.error.HTTPError as e2:
+            write_telemetry("http_error")
             sys.exit(f"llm-call FAIL: unconstrained retry also rejected — "
                      f"HTTP {e2.code} from {url}: "
                      f"{e2.read()[:500].decode(errors='replace')}")
     else:
+        write_telemetry("http_error")
         sys.exit(f"llm-call FAIL: HTTP {e.code} from {url}: {err_body}")
 except urllib.error.URLError as e:
+    write_telemetry("unreachable")
     sys.exit(f"llm-call FAIL: cannot reach {url} ({e.reason}) — is the local "
              f"LLM server running? Halting, not proceeding (Hard Rule 4).")
 
 msg = resp["choices"][0]["message"]
+finish_reason = resp['choices'][0].get('finish_reason', 'unknown')
 # Surface WHY generation ended on stderr (lands in the caller's log file):
 # 'stop' = the model finished naturally, 'length' = cut off by the token
 # budget. Downstream parsers use this to distinguish "complete reply that
 # merely forgot a trailing sentinel" from a truncated one (testchat M7 T3).
-print(f"llm-call: finish_reason={resp['choices'][0].get('finish_reason', 'unknown')}",
+print(f"llm-call: finish_reason={finish_reason}",
       file=sys.stderr)
 content = (msg.get("content") or "").strip()
 reasoning = (msg.get("reasoning_content") or "").strip()
 if not content and reasoning:
+    write_telemetry("reasoning_only", resp, finish_reason)
     sys.exit(f"llm-call FAIL: model '{model}' for role '{role}' returned "
              f"reasoning but no content — this model/backend fails Hard Rule 1 (a seat must "
              f"return its artifact as content); fix its profile or run scripts/seat-check.sh.")
 if not content:
+    write_telemetry("empty_content", resp, finish_reason)
     sys.exit(f"llm-call FAIL: empty content from model '{model}'.")
 
 # Seat verification (--expect-model): when the caller names the model the
@@ -197,6 +284,7 @@ if expect_model:
         print(f"llm-call: warning: cannot verify seat model — server did "
               f"not report 'model'; expected {expect_model}", file=sys.stderr)
     elif served != expect_model:
+        write_telemetry("seat_mismatch", resp, finish_reason)
         sys.exit(f"llm-call FAIL: seat mismatch — server answered with model "
                  f"'{served}', expected '{expect_model}' for role '{role}'. "
                  f"The mapped seat model is not the one serving; check the "
@@ -209,6 +297,7 @@ if profile.get("strip_think_tags", True):
     # think-handling were eaten mid-anchor).
     content = re.sub(r"\A\s*<think>.*?</think>\s*", "", content, flags=re.DOTALL).strip()
     if not content:
+        write_telemetry("think_only", resp, finish_reason)
         sys.exit(f"llm-call FAIL: content was only a <think> block from model '{model}'.")
 
 # Strip a single wrapping markdown fence if present (local models add them).
@@ -221,18 +310,10 @@ if content.count("```") == 2:
     if m:
         content = m.group(1)
 
-# T7 M1 (D-174): provenance meta sidecar. The response envelope's OWN
-# "model" and "id" fields — the provider-returned identifiers the commit
-# broker prefers over the caller's mapped env var (the D-62 seat check above
-# already treats resp["model"] as the server's claim). Written only when the
-# pipeline sets SWBP_LLM_META_OUT; unset = no file, existing callers and
-# selftests are untouched. A server that reports nothing yields empty values
-# — the broker then falls back to the mapped model, never fabricates.
-meta_out = os.environ.get("SWBP_LLM_META_OUT")
-if meta_out:
-    with open(meta_out, "w") as f:
-        f.write("model=%s\n" % (resp.get("model") or ""))
-        f.write("call_id=%s\n" % (resp.get("id") or ""))
+# T7 M1 (D-174) + #25: provenance and usage/latency telemetry sidecar.
+# The response envelope's OWN "model", "id", "usage", and optional "timings"
+# fields are persisted without prompt or reply contents.
+write_telemetry("ok", resp, finish_reason)
 
 sys.stdout.write(content)
 PYEOF

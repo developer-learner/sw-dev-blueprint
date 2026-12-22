@@ -1170,6 +1170,23 @@ p.write_text(updated)
 PYPIN
   git add .swbp
 fi
+if [ -n "${SWBP_REFREEZE_KIND:-}" ]; then
+  case "$SWBP_REFREEZE_KIND" in
+    planned_progression|correction|scope_change|clarification)
+      if [ -n "${SWBP_EXTRA_TRAILERS:-}" ]; then
+        SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS}
+Swbp-Refreeze-Kind: $SWBP_REFREEZE_KIND"
+      else
+        SWBP_EXTRA_TRAILERS="Swbp-Refreeze-Kind: $SWBP_REFREEZE_KIND"
+      fi
+      export SWBP_EXTRA_TRAILERS
+      ;;
+    *)
+      echo "REFREEZE FAIL: invalid SWBP_REFREEZE_KIND='$SWBP_REFREEZE_KIND' (expected planned_progression|correction|scope_change|clarification)" >&2
+      exit 2
+      ;;
+  esac
+fi
 swbp_commit tpm "[refreeze v$NEW]" || {
   # D-151, extended: the on_refreeze_exit trap owns the rollback for EVERY
   # post-apply failure now; this block just reports and exits non-zero.
