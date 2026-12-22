@@ -5190,7 +5190,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "check-test-surface.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "check-test-surface.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -7067,7 +7067,7 @@ def freezable_repo(tmp_path):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py",
         "catch-ledger.py", "lint-changed.py",
     ):
         target = tmp_path / "scripts" / name
@@ -7354,7 +7354,7 @@ def _install_refreeze_scripts(repo):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py", "lint-changed.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "lint-changed.py",
     ):
         target = repo / "scripts" / name
         target.write_bytes((SCRIPTS / name).read_bytes())

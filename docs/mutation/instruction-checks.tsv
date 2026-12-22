@@ -1,0 +1,16 @@
+scripts/instruction_checks.py	            if start is None or number < start:	            if False:	outside-section message lost
+scripts/instruction_checks.py	            if block in seen:	            if False:	duplicate briefs pass
+scripts/instruction_checks.py	            if inventory and block not in inventory:	            if False:	brief for an unknown file passes
+scripts/instruction_checks.py	        if start is None and level > 1 and _BRIEF_TITLE.match(title):	        if False:	near-miss heading not named
+scripts/instruction_checks.py	        if lost and not _already_stated(line, briefs, edges):	        if False:	dropped dependency passes
+scripts/instruction_checks.py	        if lost and not _already_stated(line, briefs, edges):	        if lost:	restated dependency rejected
+scripts/instruction_checks.py	    if (loop := _cycle(edges)):	    if (loop := []):	loop passes
+scripts/instruction_checks.py	    if briefs and known:	    if False:	unknown dependency passes
+scripts/instruction_checks.py	            if known and column and column.lower()	            if False and column.lower()	wrong column passes
+scripts/instruction_checks.py	                    and len(values) != len(columns):	                    and False:	value count mismatch passes
+scripts/instruction_checks.py	            if (match := spelled.get(_squash(name))):	            if (match := None):	two spellings only warn
+scripts/repair_history.py	        if inventory and owner not in inventory:	        if False:	note for an unknown file passes
+scripts/repair_history.py	        elif open_note:	        elif False:	wrapped note truncated
+scripts/validate-plan.py	    errors += note_errors(text, inventory)	    note_errors(text, inventory)	note findings dropped
+scripts/refreeze.sh	reject() { echo "REFREEZE FAIL: $*" >&2; rejected; }	reject() { die "$@"; }	first finding hides the rest
+scripts/refreeze.sh	  [ "$REJECTED" -eq 0 ] \	  true \	findings no longer stop the freeze
