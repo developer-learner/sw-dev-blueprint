@@ -2096,14 +2096,17 @@ PYEOF
 # report always carried this text; only the node-ids ever reached the evidence
 # string, and an EM diagnosing from bare ids misdiagnosed twice in the
 # 2026-07-16 drill).
+# RUN_TESTS_TYPES_ONLY=1 stops after the type check (see types_only).
 run_tests() {
-  LAST_PYTEST_RC=-1
-  if [ -n "${READINESS_KEY:-}" ]; then READINESS_TRIES=$((READINESS_TRIES + 1)); fi
-  local prepare_out
-  if ! prepare_out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" prepare); then
-    die "unsafe pytest cache — $prepare_out"
+  if [ "${RUN_TESTS_TYPES_ONLY:-0}" != 1 ]; then
+    LAST_PYTEST_RC=-1
+    if [ -n "${READINESS_KEY:-}" ]; then READINESS_TRIES=$((READINESS_TRIES + 1)); fi
+    local prepare_out
+    if ! prepare_out=$(python3 "$PLANE_DIR/scripts/test-verdict.py" prepare); then
+      die "unsafe pytest cache — $prepare_out"
+    fi
+    mark "tests start ($# node-id(s); 0 = full suite)"
   fi
-  mark "tests start ($# node-id(s); 0 = full suite)"
   local test_args=("$@")
   [ "${#test_args[@]}" -gt 0 ] || test_args=(tests/)
   # A sandbox launch/build/timeout failure may produce no report. Remove the
@@ -2261,6 +2264,7 @@ PYMYPYHASH
     printf 'green\n' > "$mypy_green_tmp"
     mv "$mypy_green_tmp" "$mypy_green_marker"
   fi
+  if [ "${RUN_TESTS_TYPES_ONLY:-0}" = 1 ]; then TESTS_RC=0; return 0; fi
   local pytest_rc=0
   # D-229: per-task acceptance sets RUN_TESTS_MAXFAIL (others leave it
   # unset), so a red task run stops after that many failures instead of
@@ -2286,6 +2290,14 @@ PYMYPYHASH
     [[ "$out" == *$'\n'* ]] && FAIL_DETAIL="${out#*$'\n'}"
   fi
   mark "tests done (rc=$TESTS_RC)"
+}
+# types_only [nodeid...] — only the type check run_tests would start with. The
+# verdict variables and the last test report stay as they are.
+types_only() {
+  local TESTS_RC=0 FAILING="" FAIL_DETAIL=""
+  RUN_TESTS_TYPES_ONLY=1 run_tests "$@"
+  [ "$TESTS_RC" -eq 0 ] || echo "  type check failed: $FAILING — $FAIL_DETAIL"
+  return "$TESTS_RC"
 }
 
 # --- Plan phase: EM emits/revises, validator gates, bounded retries ----------
@@ -3596,6 +3608,7 @@ VERDICT_IDS=()
 # the same order. Empty args = the full frozen suite.
 VERDICT_RUN_ARGS=()
 VERDICT_SKIP_TOLERATED=""
+WHOLE_SUITE=0
 if [ "$FULL_SUITE_CHECK" = "1" ]; then
   readiness_begin full
   echo "=== Full frozen suite (on-demand regression check, D-112) ==="
@@ -3651,13 +3664,29 @@ print('\n'.join(ids))")
   elif [ "${#VERDICT_IDS[@]}" -gt 0 ] || [ "${#DEP_IDS[@]}" -gt 0 ]; then
     readiness_begin scoped
     echo "=== Verdict: ${#VERDICT_IDS[@]} delta-mapped + ${#DEP_IDS[@]} dependent test(s) (D-112) ==="
+    VERDICT_RUN_ARGS=(${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} ${DEP_IDS[@]+"${DEP_IDS[@]}"})
+    # D-279: a scope that selects every frozen test runs exactly as --full-suite
+    # does, and can count as the full run it is.
+    if python3 - "${VERDICT_RUN_ARGS[@]}" <<'PYWHOLE'
+import sys
+from pathlib import Path
+path, args = Path("scripts/.approved/test-nodeids"), set(sys.argv[1:])
+frozen = path.read_text().split("\n") if path.is_file() else []
+frozen = [n.strip() for n in frozen if n.strip()]
+sys.exit(not frozen or not all(
+    n.startswith("tests/") and (n in args or n.split("[", 1)[0] in args) for n in frozen))
+PYWHOLE
+    then
+      echo "  that is every frozen test: running the whole suite (D-279)"
+      WHOLE_SUITE=1
+      VERDICT_RUN_ARGS=(tests/)
+    fi
     # D-215: a dependent test's SKIP is tolerated (it shows no breakage); a
     # mapped test's skip still fails. Scoped to this one verdict call.
     mkdir -p "${STATE_DIR:-.pipeline-state}"
     printf '%s\n' ${DEP_IDS[@]+"${DEP_IDS[@]}"} > "${STATE_DIR:-.pipeline-state}/skip-tolerated"
     export SWBP_SKIP_TOLERATED_FILE="${STATE_DIR:-.pipeline-state}/skip-tolerated"
     VERDICT_SKIP_TOLERATED="$SWBP_SKIP_TOLERATED_FILE"
-    VERDICT_RUN_ARGS=(${VERDICT_IDS[@]+"${VERDICT_IDS[@]}"} ${DEP_IDS[@]+"${DEP_IDS[@]}"})
     run_tests ${VERDICT_RUN_ARGS[@]+"${VERDICT_RUN_ARGS[@]}"}
     unset SWBP_SKIP_TOLERATED_FILE
   else
@@ -3668,7 +3697,11 @@ print('\n'.join(ids))")
 fi
 # END D-112 verdict scope
 if [ -n "$READINESS_KEY" ]; then
-  python3 "$PLANE_DIR/scripts/readiness.py" observe "$READINESS_KEY" "$TESTS_RC" "$LAST_PYTEST_RC" \
+  # D-279: --full-suite also type-checks the whole app; do the same here
+  # before the run may count as full. The milestone verdict does not depend on it.
+  whole=""
+  if [ "$WHOLE_SUITE" = 1 ] && [ "$TESTS_RC" -eq 0 ] && types_only; then whole=whole-suite; fi
+  python3 "$PLANE_DIR/scripts/readiness.py" observe "$READINESS_KEY" "$TESTS_RC" "$LAST_PYTEST_RC" $whole \
     || echo "WARNING: initial verification evidence incomplete" >&2
 fi
 
