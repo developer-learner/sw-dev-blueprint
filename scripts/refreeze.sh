@@ -128,6 +128,50 @@ esac
 
 [ -d "$IN" ] || die "staging dir not found: $IN (see docs/ESCALATION.md for the layout)"
 
+# --- Controlled import of external staging directories (#28) ----------------
+# If staging sits outside the repository (e.g. /tmp/...), copy only regular
+# files (rejecting symlinks) into an isolated directory under the gitignored
+# scripts/.approved/incoming/ tree, so every existing validation gate runs
+# unchanged and nothing outside the repo is trusted in place.
+EXT_STAGE_TMP=""
+if python3 - "$IN" "$(pwd)" <<'PYEXT'
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).resolve()
+repo = Path(sys.argv[2]).resolve()
+try:
+    src.relative_to(repo)
+    sys.exit(1)  # inside repo
+except ValueError:
+    sys.exit(0)  # outside repo
+PYEXT
+then
+  EXT_STAGE_TMP="$APPROVED/incoming/_ext-$$"
+  if [ -L "$IN" ]; then
+    die "external staging dir must not be a symlink: $IN"
+  fi
+  rm -rf "$EXT_STAGE_TMP"
+  mkdir -p "$EXT_STAGE_TMP"
+  python3 - "$IN" "$EXT_STAGE_TMP" <<'PYCOPY' || { rm -rf "$EXT_STAGE_TMP"; die "external staging import failed (symlinks or unreadable entries rejected)"; }
+import shutil, sys
+from pathlib import Path
+src = Path(sys.argv[1])
+dst = Path(sys.argv[2])
+for item in sorted(src.rglob("*")):
+    if item.is_symlink():
+        print(f"refreeze: refusing symlink in external staging: {item}", file=sys.stderr)
+        sys.exit(1)
+    rel = item.relative_to(src)
+    if item.is_dir():
+        (dst / rel).mkdir(parents=True, exist_ok=True)
+    elif item.is_file():
+        (dst / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, dst / rel)
+PYCOPY
+  echo "refreeze: imported external staging $IN -> $EXT_STAGE_TMP" >&2
+  IN="$EXT_STAGE_TMP"
+fi
+
 V=$(cat "$APPROVED/VERSION" 2>/dev/null || echo 0)
 NEW=$((V + 1))
 mkdir -p "$APPROVED" tests
