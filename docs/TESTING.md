@@ -110,7 +110,18 @@ pytest scripts/selftest/selftest_mutation_pass.py -q
 
 # Standalone harness form (same checks, no pytest required)
 python3 scripts/selftest/selftest_plane_snapshot.py
+
+# Full control-plane selftest suite (requires pytest, repo deps, and ruff on PATH)
+pytest scripts/selftest/selftest_*.py -q
 ```
+
+> **Control-plane selftest environment.** Always run `scripts/selftest/selftest_*.py`
+> with BOTH the Python venv holding `pytest` + project dependencies (e.g. `pydantic`)
+> **and** `ruff` on `PATH` (for example on macOS with Homebrew:
+> `PATH="/opt/homebrew/bin:<venv>/bin:$PATH" pytest scripts/selftest/selftest_*.py -q`).
+> Running with bare `/usr/bin/python3` or without `ruff` on `PATH` produces misleading
+> failures across `refreeze.sh` (D-67) and coder lint-gate (D-74) selftests.
+> Note: default `pytest` discovery ignores `selftest_*.py`, so pass the glob explicitly.
 
 > **Collect vs standalone.** Every selftest module must expose at least one
 > pytest-collectable `test_*` entry point, even if its scenarios live behind a
