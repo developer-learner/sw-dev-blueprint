@@ -21,6 +21,66 @@
 
 ## Decisions
 
+## D-277 — 2026-12-22 — A locked dependent is rechecked, not re-planned
+
+Everything v94 repaired one file, but the locked service worker depends on it.
+The planner listed both for re-planning, so the one-file path never fired. A
+`no_edit_files` task reached only through a dependency now stays carried. It
+is still re-planned when the freeze changes its tests, contract or
+predecessors, and `--affected` still resets and rechecks it either way.
+A carried plan can be the previous milestone's, so a carried task drops claims
+on its own contracts that no active freeze changed. The plan gate refuses
+them; the first simulated run of this change halted on exactly that.
+
+## D-276 — 2026-12-22 — Show stacked briefs before the freeze
+
+A brief without `(replaces)` is added to the earlier ones in the milestone
+(D-230). Everything v93 passed the freeze and then halted at 3252 and 3546
+characters. Refreeze now names each brief it adds to, with the joined size,
+and rejects a stack the build would halt on. Replayed on 371 archived freezes:
+102 are refused, all of them builds the planner already halts, and it misses
+none. The one-file path used the newest brief alone and lost the one it was
+added to; it now uses the same rule as the planner, and takes dependencies the
+delta states.
+**Do not suggest:** replacement by default. D-230 rejected dropping an
+instruction the TPM did not retire.
+
+## D-275 — 2026-12-22 — Approved wording survives a repair
+
+The repair planner refused when a carried task differed from its frozen brief
+or order, and handed the plan to the EM. In Everything v93 the EM then
+reworded the corrected instruction as well. A carried task is now rebuilt
+from the frozen brief and order, keeping its id, contracts and runnable tests.
+When the EM does plan, `--repair-briefs` puts every verbatim brief back before
+the plan gate. A committed plan is left alone, and a brief the EM revises
+after a failed attempt still overrides the plan as before.
+
+## D-274 — 2026-12-22 — Order repair keeps the order the plan has
+
+D-64 needs one final task. When a plan had several ends, closure repair made
+the file holding a browser test wait for all others. In Everything M2.2 that
+built `sync-keystore.js` after the service worker that precaches it. The task
+that already runs last now waits for the other ends, so no pair of tasks
+swaps. The pass also adds the edge the gate asks for when a brief names a file
+it does not wait for. The gate itself is unchanged.
+
+## D-273 — 2026-12-22 — A stated test owner counts wherever it is stated
+
+The pin gate accepts an owner in `contracts.test_mapping` or in the ERD-DELTA
+mapping. The plan gate read only the first, so D-64 moved the other browser
+tests to the final task and hid which file broke (Everything private sync
+proof, M1, M2.1). It now honors both for the active milestone; a contract pin
+wins, and an owner outside the plan is ignored. A row never takes a task's only
+acceptance signal. In 180 archived plans that pass, 15 place tests on their
+stated owner instead, and none loses a test.
+Older owners stay in the frozen deltas, where 356 of 356 Everything tests have
+one against 8 in `contracts.json`. `validate-plan.py --test-owners` lists them
+and the pin gate offers them on a rejection. They are not applied by
+themselves: a later change may have altered what the old test covers, so an
+unpinned browser test still waits for the final task.
+Limit: a test now runs as soon as its stated owner is built. If it needs a
+later file, state that dependency or name the later file as owner.
+
 ## D-272 — 2026-12-22 — Read every spelling of a repair note
 
 Everything v70 lost two repair notes to a leading `- `, and v72 to v85 kept

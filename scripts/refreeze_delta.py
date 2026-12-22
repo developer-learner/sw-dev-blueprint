@@ -350,6 +350,29 @@ def _erd_pins(text: str) -> dict[str, str]:
     return pins
 
 
+_PIN_ROW_RE = re.compile(r"`([^`]+)`\s*->\s*`([^`]+)`")
+
+
+def owner_history(approved: Path) -> dict[str, str]:
+    """{test family: owner file}, the last owner any freeze stated (D-273):
+    every ERD-DELTA-vN.md mapping row in version order, then the current pins.
+    Rows are read as the planner reads them."""
+    owners: dict[str, str] = {}
+    versions = {int(m.group(1)): path for path in approved.glob("ERD-DELTA-v*.md")
+                if (m := re.fullmatch(r"ERD-DELTA-v(\d+)\.md", path.name))}
+    for version in sorted(versions):
+        text = versions[version].read_text()
+        section = re.search(r"^##\s+Test-to-file mapping\s*$", text, re.M)
+        if section:
+            owners.update({family_of(node): owner for node, owner
+                           in _PIN_ROW_RE.findall(text[section.end():])})
+    contracts = approved / "contracts.json"
+    if contracts.is_file():
+        pins = json.loads(contracts.read_text()).get("test_mapping") or {}
+        owners.update({family_of(node): owner for node, owner in pins.items()})
+    return owners
+
+
 def pin_gate_violations(
     changed_files: list[str],
     old_sources: dict[str, str],
@@ -588,6 +611,12 @@ def cmd_pin_gate(argv: list[str]) -> int:
               "owning-file pin:", file=sys.stderr)
         for fam in bad:
             print(f"  {fam}", file=sys.stderr)
+        # D-273: offer the last stated owner. The TPM confirms it by staging it.
+        history = owner_history(Path(args.old_root) / "scripts/.approved")
+        if known := [fam for fam in bad if fam in history]:
+            print("  last stated owners, to copy if still right:", file=sys.stderr)
+            for fam in known:
+                print(f"  * `{fam}` -> `{history[fam]}`", file=sys.stderr)
         print("  -> name each one's owner file in contracts.test_mapping or the",
               file=sys.stderr)
         print("     ERD-DELTA.md '## Test-to-file mapping' section, and restage.",

@@ -148,8 +148,8 @@ scripts/refreeze.sh scripts/.approved/incoming
 refreeze checks that newly introduced AC ids and `contracts.changed_files`
 are represented there. Refreeze then runs every mechanical preflight
 (D-56/D-78/D-87/D-88/D-107/INV-4
-plus staged-test parse+lint+determinism, and the D-270 to D-272 instruction
-checks), reports every finding before it stops (D-269), prints the diff and DIFF-SHA for
+plus staged-test parse+lint+determinism, and the D-270 to D-272 and D-276
+instruction checks), reports every finding before it stops (D-269), prints the diff and DIFF-SHA for
 review, and — on preflight-green — applies automatically (D-95/D-121):
 `--approve` and `--interactive` no longer exist — there is no human
 approval flag on the refreeze lane; `--diff` stays a read-only preview.

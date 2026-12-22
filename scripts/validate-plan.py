@@ -99,6 +99,10 @@ Modes:
                                             the build reads, and test ids and table
                                             columns in briefs match what is declared;
                                             exit 0/1 naming every problem.
+  validate-plan.py --test-owners            print the last stated owner file of every
+                                            frozen test, from every freeze (D-273)
+  validate-plan.py --repair-briefs [PLAN]   restore the TPM's verbatim briefs in a
+                                            plan for the current spec (D-275)
   validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
@@ -942,14 +946,9 @@ def validate():
     # authority: an id never declared changed in the active D-113 range cannot
     # be claimed by the task owning its file. Greenfield leaves the check inert.
     claim_delta_paths = active_delta_paths()
-    changed_contracts = delta_changed_contract_ids(claim_delta_paths)
     if claim_delta_paths:
-        pins = contract_file_pins(contracts)
         for t in tasks:
-            ride = sorted(
-                c for c in t["contracts"]
-                if pins.get(c) == t["file"] and c not in changed_contracts
-            )
+            ride = ride_along_claims(t, contracts, claim_delta_paths)
             if ride:
                 errs.append(
                     f"task {t['id']} claims contract(s) {ride} that are "
@@ -1238,8 +1237,23 @@ def validate():
                 if isinstance(pins, list):
                     for pin in pins:
                         family_map[pin] = owner
+    # D-273: an owner the TPM stated only in this milestone's ERD-DELTA counts
+    # too. The pin gate accepts it at the freeze and synthesis uses it; the
+    # gate alone ignored it, so D-64 swept those tests onto the final task.
+    spec_pinned = set(family_map)
+    for family, owner in stated_owners(active_erd_delta_texts(delta_paths)).items():
+        if owner in by_file:
+            family_map.setdefault(family, owner)
     if family_map:
         for t in tasks:
+            # Never take a task's only acceptance signal on the strength of an
+            # ERD-DELTA row: the emptied task would fail the next validation.
+            if t["file"] not in contracts.get("smoke_checks", {}):
+                away = [_id_family(n) for n in t["tests"]
+                        if family_map.get(_id_family(n), t["file"]) != t["file"]]
+                if len(away) == len(t["tests"]) and not spec_pinned.intersection(away):
+                    for family in away:
+                        family_map.pop(family, None)
             moves = {}
             keep = []
             for n in t["tests"]:
@@ -2686,8 +2700,56 @@ def cmd_check_brief_lengths(erd_path):
         fail(errs)
 
 
+def _staged_delta_preview(contracts, tests_dir):
+    """What the DELTA file of a freeze now being staged will hold, as far as
+    _is_planning_only_delta needs it."""
+    from refreeze_delta import function_changes
+
+    before = load_json(CONTRACTS, "frozen contracts") if CONTRACTS.exists() else {}
+    tests = Path(tests_dir)
+    changed = set()
+    for name in {p.relative_to(root) for root in (tests, Path("tests"))
+                 for p in root.rglob("*.py")}:
+        old, new = (root / name for root in (Path("tests"), tests))
+        sources = [p.read_text() if p.is_file() else "" for p in (old, new)]
+        if sources[0] != sources[1]:
+            changed |= function_changes(f"tests/{name}", *sources)[0]
+    # A freeze that stages no contracts declares no files of its own (D-86).
+    return {"changed_files": [] if contracts == before else contracts.get("changed_files", []),
+            "changed_tests": sorted(changed)}
+
+
+def stacked_brief_findings(text, contracts, active, inventory, tests_dir):
+    """(warnings, errors) for briefs this freeze adds to earlier ones in the
+    open milestone (D-276). The build delivers them joined; past MAX_BRIEF_CHARS it halts."""
+    if not active:
+        return [], []
+    deltas = {_delta_version(path): load_json(path, "active milestone delta") for path in active}
+    deltas[None] = _staged_delta_preview(contracts, tests_dir)
+    segments = active_brief_segments([*active_erd_delta_texts(active), (None, text)], deltas)
+    warnings, errors = [], []
+    for file_path, segs in sorted(segments.items()):
+        if len(segs) < 2:
+            continue
+        size = len("\n\n".join(brief.strip() for _, _, brief in segs))
+        earlier = ", ".join(label for label, _, _ in segs if label != "unversioned")
+        advice = (f"If this freeze restates the whole change, head it "
+                  f"`### {segs[-1][1]} — {file_path} (replaces)`")
+        if size > MAX_BRIEF_CHARS and file_path in inventory:
+            errors.append(
+                f"the brief for {file_path} is added to the brief from {earlier}, still in "
+                f"force in this milestone: {size} chars together (max {MAX_BRIEF_CHARS}), so "
+                f"the build would halt. {advice}; otherwise shorten or split it")
+        elif segs[-1][0] == "unversioned":
+            warnings.append(
+                f"the brief for {file_path} is added to the brief from {earlier}, still in "
+                f"force in this milestone: the coder gets both ({size} of {MAX_BRIEF_CHARS} "
+                f"chars). {advice}")
+    return warnings, errors
+
+
 def cmd_check_instructions(erd_path, contracts_path, tests_dir):
-    """Refreeze gate (D-269..D-272): report every staged instruction the build
+    """Refreeze gate (D-269..D-272, D-276): report every staged instruction the build
     would drop or could not satisfy, all at once. `tests_dir` is the suite as
     this freeze leaves it; a table its fixtures create is a declaration."""
     from instruction_checks import (
@@ -2706,6 +2768,8 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
     errors = brief_errors(text, _BRIEF_RE, inventory, contracts.get("no_edit_files", []))
     errors += dag_errors(text, briefs, edges, spans, unplaced, inventory)
     errors += note_errors(text, inventory)
+    stacked, too_long = stacked_brief_findings(text, contracts, active, inventory, tests_dir)
+    errors += too_long
     files = [path for tree in (tests_dir, *build_dir().split())
              for path in sorted(Path(tree).rglob("*"))
              if path.is_file() and path.suffix in
@@ -2718,7 +2782,7 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
               if isinstance(entry, dict) and isinstance(entry.get("testid"), str)}
     unlocked, warnings = testid_findings(
         briefs, locked, source_testids(p for p in files if Path(tests_dir) not in p.parents))
-    for warning in warnings:
+    for warning in [*stacked, *warnings]:
         print(f"WARNING: {warning}", file=sys.stderr)
     for error in [*errors, *unlocked]:
         print(f"INSTRUCTION FAIL: {error}", file=sys.stderr)
@@ -2786,6 +2850,40 @@ def _parse_delta_dag(text, brief_files):
     """Dependency edges {file: [dep, ...]} from the delta's DAG prose. Files
     must resolve to inventory files; the callers refuse the others."""
     return _read_delta_dag(text, brief_files)[0]
+
+
+def stated_owners(erd_texts):
+    """{test family: file} from the "## Test-to-file mapping" rows of
+    `erd_texts`, oldest first: the newest statement wins (D-273). A family one
+    freeze gives to two files is ambiguous and has no stated owner."""
+    owners = {}
+    for _, body in erd_texts:
+        local = {}
+        for node_id, file_path in _parse_mapping_pins(body).items():
+            local.setdefault(_id_family(node_id), set()).add(file_path)
+        for family, files in local.items():
+            owners[family] = files.pop() if len(files) == 1 else None
+    return {family: owner for family, owner in owners.items() if owner}
+
+
+def cmd_test_owners():
+    """Print the last stated owner of every frozen test, across all freezes
+    (D-273). contracts.test_mapping holds current pins only, so a TPM
+    re-pinning an old test had to reconstruct its owner from history."""
+    from refreeze_delta import owner_history
+
+    owners = owner_history(APPROVED)
+    unowned = []
+    for family in sorted({_id_family(line.strip())
+                          for line in NODEIDS.read_text().splitlines() if line.strip()}):
+        if family in owners:
+            print(f"* `{family}` -> `{owners[family]}`")
+        else:
+            unowned.append(family)
+    if unowned:
+        print(f"no owner was ever stated for {len(unowned)} test(s):", file=sys.stderr)
+        for family in unowned:
+            print(f"  {family}", file=sys.stderr)
 
 
 def _parse_mapping_pins(text):
@@ -3118,20 +3216,11 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         }, indent=2))
         return
     erd_texts = active_erd_delta_texts(paths)
-    deltas_by_version = {
-        version: delta
-        for path, delta in zip(paths, deltas)
-        if (version := _delta_version(path)) is not None
-    }
     # A planning-only/doc-only repair, or a brief labeled `(replaces)`,
     # restates the complete brief and supersedes the historical copy;
     # behavioral freezes otherwise accumulate their incremental
     # instructions across the active range (active_brief_segments, D-230).
-    briefs = {
-        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
-        for file_path, segs in active_brief_segments(
-            erd_texts, deltas_by_version).items()
-    }
+    briefs = verbatim_briefs(paths, deltas)
     # D-261: an over-long verbatim brief (single or accumulated across the
     # active range) is a TPM spec defect. Refuse with a distinct exit code so
     # the orchestrator halts instead of handing planning to the EM, which
@@ -3224,23 +3313,24 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         carried_files = {t["file"] for t in scope["carried"]}
         if previous.keys() - set(files):
             fail(["repair synthesis cannot preserve a task outside the inventory"])
-        for i, task in enumerate(tasks):
+        for task in tasks:
             old = previous.get(task["file"])
             if old is None:
                 continue
             if old["id"] != task["id"]:
                 fail([f"repair synthesis would renumber {old['id']} ({task['file']})"])
+            # D-275: a carried task is rebuilt from the frozen brief and order.
+            # The prior plan's copy may hold EM wording or edges an earlier
+            # closure repair added; refusing over them sent planning to the EM.
             if task["file"] in carried_files:
-                if (task["brief"] != old["brief"]
-                        or set(task["depends_on"]) != set(old["depends_on"])
-                        or set(task["contracts"]) - set(old["contracts"])
-                        or set(task["tests"]) - set(old["tests"])):
-                    fail([f"repair synthesis conflicts with carried task {old['id']}"])
-                tasks[i] = old
+                task["contracts"] = sorted(
+                    {*task["contracts"], *carried_claims(old, contracts, paths)})
         # The subtree also owes still-runnable tests from the previous plan.
         # Historical parameter spellings resolve against this freeze.
         required = runnable_milestone_ids(
-            [{"changed_tests": scope["map_nodeids"], "changed_tests_granularity": "function"}],
+            [{"changed_tests": scope["map_nodeids"]
+              + [n for file in carried_files for n in previous[file]["tests"]],
+              "changed_tests_granularity": "function"}],
             {}, current_ids)
         # Keep runnable cases on their prior owner unless this freeze
         # explicitly repins them. Never infer an owner for a new test.
@@ -3248,8 +3338,6 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         current_owners = synthesis_ownership(deltas, contracts, erd_texts, current_ids, required)
         assigned = {n for t in tasks for n in t["tests"]}
         for task in tasks:
-            if task["file"] in carried_files:
-                continue
             for node in sorted(required - assigned):
                 if (current_owners[node] or prior_owners.get(node)) == task["file"]:
                     task["tests"].append(node)
@@ -3258,6 +3346,11 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         missing = required - assigned
         if missing:
             fail([f"repair synthesis would drop carried tests: {sorted(missing)}"])
+        for i, task in enumerate(tasks):        # same content: keep its bytes
+            old = previous.get(task["file"])
+            if old and all(old[k] == task[k] if isinstance(old[k], str)
+                           else set(old[k]) == set(task[k]) for k in task):
+                tasks[i] = old
         version = prior["version"] + 1
     frozen_v = 1
     if VERSION.exists():
@@ -3305,6 +3398,23 @@ def _load_plan_lenient(path, what="prior plan"):
     return plan
 
 
+def ride_along_claims(task, contracts, delta_paths):
+    """The contracts `task` claims on its own file that no active freeze
+    changed. The plan gate rejects them; a task carried from an earlier
+    milestone still has that milestone's claims and drops them (D-277)."""
+    if not delta_paths:
+        return []
+    changed = delta_changed_contract_ids(delta_paths)
+    pins = contract_file_pins(contracts)
+    return sorted(c for c in task["contracts"]
+                  if pins.get(c) == task["file"] and c not in changed)
+
+
+def carried_claims(task, contracts, delta_paths):
+    dropped = ride_along_claims(task, contracts, delta_paths)
+    return [c for c in task["contracts"] if c not in dropped]
+
+
 def cmd_subtree_scope(prior_path, delta_paths):
     """What must a delta re-plan cover? Computed against the prior plan and
     the CURRENT frozen spec. Prints a scope JSON for the orchestrator.
@@ -3328,6 +3438,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
     deltas = [load_json(Path(p), f"delta {p}") for p in delta_paths]
     mapping = contracts.get("test_mapping") or {}
     hit = set()
+    direct = set()
     changed_tests = set()
     contract_changed = False
     for d in deltas:
@@ -3347,6 +3458,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
         if "retired_tests" not in d:
             invalidation_ids |= set(d.get("changed_tests", [])) - current_ids
         hit |= _hit_task_ids(tasks, d, sorted(invalidation_ids))
+        direct |= _hit_task_ids(tasks, d, sorted(invalidation_ids), transitive=False)
         changed_tests |= set(slice_ids)
         if d.get("changed_contract_ids"):
             contract_changed = True
@@ -3363,6 +3475,10 @@ def cmd_subtree_scope(prior_path, delta_paths):
                 edges = _parse_delta_dag(body, _parse_brief_blocks(body))
                 moved = [f for f in locked & prior_files if new_owners.intersection(edges.get(f, []))]
                 hit |= _hit_task_ids(tasks, {"changed_files": moved})
+                direct |= {t["id"] for t in tasks if t["file"] in moved}
+    # D-277: a locked file reached only because a file it depends on changes
+    # has nothing to re-plan. --affected still resets and rechecks it.
+    hit -= {t["id"] for t in tasks if t["file"] in locked} - direct
     reemit = [{"file": t["file"], "keep_id": t["id"]}
               for t in tasks if t["id"] in hit]
     new_files = sorted(new_owners)
@@ -3412,9 +3528,9 @@ def cmd_subtree_scope(prior_path, delta_paths):
 def cmd_construct_one_file(prior_path, scope_path, delta_paths=()):
     """Cut 2 mechanical constructor. Reads the prior plan + subtree scope and
     prints a subtree JSON with exactly one task. Contracts and dependencies
-    carry from the prior task; tests update to scope.map_nodeids. When the
-    active delta range supplies a TPM-authored verbatim brief for this file,
-    the latest one is authoritative and replaces the carried brief. Refuses
+    carry from the prior task, plus any dependency the active deltas state;
+    tests update to scope.map_nodeids. The TPM's verbatim briefs in force for
+    this file (active_brief_segments) replace the carried brief. Refuses
     non-trivial scopes so the eligibility check lives with the scope logic
     (single source of truth)."""
     scope = load_json(Path(scope_path), "subtree scope")
@@ -3432,19 +3548,23 @@ def cmd_construct_one_file(prior_path, scope_path, delta_paths=()):
         fail([f"scope.reemit references keep_id {r['keep_id']} which is not "
               f"in the prior plan"])
     brief = prior_task["brief"]
+    deps = set(prior_task["depends_on"])
     if delta_paths:
-        for _, body in active_erd_delta_texts(
-            [Path(delta_path) for delta_path in delta_paths],
-        ):
-            delta_brief = _parse_brief_blocks(body).get(r["file"])
-            if delta_brief is not None:
-                brief = delta_brief[1]
+        paths = [Path(delta_path) for delta_path in delta_paths]
+        # D-276: the briefs in force, as synthesis and the EM see them. The
+        # newest alone erased the unbuilt instruction it was added to.
+        brief = verbatim_briefs(paths).get(r["file"], (None, brief))[1]
+        ids = {t["file"]: t["id"] for t in prior["tasks"]}
+        for _, body in active_erd_delta_texts(paths):
+            edges = _parse_delta_dag(body, _parse_brief_blocks(body))
+            deps |= {ids[f] for f in edges.get(r["file"], []) if f in ids}
     task = {
         "id": r["keep_id"],
         "file": r["file"],
-        "depends_on": prior_task["depends_on"],
+        "depends_on": sorted(deps),
         "brief": brief,
-        "contracts": prior_task["contracts"],
+        "contracts": carried_claims(
+            prior_task, load_json(CONTRACTS, "frozen contracts"), active_delta_paths()),
         "tests": scope["map_nodeids"],
     }
     print(json.dumps({
@@ -3537,7 +3657,9 @@ def cmd_merge_subtree(prior_path, subtree_path, scope_path):
 
     all_ids = carried_ids | {t["id"] for t in sub_tasks}
     current_families = {_id_family(c) for c in current_ids}
+    contracts = load_json(CONTRACTS, "frozen contracts")
     for t in carried:
+        t["contracts"] = carried_claims(t, contracts, active_delta_paths())
         # Stale mappings cannot survive on carried tasks by construction
         # (a removed id was mapped -> its task was hit -> re-emitted), but
         # the delta files are computed by refreeze.sh — filter defensively
@@ -3633,8 +3755,8 @@ def cmd_diagnosis(path):
 # ---------------------------------------------------------------------------
 def _closure_needs(tasks, contracts):
     """[(task_id, frozenset(owner_ids the task's closure must gain))] for every
-    mapped test whose route/import/browser closure is unsatisfied. Mirrors the
-    validate() closure checks (route ~L497, import ~L562, browser D-64 ~L603)."""
+    edge validate() would reject the plan for lacking: a mapped test's route or
+    import, a file the brief names, or one final task for browser tests (D-64)."""
     deps_of = {t["id"]: set(t.get("depends_on", [])) for t in tasks}
 
     def ancestors(tid):
@@ -3746,6 +3868,7 @@ def _closure_needs(tasks, contracts):
         return False
 
     needs = []
+    browser = False
     for t in tasks:
         closure = {t["id"]} | ancestors(t["id"])
         test_files = {n.split("::")[0] for n in t.get("tests", [])}
@@ -3759,8 +3882,22 @@ def _closure_needs(tasks, contracts):
                 owner = module_owner[mod]
                 if owner not in closure:
                     needs.append((t["id"], frozenset({owner})))
-        if closure != all_ids and any(is_browser(tf) for tf in test_files):
-            needs.append((t["id"], frozenset(all_ids - closure)))
+        browser = browser or any(is_browser(tf) for tf in test_files)
+        for other in tasks:
+            if (other["id"] not in closure and isinstance(t.get("brief"), str)
+                    and other["file"] in t["brief"]):
+                needs.append((t["id"], frozenset({other["id"]})))
+    # D-64 needs one final task: validate() moves unpinned browser tests to it.
+    # Only when the DAG has several ends does an order have to be added, and
+    # then the task that already runs last waits for the other ends. Making the
+    # tested task wait instead scheduled sync-keystore.js after the service
+    # worker that precaches it (Everything M2.2, D-274). Settle the edges above
+    # first: they can remove an end or change which task is last.
+    order = toposort(tasks)
+    if browser and not needs and order:
+        ends = all_ids - {d for deps in deps_of.values() for d in deps}
+        if len(ends) > 1:
+            needs.append((order[-1], frozenset(ends - {order[-1]})))
     return needs
 
 
@@ -3795,7 +3932,7 @@ def _repair_apply(tasks, needs_fn):
 
 def cmd_repair_closures(plan_path=None):
     """Best-effort closure auto-repair. Adds the depends_on edges the
-    route/import/browser closure checks would otherwise reject on (when
+    route/import/brief/browser checks would otherwise reject on (when
     acyclic), writes the repaired plan, and prints each edge added. Exit 0
     always — validate() is the authority and runs after."""
     p = Path(plan_path) if plan_path else PLAN
@@ -3814,6 +3951,45 @@ def cmd_repair_closures(plan_path=None):
         p.write_text(json.dumps(plan, indent=2) + "\n")
         for tid, add in repairs:
             print(f"closure-repair: {tid} depends_on += {add}")
+
+
+def verbatim_briefs(paths, deltas=None):
+    """{file: (task_id, brief)}: every active verbatim brief as the coder must
+    receive it, earlier additions included (active_brief_segments, D-230)."""
+    deltas = deltas or [load_json(path, f"delta {path}") for path in paths]
+    by_version = {version: delta for path, delta in zip(paths, deltas)
+                  if (version := _delta_version(path)) is not None}
+    return {
+        file_path: (segs[0][1], "\n\n".join(b.strip() for _, _, b in segs))
+        for file_path, segs in active_brief_segments(
+            active_erd_delta_texts(paths), by_version).items()
+    }
+
+
+def cmd_repair_briefs(plan_path=None):
+    """Put the TPM's verbatim brief back wherever a plan for this spec reworded
+    it (D-275). A file without one keeps the EM's brief. Exit 0 always —
+    validate() is the authority and runs after."""
+    p = Path(plan_path) if plan_path else PLAN
+    try:
+        plan = json.loads(p.read_text())
+        frozen_v = int(VERSION.read_text().strip())
+    except (OSError, ValueError):
+        return
+    if not isinstance(plan, dict) or plan.get("erd_version") != frozen_v:
+        return
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list) or not all(isinstance(t, dict) for t in tasks):
+        return
+    briefs = verbatim_briefs(active_delta_paths())
+    restored = [t for t in tasks if isinstance(t.get("file"), str)
+                and t["file"] in briefs and t.get("brief") != briefs[t["file"]][1]]
+    for t in restored:
+        t["brief"] = briefs[t["file"]][1]
+    if restored:
+        p.write_text(json.dumps(plan, indent=2) + "\n")
+        print("brief-repair: approved wording restored for "
+              + ", ".join(sorted(t["file"] for t in restored)))
 
 
 def cmd_repair_contracts(plan_path=None):
@@ -3954,6 +4130,12 @@ def main(argv):
         return
     if argv[0] == "--repair-closures" and len(argv) <= 2:
         cmd_repair_closures(argv[1] if len(argv) == 2 else None)
+        return
+    if argv[0] == "--repair-briefs" and len(argv) <= 2:
+        cmd_repair_briefs(argv[1] if len(argv) == 2 else None)
+        return
+    if argv == ["--test-owners"]:
+        cmd_test_owners()
         return
     if argv[0] == "--repair-contracts" and len(argv) <= 2:
         cmd_repair_contracts(argv[1] if len(argv) == 2 else None)

@@ -1,0 +1,23 @@
+scripts/validate-plan.py	            family_map.setdefault(family, owner)	            pass	stated owner ignored
+scripts/validate-plan.py	            family_map.setdefault(family, owner)	            family_map[family] = owner	ERD row overrides a contract pin
+scripts/validate-plan.py	                if len(away) == len(t["tests"]) and not spec_pinned.intersection(away):	                if False:	task stripped of its only signal
+scripts/validate-plan.py	            owners[family] = files.pop() if len(files) == 1 else None	            owners[family] = max(files)	ambiguous owner used
+scripts/validate-plan.py	            needs.append((order[-1], frozenset(ends - {order[-1]})))	            needs.append((order[0], frozenset(ends - {order[0]})))	wrong task waits
+scripts/validate-plan.py	        if len(ends) > 1:	        if False:	loose ends stay
+scripts/validate-plan.py	                    and other["file"] in t["brief"]):	                    and False):	brief dependency not added
+scripts/validate-plan.py	                    {*task["contracts"], *carried_claims(old, contracts, paths)})	                    {*task["contracts"], *old["contracts"]})	finished claim carried by a repair
+scripts/validate-plan.py	              + [n for file in carried_files for n in previous[file]["tests"]],	              + [],	carried test dropped
+scripts/validate-plan.py	                and t["file"] in briefs and t.get("brief") != briefs[t["file"]][1]]	                and False]	EM keeps its rewording
+scripts/validate-plan.py	    if not isinstance(plan, dict) or plan.get("erd_version") != frozen_v:	    if not isinstance(plan, dict):	stale plan reworded
+scripts/validate-plan.py	        brief = verbatim_briefs(paths).get(r["file"], (None, brief))[1]	        brief = brief	one-file path keeps old brief
+scripts/validate-plan.py	            deps |= {ids[f] for f in edges.get(r["file"], []) if f in ids}	            pass	new dependency lost
+scripts/validate-plan.py	    hit -= {t["id"] for t in tasks if t["file"] in locked} - direct	    pass	locked dependent re-planned
+scripts/validate-plan.py	    hit -= {t["id"] for t in tasks if t["file"] in locked} - direct	    hit -= {t["id"] for t in tasks if t["file"] in locked}	directly changed locked file skipped
+scripts/validate-plan.py	        if size > MAX_BRIEF_CHARS and file_path in inventory:	        if False:	long stack passes the freeze
+scripts/validate-plan.py	        elif segs[-1][0] == "unversioned":	        elif False:	stacking not named
+scripts/validate-plan.py	    return {"changed_files": [] if contracts == before else contracts.get("changed_files", []),	    return {"changed_files": contracts.get("changed_files", []),	planning-only freeze refused
+scripts/validate-plan.py	            changed |= function_changes(f"tests/{name}", *sources)[0]	            pass	tests-only freeze read as planning-only
+scripts/refreeze_delta.py	        if known := [fam for fam in bad if fam in history]:	        if known := []:	last owner not offered
+scripts/orchestrate.sh	[ -n "$(git status --porcelain -- tasks/plan.json)" ] && python3 "$PLANE_DIR/scripts/validate-plan.py" --repair-briefs	python3 "$PLANE_DIR/scripts/validate-plan.py" --repair-briefs	committed plan reworded
+scripts/validate-plan.py	        t["contracts"] = carried_claims(t, contracts, active_delta_paths())	        pass	finished claim carried by a merge
+scripts/validate-plan.py	            if task["file"] in carried_files:	            if False:	carried claims lost

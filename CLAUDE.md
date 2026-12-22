@@ -63,7 +63,7 @@ Testing:      pytest
 │   │                           check-test-direction.py, check-test-surface.py (INV-4),
 │   │                           extract-test-functions.py, context-budget.py,
 │   │                           standing-summary.py,
-│   │                           instruction_checks.py (D-270..D-272)
+│   │                           instruction_checks.py (D-270..D-272, D-276)
 │   ├── contracts-delta.py / contracts-merge.py / spec_artifacts.py
 │   │                         # contract slicing/merging + shared artifact helpers
 │   ├── completion-ledger.py / flake-ledger.py / metrics-report.py
