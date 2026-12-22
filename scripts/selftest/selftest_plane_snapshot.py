@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 ORCHESTRATE = HERE.parent / "orchestrate.sh"
 SANDBOX_RUN = HERE.parent / "sandbox-run.sh"
@@ -814,3 +816,124 @@ def test_cancel_archives_checkpoint_and_unlocks_next_freeze(tmp_path):
     assert r.returncode and "refreeze before" in r.stderr
     assert subprocess.check_output(["python3", str(builder / "scripts/milestone_plane.py"),
                                     str(app), "refreeze", ""], text=True).strip() == second + " migrate"
+
+
+# --- D-265: a finished milestone is recognised from history, not leftovers ---
+
+def _milestone_app(tmp_path):
+    """Builder one release ahead of an app; returns helpers bound to both."""
+    builder, _, first = _builder_repo(tmp_path)
+    app = _swbp_app(tmp_path, first)
+    (app / ".gitignore").write_text(".pipeline-state/\n")
+    _git(app, "config", "core.hooksPath", "/dev/null")
+    _git(app, "add", "-A")
+    _git(app, "commit", "-qm", "seed")
+    _git(builder, "commit", "--allow-empty", "-qm", "merged")
+    second = _git(builder, "rev-parse", "HEAD")
+
+    def boundary(title, sha=first):
+        _git(app, "commit", "-q", "--allow-empty", "-m", title, "-m", f"Swbp-Plane: {sha}")
+
+    def select(*args, fail=False):
+        r = subprocess.run([sys.executable, str(builder / "scripts/milestone_plane.py"),
+                            str(app), *args], capture_output=True, text=True)
+        assert bool(r.returncode) == fail, (r.stdout, r.stderr)
+        return r.stderr if fail else r.stdout.strip()
+
+    return app, first, second, boundary, select
+
+
+def _checkpoint(app, plane, *, spec=None, tasks=()):
+    state = app / ".pipeline-state"
+    (state / "tasks").mkdir(parents=True)
+    (state / "plane-sha").write_text(plane + "\n")
+    (state / "delta_baseline_spec").write_text("1\n")
+    (state / "last-preview-sha").write_text("preview\n")
+    if spec is not None:
+        (state / "spec_version").write_text(f"{spec}\n")
+    for task in tasks:
+        (state / "tasks" / f"{task}.status").write_text("done\n")
+    return state
+
+
+@pytest.mark.parametrize("spec,tasks", [(None, ()), (4, ("T1",))])
+def test_checkpoint_of_a_finished_milestone_does_not_block_the_next(tmp_path, spec, tasks):
+    """Vortex 2026-12: the milestone finished in the VM; the host kept an older
+    run's plane-sha and every refreeze was refused as mid-milestone."""
+    app, first, second, boundary, select = _milestone_app(tmp_path)
+    boundary("[refreeze v5]")
+    boundary("[success] spec v5")
+    state = _checkpoint(app, "a" * 40, spec=spec, tasks=tasks)
+    (app / "notes.bak").write_text("mine")          # unrelated untracked file
+    before = sorted(p.name for p in state.iterdir())
+    assert select("refreeze", "", "--diff") == second
+    assert sorted(p.name for p in state.iterdir()) == before   # preview changes nothing
+    assert select("refreeze", "") == second + " migrate"
+    assert sorted(p.name for p in state.iterdir()) == ["last-preview-sha"]
+    kept = next((app / ".git").glob("swbp-stale-*/.pipeline-state"))
+    assert (kept / "plane-sha").read_text().strip() == "a" * 40
+    assert (kept / "delta_baseline_spec").exists()
+    assert (app / "notes.bak").read_text() == "mine"
+
+
+@pytest.mark.parametrize("spec", [None, 5])
+def test_checkpoint_with_live_tasks_still_holds_its_builder(tmp_path, spec):
+    """Tasks of the current (or an unknown) spec are work in flight."""
+    app, first, _, boundary, select = _milestone_app(tmp_path)
+    boundary("[refreeze v5]")
+    boundary("[success] spec v5")
+    state = _checkpoint(app, "a" * 40, spec=spec, tasks=("T1",))
+    assert "mid-milestone" in select("refreeze", "", fail=True)
+    assert (state / "tasks/T1.status").exists()
+
+
+def test_unfinished_milestone_with_conflicting_checkpoint_is_refused(tmp_path):
+    app, _, _, boundary, select = _milestone_app(tmp_path)
+    boundary("[refreeze v5]")
+    _checkpoint(app, "a" * 40, spec=5, tasks=("T1",))
+    assert "inconsistent" in select("refreeze", "", fail=True)
+
+
+@pytest.mark.parametrize("how", ["merge", "squash"])
+def test_milestone_finished_on_a_branch_is_finished_after_the_pull_request(tmp_path, how):
+    app, _, second, boundary, select = _milestone_app(tmp_path)
+    boundary("[success] spec v4")
+    boundary("[refreeze v5]")
+    main = _git(app, "branch", "--show-current")
+    _git(app, "checkout", "-qb", "work")
+    (app / ".pipeline-completions.json").write_text(
+        '{"schema_version": 1, "specs": {"4": {"tasks": {}}, "5": {"tasks": {}}}}')
+    _git(app, "add", "-A")
+    boundary("[success] spec v5")
+    _git(app, "checkout", "-q", main)
+    _git(app, "commit", "-q", "--allow-empty", "-m", "docs on main")
+    if how == "merge":
+        _git(app, "merge", "-q", "--no-ff", "-m", "Merge pull request", "work")
+    else:
+        _git(app, "merge", "-q", "--squash", "work")
+        _git(app, "commit", "-qm", "Milestone five (#5)")
+    assert select("refreeze", "") == second + " migrate"
+
+
+def test_merging_an_older_success_does_not_finish_the_current_milestone(tmp_path):
+    app, first, _, boundary, select = _milestone_app(tmp_path)
+    boundary("[refreeze v4]")
+    main = _git(app, "branch", "--show-current")
+    _git(app, "checkout", "-qb", "work")
+    boundary("[success] spec v4")
+    _git(app, "checkout", "-q", main)
+    boundary("[refreeze v5]")
+    _git(app, "merge", "-q", "--no-ff", "-m", "Merge pull request", "work")
+    assert select("refreeze", "") == first
+
+
+def test_merging_an_unfinished_milestone_holds_its_builder(tmp_path):
+    app, first, _, boundary, select = _milestone_app(tmp_path)
+    boundary("[success] spec v4")
+    main = _git(app, "branch", "--show-current")
+    _git(app, "checkout", "-qb", "work")
+    boundary("[refreeze v5]")
+    _git(app, "checkout", "-q", main)
+    _git(app, "commit", "-q", "--allow-empty", "-m", "docs on main")
+    _git(app, "merge", "-q", "--no-ff", "-m", "Merge pull request", "work")
+    assert select("refreeze", "") == first

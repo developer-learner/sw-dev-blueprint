@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-265 — 2026-12-22 — Recognise a finished milestone from history
+
+Vortex v50 finished in the VM, but an October checkpoint left on the host
+refused every later refreeze as mid-milestone. A checkpoint is now finished
+when the newest boundary is a success and it holds no tasks, or its recorded
+spec is older than that success. The next refreeze archives it under
+`.git/swbp-stale-*` and keeps the preview files. Tasks of the same or an
+unknown spec still hold their builder.
+Boundaries are read across every merged branch, not the first parent alone.
+A milestone finished through a pull request (merged or squashed) releases its
+builder. A merged unfinished freeze keeps its builder, where before it did
+not. Lines that disagree about the builder at one version stop.
+
 ## D-264 — 2026-12-19 — Keep passing files through a repair re-plan
 
 Everything v92 regressed passing sync files after a repair re-plan reworded
