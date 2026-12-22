@@ -2705,8 +2705,56 @@ def cmd_check_brief_lengths(erd_path):
         fail(errs)
 
 
+def _staged_delta_preview(contracts, tests_dir):
+    """What the DELTA file of a freeze now being staged will hold, as far as
+    _is_planning_only_delta needs it."""
+    from refreeze_delta import function_changes
+
+    before = load_json(CONTRACTS, "frozen contracts") if CONTRACTS.exists() else {}
+    tests = Path(tests_dir)
+    changed = set()
+    for name in {p.relative_to(root) for root in (tests, Path("tests"))
+                 for p in root.rglob("*.py")}:
+        old, new = (root / name for root in (Path("tests"), tests))
+        sources = [p.read_text() if p.is_file() else "" for p in (old, new)]
+        if sources[0] != sources[1]:
+            changed |= function_changes(f"tests/{name}", *sources)[0]
+    # A freeze that stages no contracts declares no files of its own (D-86).
+    return {"changed_files": [] if contracts == before else contracts.get("changed_files", []),
+            "changed_tests": sorted(changed)}
+
+
+def stacked_brief_findings(text, contracts, active, inventory, tests_dir):
+    """(warnings, errors) for briefs this freeze adds to earlier ones in the
+    open milestone (D-276). The build delivers them joined; past MAX_BRIEF_CHARS it halts."""
+    if not active:
+        return [], []
+    deltas = {_delta_version(path): load_json(path, "active milestone delta") for path in active}
+    deltas[None] = _staged_delta_preview(contracts, tests_dir)
+    segments = active_brief_segments([*active_erd_delta_texts(active), (None, text)], deltas)
+    warnings, errors = [], []
+    for file_path, segs in sorted(segments.items()):
+        if len(segs) < 2:
+            continue
+        size = len("\n\n".join(brief.strip() for _, _, brief in segs))
+        earlier = ", ".join(label for label, _, _ in segs if label != "unversioned")
+        advice = (f"If this freeze restates the whole change, head it "
+                  f"`### {segs[-1][1]} — {file_path} (replaces)`")
+        if size > MAX_BRIEF_CHARS and file_path in inventory:
+            errors.append(
+                f"the brief for {file_path} is added to the brief from {earlier}, still in "
+                f"force in this milestone: {size} chars together (max {MAX_BRIEF_CHARS}), so "
+                f"the build would halt. {advice}; otherwise shorten or split it")
+        elif segs[-1][0] == "unversioned":
+            warnings.append(
+                f"the brief for {file_path} is added to the brief from {earlier}, still in "
+                f"force in this milestone: the coder gets both ({size} of {MAX_BRIEF_CHARS} "
+                f"chars). {advice}")
+    return warnings, errors
+
+
 def cmd_check_instructions(erd_path, contracts_path, tests_dir):
-    """Refreeze gate (D-269..D-272): report every staged instruction the build
+    """Refreeze gate (D-269..D-272, D-276): report every staged instruction the build
     would drop or could not satisfy, all at once. `tests_dir` is the suite as
     this freeze leaves it; a table its fixtures create is a declaration."""
     from instruction_checks import (
@@ -2725,6 +2773,8 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
     errors = brief_errors(text, _BRIEF_RE, inventory, contracts.get("no_edit_files", []))
     errors += dag_errors(text, briefs, edges, spans, unplaced, inventory)
     errors += note_errors(text, inventory)
+    stacked, too_long = stacked_brief_findings(text, contracts, active, inventory, tests_dir)
+    errors += too_long
     files = [path for tree in (tests_dir, *build_dir().split())
              for path in sorted(Path(tree).rglob("*"))
              if path.is_file() and path.suffix in
@@ -2737,7 +2787,7 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
               if isinstance(entry, dict) and isinstance(entry.get("testid"), str)}
     unlocked, warnings = testid_findings(
         briefs, locked, source_testids(p for p in files if Path(tests_dir) not in p.parents))
-    for warning in warnings:
+    for warning in [*stacked, *warnings]:
         print(f"WARNING: {warning}", file=sys.stderr)
     for error in [*errors, *unlocked]:
         print(f"INSTRUCTION FAIL: {error}", file=sys.stderr)
@@ -3459,9 +3509,9 @@ def cmd_subtree_scope(prior_path, delta_paths):
 def cmd_construct_one_file(prior_path, scope_path, delta_paths=()):
     """Cut 2 mechanical constructor. Reads the prior plan + subtree scope and
     prints a subtree JSON with exactly one task. Contracts and dependencies
-    carry from the prior task; tests update to scope.map_nodeids. When the
-    active delta range supplies a TPM-authored verbatim brief for this file,
-    the latest one is authoritative and replaces the carried brief. Refuses
+    carry from the prior task, plus any dependency the active deltas state;
+    tests update to scope.map_nodeids. The TPM's verbatim briefs in force for
+    this file (active_brief_segments) replace the carried brief. Refuses
     non-trivial scopes so the eligibility check lives with the scope logic
     (single source of truth)."""
     scope = load_json(Path(scope_path), "subtree scope")
@@ -3479,17 +3529,20 @@ def cmd_construct_one_file(prior_path, scope_path, delta_paths=()):
         fail([f"scope.reemit references keep_id {r['keep_id']} which is not "
               f"in the prior plan"])
     brief = prior_task["brief"]
+    deps = set(prior_task["depends_on"])
     if delta_paths:
-        for _, body in active_erd_delta_texts(
-            [Path(delta_path) for delta_path in delta_paths],
-        ):
-            delta_brief = _parse_brief_blocks(body).get(r["file"])
-            if delta_brief is not None:
-                brief = delta_brief[1]
+        paths = [Path(delta_path) for delta_path in delta_paths]
+        # D-276: the briefs in force, as synthesis and the EM see them. The
+        # newest alone erased the unbuilt instruction it was added to.
+        brief = verbatim_briefs(paths).get(r["file"], (None, brief))[1]
+        ids = {t["file"]: t["id"] for t in prior["tasks"]}
+        for _, body in active_erd_delta_texts(paths):
+            edges = _parse_delta_dag(body, _parse_brief_blocks(body))
+            deps |= {ids[f] for f in edges.get(r["file"], []) if f in ids}
     task = {
         "id": r["keep_id"],
         "file": r["file"],
-        "depends_on": prior_task["depends_on"],
+        "depends_on": sorted(deps),
         "brief": brief,
         "contracts": prior_task["contracts"],
         "tests": scope["map_nodeids"],

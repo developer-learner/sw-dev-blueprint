@@ -551,7 +551,7 @@ if [ -f "$IN/ERD-DELTA.md" ]; then
     || { record_catch validate-plan; reject "a verbatim coder brief exceeds MAX_BRIEF_CHARS (D-261) — tighten or split the named brief and restage"; }
 fi
 
-# --- D-270..D-272: every staged instruction must be one the build can use ---
+# --- D-270..D-272, D-276: every staged instruction must be one the build can use
 # A brief under a near-miss heading, an unreadable dependency line and a
 # mistyped repair note used to be skipped in silence and surface at planning
 # or mid-build. Names shared between parts (test ids, table columns) are
@@ -561,7 +561,7 @@ if [ "$V" -eq 0 ] && [ ! -f "$INSTRUCTIONS" ]; then INSTRUCTIONS="$IN/ERD.md"; f
 if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$INSTRUCTIONS" ]; then
   python3 "$PLANE_DIR/scripts/validate-plan.py" --check-instructions \
     "$INSTRUCTIONS" "$INV4_CONTRACTS" "$PREVIEW/tests" \
-    || { record_catch instruction-checks; reject "staged instructions would be ignored or cannot be satisfied (D-270/D-271/D-272) — each line above names the text and the accepted form"; }
+    || { record_catch instruction-checks; reject "staged instructions would be ignored or cannot be satisfied (D-270/D-271/D-272/D-276) — each line above names the text and the accepted form"; }
 fi
 
 # --- Item 1: every changed test function must carry an owning-file pin ---
