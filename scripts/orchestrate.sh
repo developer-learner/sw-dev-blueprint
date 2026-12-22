@@ -696,17 +696,6 @@ record_exit() {
 }
 trap 'record_exit' EXIT
 
-# M2b criterion 4: finalize a validated milestone in a RECOVERABLE order —
-# persist durable results, THEN commit the [success] evidence, THEN remove the
-# runtime checkpoint. The prior code deleted $STATE_DIR and set SUCCESS_RECORDED
-# before a `... || true`-swallowed commit, so a commit failure (signing under
-# active provenance, git identity, a hook) still exited 0 with the checkpoint
-# gone. Now a commit failure is surfaced (exit 3, checkpoint kept) while the
-# already-persisted results stand. Validation truth is unchanged: the
-# measurement row records fault_role=none — finalization is a separate axis and
-# is never attributed as a feature fault. Reads globals COMPLETION_LEDGER,
-# FLAKE_LEDGER, STATE_DIR, FROZEN_V, SWBP_PLANE_SHA, METRICS_REPORT_TOOL; calls
-# exit (extracted verbatim by selftest_provenance_m2's finalize_success cases).
 # D-268: this green verdict stands on its own, but an earlier run at this spec
 # had tests that failed only under load. Count them toward the D-111 threshold.
 record_load_only_history() {
@@ -723,6 +712,17 @@ record_load_only_history() {
 NOTE (D-268): an earlier verdict at this spec failed only under full-run load ($names). This run passed in full; the occurrence is in the flake ledger."
 }
 
+# M2b criterion 4: finalize a validated milestone in a RECOVERABLE order —
+# persist durable results, THEN commit the [success] evidence, THEN remove the
+# runtime checkpoint. The prior code deleted $STATE_DIR and set SUCCESS_RECORDED
+# before a `... || true`-swallowed commit, so a commit failure (signing under
+# active provenance, git identity, a hook) still exited 0 with the checkpoint
+# gone. Now a commit failure is surfaced (exit 3, checkpoint kept) while the
+# already-persisted results stand. Validation truth is unchanged: the
+# measurement row records fault_role=none — finalization is a separate axis and
+# is never attributed as a feature fault. Reads globals COMPLETION_LEDGER,
+# FLAKE_LEDGER, STATE_DIR, FROZEN_V, SWBP_PLANE_SHA, METRICS_REPORT_TOOL; calls
+# exit (extracted verbatim by selftest_provenance_m2's finalize_success cases).
 finalize_success() {
   FAULT_ROLE="none"
   record_measurement 0 "" ""
