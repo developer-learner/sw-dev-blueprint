@@ -21,6 +21,21 @@
 
 ## Decisions
 
+## D-268 — 2026-12-22 — Tell a load-only failure from spec drift
+
+Everything halted as drift on a docs-only commit: four mapped UI tests failed
+under full-run load and passed 28/28 alone. D-77 re-ran only unmapped tests,
+so a mapped failure went straight to an EM drift consult that could reopen a
+passing task. Failing mapped tests now also run alone twice, then the verdict
+scope runs once more in the same order. If any of that fails, it is drift as
+before, and the first repeat stops the re-runs. If all of it passes, the run
+still halts red, named load-only, with no model consulted and nothing changed.
+**Mapped tests are never accepted on re-runs.** Success needs a complete green
+verdict in a later run, which records the occurrence in the flake ledger. A
+second load-only failure at one spec, or the D-111 threshold, goes to the TPM.
+Alternative rejected: continue automatically as D-77 does for unmapped tests.
+That would relax acceptance for the behavior a milestone is building.
+
 ## D-267 — 2026-12-22 — A rebuild rechecks accepted files before rewriting them
 
 After `swbp cancel` the empty-state guard requires

@@ -83,7 +83,7 @@ container-image builds and model downloads.
 | **LM Studio** (or any OpenAI-compatible local server) | Serves the EM and coder seats | Map roles in `~/.config/sw-dev-blueprint/models.env` — the repo never names models (D-41) |
 | A **~27B-class dense local model, 32K context, passing the Rule 1 seat check** | The proven floor for the coder/EM seats — smaller or heavily-MoE models failed task-level work in this repo's own history (D-12/D-14/D-66). Quantization: 4-bit is the CEO default (D-72); keep an 8-bit variant loadable for reactive escalation on the D-72 trigger signals | Rule 1 (BLUEPRINT.md): the seat must return its artifact in `content` — check with `scripts/seat-check.sh` |
 | **ruff** inside Linux | `refreeze.sh` lints staged tests at the freeze door and fails closed without it (D-67) | Install it in the dev VM |
-| **python3, git**; `gh` optional | Gate scripts, version control, template drift-check | — |
+| **python3, git**; `gh` optional | Gate scripts, version control, app guard | — |
 | A **frontier LLM** (any — web chat, agent CLI, or the LLM already on the job) | Plays the TPM seat you name per session (D-139): writes the spec + tests you freeze | No API needed — the filesystem is the only integration (D-29) |
 
 Want to see what you're signing up for before installing anything? Read

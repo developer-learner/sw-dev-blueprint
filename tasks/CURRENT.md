@@ -19,29 +19,32 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-19.** D-261–264 (Everything M3.4–M3.5 P1 findings) merged to
-main in PR #14. D-259 and D-260 follow on branch
-`fix/repair-delivery-d259-d260`, which merges `fix/verified-repair-delivery`
-with main. Active app runs keep their recorded Blueprint revision (D-258).
+**2026-12-22.** Branch `fix/reliability-p1` holds D-265 to D-268: milestone
+detection, delivery of corrected instructions, rebuilds after a cancel and
+load-only failures. It closes the last P1 backlog items (19 and 23). Not yet
+merged. Verified by selftests and simulated runs, not by a live app milestone.
+Two older branches are not on main: `feat/vortex-seat-identity` (D-243) and
+`fix/verification-gaps`, whose D-244 to D-248 landed separately in PR #8.
 
-**2026-12-17.** Branch `fix/blueprint-milestone-main` includes D-254–258.
-Automatic plan attribution and milestone adoption are staged for release.
-Preserve the existing commit history when merging so apps on bac32f2 can
-verify ancestry. Refresh the host and VM launchers once after release.
+**2026-12-19.** D-261–264 (Everything M3.4–M3.5 P1 findings) merged in
+PR #14, D-259 and D-260 in PR #15. Everything milestones have run on that
+version since. Active app runs keep their recorded revision (D-258).
 
-**2026-12-17.** Everything M2.1 review on `fix/m21-repair-guard` from
-main ff3836b. D-254 through D-256 cover cross-spec retries, baseline tests
+**2026-12-17.** D-254–258 merged in PR #12, including automatic plan
+attribution and milestone adoption. Merge Blueprint branches with their
+history intact so apps can verify ancestry.
+
+**2026-12-17.** Everything M2.1 review (merged in PR #12). D-254 through D-256 cover cross-spec retries, baseline tests
 and repeat EM diagnosis. Qwen4 retains both roles. Verify on the next live
 repair before treating the operational improvement as measured.
 
 **2026-12-13.** D-250 merged in PR #10 at 38ffa15. D-251 and D-252
-are implemented on `fix/blueprint-release-gates`. Host verification and
-release remain separate. Existing apps retain their builder pins. Qwen4
+merged in PR #11. Existing apps retain their builder pins. Qwen4
 remains in both seats. See docs/TESTING.md for the strict handoff command.
 
 **Earlier on 2026-12-13.** D-249 merged in PR #9 at 82d0fbf. Qwen4 remains EM and
 coder. Testchat attachments closed the outstanding live observation requests.
-D-250 on `fix/blueprint-repair-planning` addresses the repair failures
+D-250 (merged in PR #10) addresses the repair failures
 reproduced from both archived freezes. Verification uses isolated copies of
 the plans. No app adoption or fresh model run is required for this check.
 

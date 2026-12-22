@@ -6712,19 +6712,30 @@ def test_recurring_flake_bypasses_em_and_routes_to_tpm_bundle():
 
 def test_flake_one_mapped_among_many_keeps_drift(tmp_path):
     """A single delta-mapped failing node — even alongside many unmapped
-    ones — is real signal, not a flake candidate. The all_carried loop
-    breaks on the first mapped hit, the DRIFT path is preserved, and
-    isolation runs must NEVER fire (they would waste budget on a
-    known-drift case)."""
+    ones — is never flake-green: the DRIFT path is preserved. Since D-268
+    the nodes are re-run alone to name the failure, and the first one that
+    fails again ends it, so real drift costs one extra run."""
     r = run_drive_drift(
         tmp_path,
         failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",
-        rt_outcomes="",   # must not be consumed — a call would go BAD
+        rt_outcomes="1",
     )
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _kv(r.stdout, "FINAL_TESTS_RC") == "1"    # DRIFT preserved
     assert _kv(r.stdout, "FLAKE_NOTE") == ""
-    assert _kv(r.stdout, "RT_CALLS") == "0"          # no isolation runs
+    assert _kv(r.stdout, "RT_CALLS") == "1"          # reproduced alone: stop
+
+
+def test_flake_mapped_node_is_never_green_even_when_every_rerun_passes(tmp_path):
+    r = run_drive_drift(
+        tmp_path,
+        failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",
+        rt_outcomes="0:0:0:0:0",
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _kv(r.stdout, "FINAL_TESTS_RC") == "1"
+    assert _kv(r.stdout, "FLAKE_NOTE") == ""
+    assert _kv(r.stdout, "FLAKE_RECORDS") == ""
 
 
 def test_flake_collection_error_bypasses_the_whole_block(tmp_path):
@@ -6777,12 +6788,10 @@ def test_flake_failing_and_detail_survive_isolation_clobber(tmp_path):
         "original detail preserved across isolation"
 
 
-def test_flake_failing_and_detail_untouched_when_isolation_never_ran(tmp_path):
-    """When a mapped node short-circuits the flake path, the save/restore
-    dance is never reached — but nothing else touches FAILING/FAIL_DETAIL
-    either (RT_CALLS=0 above proves it), so the values arrive at the DRIFT
-    handler unmodified. This is the symmetric pin to the isolation-ran
-    case above: same guarantee, different code path."""
+def test_flake_failing_and_detail_untouched_when_a_mapped_node_failed(tmp_path):
+    """With a mapped node in the failure, the original FAILING/FAIL_DETAIL
+    still arrive at the DRIFT handler unmodified. This is the symmetric pin
+    to the all-carried case above: same guarantee, different code path."""
     r = run_drive_drift(
         tmp_path,
         failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",

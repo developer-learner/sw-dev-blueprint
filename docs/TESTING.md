@@ -301,6 +301,12 @@ the rule is fail-closed. A green re-run lets the flake be accepted, but that is
 evidence, not proof, so the milestone lands labelled `[success] spec vN — WITH
 ACCEPTED FLAKE`, never as a plain success (D-220).
 
+A mapped test is never accepted this way. When mapped tests fail in the
+verdict, the same re-runs only decide the name of the halt (D-268): drift if
+any failure repeats, load-only if every test passes alone twice and the
+repeated verdict is green. A load-only halt consults no model. Check machine
+load and re-run the build once. A repeat at the same spec goes to the TPM.
+
 The sandbox image is built by the builder at first use: `sandbox-run.sh`
 builds the canonical `Containerfile` (or an app's override) when its content
 tag is missing, at the start of the next pipeline run (D-222, superseding

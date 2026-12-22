@@ -103,7 +103,7 @@ aggregates them into a single copy-pasteable file:
 Each bundle contains, self-contained (the TPM has no repo access):
 
 1. **Header** — kind (`spec-wrong` | `caps-exhausted` | `spec-drift` |
-   `spec-defect` | `repeated-failure` | `invalid-diagnosis`), task id (`DRIFT` and `SPEC-DEFECT` are run-level, not
+   `spec-defect` | `repeated-failure` | `recurring-flake` | `invalid-diagnosis`), task id (`DRIFT` and `SPEC-DEFECT` are run-level, not
    task-level), frozen spec version.
 2. **Task entry** — the full `plan.json` entry, verbatim JSON (task-level
    bundles only).
