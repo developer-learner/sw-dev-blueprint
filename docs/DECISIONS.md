@@ -21,6 +21,49 @@
 
 ## Decisions
 
+## D-280 — 2026-12-22 — Rechecks of accepted files share one test run
+
+A recheck runs a file's own tests although the file did not change. Each one
+started its own container, and the milestone verdict then ran the same tests
+again. Lint, module and smoke checks still run per file, in place. The tests
+now run together, before any coder call or stricter recheck, so no model builds
+on a broken file. When nothing is left to build, the milestone verdict runs
+them. If a shared run is red, or did not run every waiting test, each file is
+rechecked alone, as before. If all of them then pass alone and nothing changed,
+the first red verdict stands and goes to the flake rules (D-77). Tests that the
+freeze changed never wait, and a killed run starts the recheck again.
+A simulated ten-file correction fell from 30.6 s to 15.5 s (two runs each).
+**Do not suggest:** skipping rechecks. In one Everything log, 19 of 196 failed.
+Running files in parallel (backlog item 22) needs its own evidence first.
+
+## D-279 — 2026-12-22 — Readiness asks for a full run only when one is needed
+
+Two cases forced a full run that proved nothing new. A milestone verdict could
+run every frozen test and still count as partial (Everything v62, 8 mapped plus
+208 dependent tests, all 216). It now counts as full when the report shows a
+clean pass of every frozen test and the whole app type-checks. And a commit
+that changes only documentation no longer expires the result. Documentation is
+`docs/`, and Markdown at the top level or in `tasks/`. It is not exempt when
+code, tests, contracts or build settings name the file or its folder, or search
+the project root, when `docs/` holds a published site, or when anything else
+changed. A path that code assembles from parts at run time is not recognised.
+Replayed on past documentation commits: 49 of 52 in Everything and 51 of 56 in
+Vortex would have needed no new run.
+**Do not suggest:** exempting other folders by name. Code may read them.
+
+## D-278 — 2026-12-22 — A hung test is stopped and named
+
+Only the 30-minute limit on a whole run caught a hang, and it named nothing.
+Each test, with setup and teardown, now has 300 seconds (`SWBP_TEST_TIMEOUT`,
+0 turns it off). The slowest passing test in any app takes 15 s. The timer is
+Python's `faulthandler`, a C thread, so it also stops a hung regular expression.
+In a task's own run the hung test is a failed test and goes back to the coder.
+In a milestone verdict it stays "no verdict", because the rest of the suite
+never ran, so the flake rules cannot accept it. A freeze whose red check hangs
+is still refused, and now says which test.
+**Do not suggest:** raising an exception inside the test. A test can swallow
+it, and the shared browser is often unusable afterwards.
+
 ## D-277 — 2026-12-22 — A locked dependent is rechecked, not re-planned
 
 Everything v94 repaired one file, but the locked service worker depends on it.
