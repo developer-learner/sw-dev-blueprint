@@ -99,6 +99,10 @@ Modes:
                                             the build reads, and test ids and table
                                             columns in briefs match what is declared;
                                             exit 0/1 naming every problem.
+  validate-plan.py --test-owners            print the last stated owner file of every
+                                            frozen test, from every freeze (D-273)
+  validate-plan.py --repair-briefs [PLAN]   restore the TPM's verbatim briefs in a
+                                            plan for the current spec (D-275)
   validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
@@ -1238,8 +1242,23 @@ def validate():
                 if isinstance(pins, list):
                     for pin in pins:
                         family_map[pin] = owner
+    # D-273: an owner the TPM stated only in this milestone's ERD-DELTA counts
+    # too. The pin gate accepts it at the freeze and synthesis uses it; the
+    # gate alone ignored it, so D-64 swept those tests onto the final task.
+    spec_pinned = set(family_map)
+    for family, owner in stated_owners(active_erd_delta_texts(delta_paths)).items():
+        if owner in by_file:
+            family_map.setdefault(family, owner)
     if family_map:
         for t in tasks:
+            # Never take a task's only acceptance signal on the strength of an
+            # ERD-DELTA row: the emptied task would fail the next validation.
+            if t["file"] not in contracts.get("smoke_checks", {}):
+                away = [_id_family(n) for n in t["tests"]
+                        if family_map.get(_id_family(n), t["file"]) != t["file"]]
+                if len(away) == len(t["tests"]) and not spec_pinned.intersection(away):
+                    for family in away:
+                        family_map.pop(family, None)
             moves = {}
             keep = []
             for n in t["tests"]:
@@ -2788,6 +2807,40 @@ def _parse_delta_dag(text, brief_files):
     return _read_delta_dag(text, brief_files)[0]
 
 
+def stated_owners(erd_texts):
+    """{test family: file} from the "## Test-to-file mapping" rows of
+    `erd_texts`, oldest first: the newest statement wins (D-273). A family one
+    freeze gives to two files is ambiguous and has no stated owner."""
+    owners = {}
+    for _, body in erd_texts:
+        local = {}
+        for node_id, file_path in _parse_mapping_pins(body).items():
+            local.setdefault(_id_family(node_id), set()).add(file_path)
+        for family, files in local.items():
+            owners[family] = files.pop() if len(files) == 1 else None
+    return {family: owner for family, owner in owners.items() if owner}
+
+
+def cmd_test_owners():
+    """Print the last stated owner of every frozen test, across all freezes
+    (D-273). contracts.test_mapping holds current pins only, so a TPM
+    re-pinning an old test had to reconstruct its owner from history."""
+    from refreeze_delta import owner_history
+
+    owners = owner_history(APPROVED)
+    unowned = []
+    for family in sorted({_id_family(line.strip())
+                          for line in NODEIDS.read_text().splitlines() if line.strip()}):
+        if family in owners:
+            print(f"* `{family}` -> `{owners[family]}`")
+        else:
+            unowned.append(family)
+    if unowned:
+        print(f"no owner was ever stated for {len(unowned)} test(s):", file=sys.stderr)
+        for family in unowned:
+            print(f"  {family}", file=sys.stderr)
+
+
 def _parse_mapping_pins(text):
     """{node-id: file} from the TPM's "## Test-to-file mapping" section —
     the delta-side pin table the frozen contracts.json test_mapping cannot
@@ -3969,6 +4022,12 @@ def main(argv):
         return
     if argv[0] == "--repair-closures" and len(argv) <= 2:
         cmd_repair_closures(argv[1] if len(argv) == 2 else None)
+        return
+    if argv[0] == "--repair-briefs" and len(argv) <= 2:
+        cmd_repair_briefs(argv[1] if len(argv) == 2 else None)
+        return
+    if argv == ["--test-owners"]:
+        cmd_test_owners()
         return
     if argv[0] == "--repair-contracts" and len(argv) <= 2:
         cmd_repair_contracts(argv[1] if len(argv) == 2 else None)
