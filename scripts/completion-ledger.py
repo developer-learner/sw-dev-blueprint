@@ -151,12 +151,16 @@ def accepted_digest(state, task):
 def reusable(args: argparse.Namespace) -> None:
     """Schedule acceptance again only when both task and output still match.
     --any-entry (D-264) drops the plan-entry match: a re-plan that rewords a
-    passing task's brief must not by itself send its file back to the coder."""
+    passing task's brief must not by itself send its file back to the coder.
+    It also keeps a task still waiting for its recheck (D-266): the run halted
+    first, and the marker is removed before any check that could fail."""
     for task in load_plan(args.plan):
         tid = task["id"]
         state = args.task_state
         try:
-            if ((state / f"{tid}.status").read_text().strip() == "done"
+            status = (state / f"{tid}.status").read_text().strip()
+            waiting = status == "pending" and (state / f"{tid}.recheck").is_file()
+            if ((status == "done" or (args.any_entry and waiting))
                     and (args.any_entry
                          or (state / f"{tid}.fp").read_text().strip() == task_fingerprint(task))
                     and accepted_digest(state, task)):

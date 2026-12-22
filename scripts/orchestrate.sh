@@ -2963,23 +2963,75 @@ compute_active_delta_scope() {
   fi
 }
 
+# unrevised_tasks <since> — of the task ids on stdin, those that no freeze
+# after spec <since> names directly or gives new instructions (D-266).
+unrevised_tasks() {
+  local since="$1" v new_deltas=() direct
+  for v in $(seq $((since + 1)) "$FROZEN_V"); do
+    [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
+  done
+  if [ "${#new_deltas[@]}" -eq 0 ]; then cat; return 0; fi
+  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) || true
+}
+
 # lock_candidates — D-264: done tasks whose accepted bytes are unchanged and
-# that no freeze newer than the run's last spec (LAST_V) names directly. A
-# repair freeze or a re-plan may reword their plan entries; their files still
+# that no freeze newer than the run's last spec (LAST_V) names or re-instructs.
+# A repair freeze or a re-plan may reword their plan entries; their files still
 # pass their pins, so they get a free recheck before any coder call
 # (Everything v92 regressed passing sync files this way).
 lock_candidates() {
-  local v new_deltas=() reusable direct
+  local reusable
+  case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$LAST_V" -lt "$FROZEN_V" ] || return 0
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
+    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
+  [ -n "$reusable" ] || return 0
+  unrevised_tasks "$LAST_V" <<< "$reusable"
+}
+
+revised_instruction_files() {
+  local v new_deltas=()
   case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
   for v in $(seq $((LAST_V + 1)) "$FROZEN_V"); do
     [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
   done
   [ "${#new_deltas[@]}" -gt 0 ] || return 0
-  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
-    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
-  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --revised-instructions "${new_deltas[@]}"
+}
+
+# D-266: the coder may edit only files the milestone declares, so a changed
+# brief for any other existing file is not delivered. Name it, never widen scope.
+warn_undelivered_instructions() {
+  local revised
+  revised=$(revised_instruction_files) || return 1
+  [ -n "$revised" ] || return 0
+  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "$APPROVED/contracts.json" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
+import json, os, sys
+contracts, plan, *revised = sys.argv[1:]
+affected = os.environ["AFFECTED_IDS"].split()
+editable = {t["file"] for t in json.load(open(plan))["tasks"] if t["id"] in affected}
+locked = set(json.load(open(contracts)).get("no_edit_files", []))
+for path in sorted(set(revised) - editable - locked):
+    if os.path.exists(path):
+        print(f"WARNING (D-266): new instructions for {path} will NOT reach the coder — "
+              "this milestone does not declare the file. Add it to contracts.files and "
+              "contracts.changed_files and refreeze if it must change.")
+PYWARN
+}
+
+# recheck_candidates — D-249: accepted tasks whose plan entry is unchanged. A
+# new repair note is not part of the plan entry, so it is checked here (D-266).
+recheck_candidates() {
+  local reusable revised id file
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
+    --plan "$STATE_DIR/plan-validated.json") || return 1
   [ -n "$reusable" ] || return 0
-  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) <<< "$reusable" || true
+  revised=$(revised_instruction_files) || return 1
+  for id in $reusable; do
+    file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file) || return 1
+    grep -Fxq -- "$file" <<< "$revised" || printf '%s\n' "$id"
+  done
 }
 
 reset_active_delta_tasks() {
@@ -3040,9 +3092,9 @@ fi
 if [ "$SPEC_ADVANCED" = "1" ]; then
   RECHECK_TASKS=""
   if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
-    RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
-      --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+    RECHECK_TASKS=$(recheck_candidates) || die "cannot inspect live task stamps"
     LOCK_TASKS=$(lock_candidates) || die "cannot compute passing files to keep across the re-plan"
+    warn_undelivered_instructions || die "cannot compare this freeze's instructions with the last run"
   fi
   reset_active_delta_tasks
   RECHECK_TASKS=""

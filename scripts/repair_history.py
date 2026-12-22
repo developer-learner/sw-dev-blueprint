@@ -16,16 +16,22 @@ STATE = Path(".pipeline-state/repair-history.json")
 APPROVED = Path("scripts/.approved")
 
 
-def directive(owner, kind):
-    path = APPROVED / "ERD-DELTA.md"
-    if not path.exists():
-        return ""
+def directed_files(text):
+    return set(re.findall(r"^\s*Repair (?:diagnosis|strategy) for `([^`]+)`:", text, re.M))
+
+
+def directive_in(text, owner, kind):
     prefix = f"Repair {kind} for `{owner}`:"
-    values = [line.strip()[len(prefix):].strip() for line in path.read_text().splitlines()
+    values = [line.strip()[len(prefix):].strip() for line in text.splitlines()
               if line.strip().startswith(prefix)]
     if len(values) > 1 or (values and not values[0]):
         raise ValueError(f"expected one nonempty {kind} for {owner}")
     return values[0] if values else ""
+
+
+def directive(owner, kind):
+    path = APPROVED / "ERD-DELTA.md"
+    return directive_in(path.read_text(), owner, kind) if path.exists() else ""
 
 
 def strategy(owner):

@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-266 — 2026-12-22 — Deliver corrected instructions for passing files
+
+D-249 and D-264 recheck a file that already passed instead of recoding it.
+Both trusted the hand-declared `changed_files`, which is only read when
+contracts are staged. A corrected brief or repair note for a passing file was
+therefore dropped: the old bytes passed the tests that had missed the fault.
+Testchat v139 and Vortex v50 both froze real undeclared corrections. The
+builder now compares each file's briefs and repair notes with those in force
+when it was accepted. Changed text goes to the coder. Restated text does not.
+A file still waiting for its recheck keeps its lock through a second freeze.
+Edit scope is unchanged: `no_edit_files` and undeclared files stay locked, and
+a correction that cannot be delivered is named in a warning.
+
 ## D-265 — 2026-12-22 — Recognise a finished milestone from history
 
 Vortex v50 finished in the VM, but an October checkpoint left on the host
