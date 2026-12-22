@@ -35,7 +35,11 @@ Modes:
                                             delta, including transitive dependents
   validate-plan.py --direct-hits DELTA.json [DELTA.json ...]
                                             --affected without transitive
-                                            dependents (D-264 lock scope)
+                                            dependents, plus tasks whose brief or
+                                            repair note changed (D-264/D-266)
+  validate-plan.py --revised-instructions DELTA.json [DELTA.json ...]
+                                            files whose brief or repair note
+                                            those freezes changed (D-266)
   validate-plan.py --dependent-ids   frozen node-ids NOT mapped by the plan
                                      whose test file reaches — directly or
                                      transitively through the import graph,
@@ -2380,7 +2384,8 @@ def _hit_task_ids(tasks, delta, test_slice=None, transitive=True):
 def cmd_affected(delta_paths, transitive=True):
     """Print the task ids the deltas invalidate. transitive=False (D-264)
     prints only direct hits: tasks whose file, mapped test or contract the
-    deltas name, not tasks reset only because a dependency changes."""
+    deltas name, or whose instructions they revise (D-266), not tasks reset
+    only because a dependency changes."""
     plan, _ = validate()
     contracts = load_json(CONTRACTS, "frozen contracts")
     mapping = contracts.get("test_mapping") or {}
@@ -2404,6 +2409,9 @@ def cmd_affected(delta_paths, transitive=True):
             invalidation_ids |= set(delta.get("changed_tests", [])) - current_ids
         hit.update(_hit_task_ids(
             plan["tasks"], delta, sorted(invalidation_ids), transitive))
+    if not transitive:
+        revised = revised_instruction_files([Path(path) for path in delta_paths])
+        hit |= {t["id"] for t in plan["tasks"] if t["file"] in revised}
     for tid in sorted(hit):
         print(tid)
 
@@ -2583,6 +2591,43 @@ def active_brief_segments(erd_texts, deltas_by_version=None):
             elif all(brief != b for _, _, b in current):
                 current.append((label, task_id, brief))
     return segments
+
+
+def revised_instruction_files(new_paths: list[Path]) -> set[str]:
+    """Files whose instructions changed in `new_paths`, the freezes after the
+    one their accepted bytes passed (D-266). changed_files is hand-declared
+    and only read when contracts are staged, so a corrected brief or repair
+    note alone never marked its file. Restated text is not a revision."""
+    from repair_history import directed_files, directive_in
+
+    new = {_delta_version(path) for path in new_paths}
+    paths = sorted({*active_delta_paths(), *new_paths},
+                   key=lambda path: _delta_version(path) or 0)
+    deltas = {_delta_version(path): load_json(path, "active milestone delta")
+              for path in paths}
+    texts = active_erd_delta_texts(paths)
+    old = [(version, text) for version, text in texts if version not in new]
+
+    def briefs(rows):
+        # Joined: consolidating stacked briefs into one is a restatement.
+        return {file: " ".join(" ".join(brief for _, _, brief in segments).split())
+                for file, segments in active_brief_segments(rows, deltas).items()}
+
+    def notes(rows):
+        found = {}
+        for _, text in rows:
+            for file in directed_files(text):
+                for kind in ("diagnosis", "strategy"):
+                    if value := directive_in(text, file, kind):
+                        found[file, kind] = " ".join(value.split())
+        return found
+
+    before, after = briefs(old), briefs(texts)
+    revised = {file for file in after if after[file] != before.get(file)}
+    before, after = notes(old), notes(texts)
+    revised |= {file for file, kind in after
+                if after[file, kind] != before.get((file, kind))}
+    return revised
 
 
 def _brief_backtick_symbols(brief):
@@ -3767,6 +3812,9 @@ def main(argv):
         return
     if argv[0] == "--direct-hits" and len(argv) >= 2:
         cmd_affected(argv[1:], transitive=False)
+        return
+    if argv[0] == "--revised-instructions" and len(argv) >= 2:
+        print("\n".join(sorted(revised_instruction_files([Path(p) for p in argv[1:]]))), end="")
         return
     if argv == ["--verdict-only-ids"]:
         return cmd_verdict_only_ids()

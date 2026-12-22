@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -238,7 +239,7 @@ def test_critical_probe_isolated(app, tmp_path_factory, replacement, expected):
         shutil.copy(SCRIPTS / name, plane)
     shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
     stub = plane / "sandbox-run.sh"
-    stub.write_text('#!/bin/sh\nshift 8\nexec python3 -B -m pytest "$@"\n')
+    stub.write_text(f'#!/bin/sh\nshift 8\nexec {shlex.quote(sys.executable)} -B -m pytest "$@"\n')
     stub.chmod(0o755)
     (app / "src").mkdir()
     (app / "tests").mkdir()
@@ -277,7 +278,7 @@ def test_mutation_isolation_and_restore_check(app, tmp_path_factory, fail_restor
         'if [ -e .cache/poison ]; then exit 2; fi\n'
         'touch .cache/poison\n'
         f'if [ "{1 if fail_restore else 0}" = "1" ] && echo "$*" | grep -q "restore.json"; then echo "def test_item(): assert False" > tests/test_app.py; fi\n'
-        'exec python3 -B -m pytest "$@"\n'
+        f'exec {shlex.quote(sys.executable)} -B -m pytest "$@"\n'
     )
     stub.chmod(0o755)
     (app / "src").mkdir()
@@ -326,7 +327,7 @@ def test_stale_reports_actual_survived_mutation_outcomes(app, tmp_path_factory):
         shutil.copy(SCRIPTS / name, plane)
     shutil.copy(SCRIPTS.parent / "Containerfile", plane.parent)
     stub = plane / "sandbox-run.sh"
-    stub.write_text('#!/bin/sh\nshift 8\nexec python3 -B -m pytest "$@"\n')
+    stub.write_text(f'#!/bin/sh\nshift 8\nexec {shlex.quote(sys.executable)} -B -m pytest "$@"\n')
     stub.chmod(0o755)
     (app / "src").mkdir()
     (app / "tests").mkdir()

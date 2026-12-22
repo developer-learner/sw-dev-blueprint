@@ -14,6 +14,8 @@ the hook ships with (test_default_suite_command_is_the_ci_command).
 """
 
 import os
+import sys
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -131,3 +133,22 @@ def test_mixed_push_gates_on_the_main_ref(tmp_path):
     assert "REFUSED" in r.stderr
 
 
+
+
+def test_suite_does_not_need_pytest_in_the_hosts_default_python(tmp_path):
+    """2026-12-17: Homebrew moved `python3` to a version without pytest. The
+    suite itself ran, but its sandbox stand-ins called bare `python3 -m
+    pytest`, so the gate refused every push of a healthy commit."""
+    shim = tmp_path / "python3"
+    shim.write_text('#!/bin/sh\ncase " $* " in *" -m pytest "*) echo "No module named pytest" >&2; exit 1;; esac\n'
+                    f'exec {shlex.quote(sys.executable)} "$@"\n')
+    shim.chmod(0o755)
+    here = Path(__file__).parent
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         str(here / "selftest_flake_real_runs.py"), str(here / "selftest_readiness.py"),
+         "-k", "genuine_flake or critical_probe or mutation_isolation or survived_mutation"],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-3000:]
+    assert "8 passed" in r.stdout, r.stdout[-300:]

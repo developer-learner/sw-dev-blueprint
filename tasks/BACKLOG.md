@@ -31,8 +31,8 @@
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
-**Priority:** P1 for items 1, 4, 5, 9, 19 and 23; P3 for item 28; P2 for the rest
-**Why:** Each one cost Everything one or more failed or wasted freezes, and none is guarded today.
+**Priority:** all P1 items (1, 4, 5, 9, 19, 23) are fixed, see Status; P3 for item 28; P2 for the rest
+**Why:** Each one cost Everything one or more failed or wasted freezes.
 **Rough size:** Small (1, 2, 4, 5, 8, 11, 12, 15, 17, 18, 24, 25, 26, 28); Medium (3, 6, 7, 9, 13, 14, 16, 19, 21, 22, 23, 27, 29, 30, 31); 10 and 20 unknown
 **Depends on:** Nothing. Land between app milestones, not during a pinned one.
 
@@ -74,7 +74,7 @@ Items 15–31 come from the Everything TPM's review of the same thread (2026-12-
 
 Not Blueprint defects, from the same review: `gh` missing on the host (CI health always inconclusive) and GPG signing unavailable in one session.
 
-**Status (2026-12-19):** fixed on `main` (PR #14, merge `98ffb86`): item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`; comma lists only, item 17 remains), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`; covers a repair re-plan with task state intact, not cancel plus rebuild-from-scratch, which is item 19). Also on `main` (PR #15, merge `4621788`): per-test repeat tracking across refreezes, task ids and spec versions, with escalation at 2/4/6 failed attempts per file (D-260), and repair notes verified to reach the coder's final prompt (D-259); provenance for mechanical plans (D-257). Already handled before this review: item 11's whole-run timeout (the per-test part stays open) and item 12 on the `vm-sync` path (item 27 stays open). All other items are open. When an item lands, mark it here with the decision number and commit.
+**Status (2026-12-19):** fixed on `main` (PR #14, merge `98ffb86`): item 1 by D-261 (`28b9ee9`), item 4 by D-262 (`fccd2f7`; comma lists only, item 17 remains), item 5 by D-263 (`a1d76ee`; reading the live port from Vortex stays with D-243 on `feat/vortex-seat-identity`), item 9 by D-264 (`ed32829`; covers a repair re-plan with task state intact, not cancel plus rebuild-from-scratch, which is item 19). Also on `main` (PR #15, merge `4621788`): per-test repeat tracking across refreezes, task ids and spec versions, with escalation at 2/4/6 failed attempts per file (D-260), and repair notes verified to reach the coder's final prompt (D-259); provenance for mechanical plans (D-257). Already handled before this review: item 11's whole-run timeout (the per-test part stays open) and item 12 on the `vm-sync` path (item 27 stays open). Fixed in PR #17 (2026-12-22): item 19 by D-267, and item 23 by D-268 (a load-only failure of a mapped test is isolated, recorded and named, and still halts red for one operator re-run; accepting it automatically would relax acceptance). Part of item 18: a correction now counts as one even when undeclared (D-266), but the strict line format is unchanged. All other items are open. When an item lands, mark it here with the decision number and commit.
 
 ## Parked (CEO decisions)
 

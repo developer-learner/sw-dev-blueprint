@@ -612,7 +612,8 @@ guard_task_state() {
   die "pipeline task-state is empty, but the newest [task] commit is not covered by a later [success] — .pipeline-state/tasks/ was LOST mid-milestone.
   Every unfinished task would read 'pending' and the coder could be handed files no delta touches.
   Recover the task status/fingerprint files from the run record before retrying.
-  If a full rebuild is genuinely intended, make that destructive scope explicit:
+  After 'swbp cancel', or if a full rebuild is genuinely intended, make that scope explicit.
+  Files with acceptance evidence (last success or a cancelled checkpoint) are rechecked before any rewrite:
     SWBP_REBUILD_FROM_SCRATCH=1 scripts/orchestrate.sh"
 }
 
@@ -694,6 +695,22 @@ record_exit() {
   return $rc
 }
 trap 'record_exit' EXIT
+
+# D-268: this green verdict stands on its own, but an earlier run at this spec
+# had tests that failed only under load. Count them toward the D-111 threshold.
+record_load_only_history() {
+  LOAD_ONLY_NOTE=""
+  local log="$STATE_DIR/load-only.tsv" version node passes names=""
+  [ -f "$log" ] || return 0
+  while IFS=$'\t' read -r version node passes; do
+    [ "$version" = "$FROZEN_V" ] || continue
+    python3 "$FLAKE_LEDGER_TOOL" record --ledger "$FLAKE_LEDGER" --spec-version "$version" \
+      --nodeid "$node" --isolation-passes "$passes" || return 1
+    names="${names}${names:+, }$node"
+  done < "$log"
+  [ -z "$names" ] || LOAD_ONLY_NOTE="
+NOTE (D-268): an earlier verdict at this spec failed only under full-run load ($names). This run passed in full; the occurrence is in the flake ledger."
+}
 
 # M2b criterion 4: finalize a validated milestone in a RECOVERABLE order —
 # persist durable results, THEN commit the [success] evidence, THEN remove the
@@ -2963,23 +2980,97 @@ compute_active_delta_scope() {
   fi
 }
 
+# unrevised_tasks <since> — of the task ids on stdin, those that no freeze
+# after spec <since> names directly or gives new instructions (D-266).
+unrevised_tasks() {
+  local since="$1" v new_deltas=() direct
+  for v in $(seq $((since + 1)) "$FROZEN_V"); do
+    [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
+  done
+  if [ "${#new_deltas[@]}" -eq 0 ]; then cat; return 0; fi
+  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) || true
+}
+
 # lock_candidates — D-264: done tasks whose accepted bytes are unchanged and
-# that no freeze newer than the run's last spec (LAST_V) names directly. A
-# repair freeze or a re-plan may reword their plan entries; their files still
+# that no freeze newer than the run's last spec (LAST_V) names or re-instructs.
+# A repair freeze or a re-plan may reword their plan entries; their files still
 # pass their pins, so they get a free recheck before any coder call
 # (Everything v92 regressed passing sync files this way).
 lock_candidates() {
-  local v new_deltas=() reusable direct
+  local reusable
+  case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$LAST_V" -lt "$FROZEN_V" ] || return 0
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
+    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
+  [ -n "$reusable" ] || return 0
+  unrevised_tasks "$LAST_V" <<< "$reusable"
+}
+
+revised_instruction_files() {
+  local v new_deltas=()
   case "${LAST_V:-}" in ''|*[!0-9]*) return 0 ;; esac
   for v in $(seq $((LAST_V + 1)) "$FROZEN_V"); do
     [ -f "$APPROVED/DELTA-v$v.json" ] && new_deltas+=("$APPROVED/DELTA-v$v.json")
   done
   [ "${#new_deltas[@]}" -gt 0 ] || return 0
-  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --any-entry \
-    --task-state "$TASK_STATE" --plan "$STATE_DIR/plan-validated.json") || return 1
-  direct=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --direct-hits "${new_deltas[@]}") || return 1
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --revised-instructions "${new_deltas[@]}"
+}
+
+# accepted_before_rebuild — D-267: "<task> <sha256>" for files a rebuild need
+# not recode: their bytes were accepted by the last success, this checkpoint or
+# one archived by `swbp cancel`, and no later freeze names or re-instructs them.
+# A rebuild of a spec that already succeeded has no such files.
+accepted_before_rebuild() {
+  local success gitdir state rows version kept checkpoints=(--checkpoint "$STATE_DIR")
+  success=$(python3 "$COMPLETION_LEDGER_TOOL" latest --ledger "$COMPLETION_LEDGER") || return 1
+  [ "$success" -lt "$FROZEN_V" ] || return 0
+  gitdir=$(git rev-parse --absolute-git-dir) || return 1
+  for state in "$gitdir"/swbp-cancelled-*/.pipeline-state; do
+    [ -d "$state" ] && checkpoints+=(--checkpoint "$state")
+  done
+  rows=$(python3 "$COMPLETION_LEDGER_TOOL" evidence --spec-version "$FROZEN_V" \
+    --ledger "$COMPLETION_LEDGER" --plan "$1" "${checkpoints[@]}") || return 1
+  for version in $(printf '%s\n' "$rows" | cut -f1 | sort -un); do
+    kept=$(printf '%s\n' "$rows" | awk -F'\t' -v v="$version" '$1 == v {print $2}' \
+      | unrevised_tasks "$version") || return 1
+    printf '%s\n' "$rows" | awk -F'\t' -v v="$version" -v kept=" $(printf '%s' "$kept" | tr '\n' ' ') " \
+      '$1 == v && index(kept, " " $2 " ") {print $2, $3}'
+  done
+}
+
+# D-266: the coder may edit only files the milestone declares, so a changed
+# brief for any other existing file is not delivered. Name it, never widen scope.
+warn_undelivered_instructions() {
+  local revised
+  revised=$(revised_instruction_files) || return 1
+  [ -n "$revised" ] || return 0
+  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "$APPROVED/contracts.json" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
+import json, os, sys
+contracts, plan, *revised = sys.argv[1:]
+affected = os.environ["AFFECTED_IDS"].split()
+editable = {t["file"] for t in json.load(open(plan))["tasks"] if t["id"] in affected}
+locked = set(json.load(open(contracts)).get("no_edit_files", []))
+for path in sorted(set(revised) - editable - locked):
+    if os.path.exists(path):
+        print(f"WARNING (D-266): new instructions for {path} will NOT reach the coder — "
+              "this milestone does not declare the file. Add it to contracts.files and "
+              "contracts.changed_files and refreeze if it must change.")
+PYWARN
+}
+
+# recheck_candidates — D-249: accepted tasks whose plan entry is unchanged. A
+# new repair note is not part of the plan entry, so it is checked here (D-266).
+recheck_candidates() {
+  local reusable revised id file
+  reusable=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
+    --plan "$STATE_DIR/plan-validated.json") || return 1
   [ -n "$reusable" ] || return 0
-  grep -Fxv -f <(printf '%s\n' "$direct" | grep .) <<< "$reusable" || true
+  revised=$(revised_instruction_files) || return 1
+  for id in $reusable; do
+    file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file) || return 1
+    grep -Fxq -- "$file" <<< "$revised" || printf '%s\n' "$id"
+  done
 }
 
 reset_active_delta_tasks() {
@@ -3020,8 +3111,19 @@ compute_active_delta_scope
 # full-rebuild override bypasses history by definition. This runs BEFORE the
 # re-freeze delta reset below, so changed test content still invalidates every
 # affected task even when its plan entry and output bytes happen to match.
+REBUILD_KEEP=""
 if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then
   echo "completion ledger: restore bypassed by SWBP_REBUILD_FROM_SCRATCH=1"
+  # Read the old checkpoint's evidence before the reset and the new plan
+  # snapshot replace it.
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-rebuild.json" \
+    || die "could not snapshot the validated plan for the rebuild"
+  REBUILD_KEEP=$(accepted_before_rebuild "$STATE_DIR/plan-rebuild.json") \
+    || die "cannot inspect outputs accepted before this rebuild"
+  mv "$STATE_DIR/plan-rebuild.json" "$STATE_DIR/plan-validated.json"
+  # Before the first success there is no prior spec to advance from (D-226),
+  # so a rebuild over live tasks would skip the reset and keep them done.
+  [ "$DELTA_BASELINE_V" != 0 ] || SPEC_ADVANCED=1
 else
   python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
     || die "could not snapshot the validated plan for the completion ledger"
@@ -3040,14 +3142,22 @@ fi
 if [ "$SPEC_ADVANCED" = "1" ]; then
   RECHECK_TASKS=""
   if [ -f "$STATE_DIR/plan-validated.json" ] && [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" != 1 ]; then
-    RECHECK_TASKS=$(python3 "$COMPLETION_LEDGER_TOOL" reusable --task-state "$TASK_STATE" \
-      --plan "$STATE_DIR/plan-validated.json") || die "cannot inspect live task stamps"
+    RECHECK_TASKS=$(recheck_candidates) || die "cannot inspect live task stamps"
     LOCK_TASKS=$(lock_candidates) || die "cannot compute passing files to keep across the re-plan"
+    warn_undelivered_instructions || die "cannot compare this freeze's instructions with the last run"
   fi
   reset_active_delta_tasks
   RECHECK_TASKS=""
   LOCK_TASKS=""
 fi
+# D-267: "from scratch" rebuilds task state, not files that were accepted.
+# Each runs its full current acceptance first and is recoded only if that fails.
+while read -r id digest; do
+  [ -n "$id" ] && [ "$(tstat "$id")" = pending ] || continue
+  printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
+  printf 'lock\n' > "$TASK_STATE/$id.recheck"
+  echo "  accepted before this rebuild, rechecking first: $id"
+done <<< "$REBUILD_KEEP"
 write_state spec_version "$FROZEN_V"
 
 # --- Delta-scoped edit permission (inverts D-65's default) -------------------
@@ -3564,6 +3674,8 @@ fi
 # the original verdict failure red. Any mapped node or collection error also
 # keeps the DRIFT path exactly as before. Accepted occurrences persist by spec;
 # the recurring threshold closes the bypass and routes a TPM bundle (D-111).
+# D-268: a mapped node gets the same re-runs, stricter (2/2 alone), but only to
+# tell a load-only failure from drift. It is never turned green here.
 # In mapped verdict scope (D-112) a failing MAPPED node sends all_carried to 0
 # and the DRIFT path stands; a failing DEPENDENT node (unmapped, see the
 # verdict block) is carried and gets the isolation re-runs like any other.
@@ -3574,6 +3686,7 @@ fi
 FLAKE_NOTE=""
 FLAKE_RECORDS=""
 RECURRING_FLAKE=0
+LOAD_ONLY_FAILURE=0
 if [ "$TESTS_RC" -eq 1 ] && [ -n "$FAILING" ] \
   && [[ "$FAILING" != *COLLECTION_ERROR* ]]; then
   all_carried=1
@@ -3585,33 +3698,35 @@ if [ "$TESTS_RC" -eq 1 ] && [ -n "$FAILING" ] \
 p = json.load(open('tasks/plan.json'))
 print(1 if any(sys.argv[1] in t['tests'] for t in p['tasks']) else 0)" "$fid")
     if [ "$mapped" != "0" ]; then
-      all_carried=0; break   # delta-mapped node failing = real drift
+      all_carried=0; break   # a delta-mapped node is never flake-green
     fi
   done
   iso_evidence=""
   isolation_records=""
-  if [ "$all_carried" -eq 1 ]; then
-    for fid in "${_fail_ids[@]}"; do
-      # Isolation is corroborating evidence only (never gating), so it is the
-      # one phase safe to skip over budget — each re-run is a full sandbox
-      # pytest start, and this loop runs after the last check_budget call.
-      # A budget die here would fail a run whose suite is flake-green; skip
-      # the evidence instead.
-      if [ "$SWBP_RUN_BUDGET" -gt 0 ] && [ "$(run_elapsed)" -gt "$SWBP_RUN_BUDGET" ]; then
-        iso_evidence="${iso_evidence:+$iso_evidence; }isolation runs skipped — over SWBP_RUN_BUDGET"
-        isolation_supports_flake=0
-        break
-      fi
-      iso_pass=0
-      for _try in 1 2; do
-        run_tests "$fid"
-        if [ "$TESTS_RC" -eq 0 ]; then iso_pass=$((iso_pass + 1)); fi
-      done
-      iso_evidence="${iso_evidence:+$iso_evidence; }$fid: $iso_pass/2 isolated passes"
-      isolation_records="${isolation_records}${isolation_records:+$'\n'}${fid}"$'\t'"${iso_pass}"
-      [ "$iso_pass" -gt 0 ] || isolation_supports_flake=0
+  for fid in "${_fail_ids[@]}"; do
+    # Isolation is corroborating evidence only (never gating), so it is the
+    # one phase safe to skip over budget — each re-run is a full sandbox
+    # pytest start, and this loop runs after the last check_budget call.
+    # A budget die here would fail a run whose suite is flake-green; skip
+    # the evidence instead.
+    if [ "$SWBP_RUN_BUDGET" -gt 0 ] && [ "$(run_elapsed)" -gt "$SWBP_RUN_BUDGET" ]; then
+      iso_evidence="${iso_evidence:+$iso_evidence; }isolation runs skipped — over SWBP_RUN_BUDGET"
+      isolation_supports_flake=0
+      break
+    fi
+    iso_pass=0
+    for _try in 1 2; do
+      run_tests "$fid"
+      if [ "$TESTS_RC" -eq 0 ]; then iso_pass=$((iso_pass + 1))
+      elif [ "$all_carried" -eq 0 ]; then break; fi
     done
-  fi
+    iso_evidence="${iso_evidence:+$iso_evidence; }$fid: $iso_pass/2 isolated passes"
+    isolation_records="${isolation_records}${isolation_records:+$'\n'}${fid}"$'\t'"${iso_pass}"
+    [ "$iso_pass" -gt 0 ] || isolation_supports_flake=0
+    if [ "$all_carried" -eq 0 ] && [ "$iso_pass" -lt 2 ]; then
+      isolation_supports_flake=0; break   # reproduced alone: real drift
+    fi
+  done
   # D-219: an isolated pass shows a node CAN pass alone, not that its suite
   # failure was chance — an earlier test may leave state that breaks it. Re-run
   # the verdict scope once, in the same order. This is evidence, not proof,
@@ -3620,7 +3735,7 @@ print(1 if any(sys.argv[1] in t['tests'] for t in p['tasks']) else 0)" "$fid")
   # Red keeps the suite red (fail-closed); green lets the flake be accepted,
   # and the success is then labelled as such (D-220). If the re-run cannot
   # run within budget there is no flake evidence either.
-  if [ "$all_carried" -eq 1 ] && [ "$isolation_supports_flake" -eq 1 ]; then
+  if [ "$isolation_supports_flake" -eq 1 ]; then
     if [ "$SWBP_RUN_BUDGET" -gt 0 ] && [ "$(run_elapsed)" -gt "$SWBP_RUN_BUDGET" ]; then
       iso_evidence="${iso_evidence:+$iso_evidence; }suite-order re-run skipped — over SWBP_RUN_BUDGET"
       isolation_supports_flake=0
@@ -3642,7 +3757,9 @@ print(1 if any(sys.argv[1] in t['tests'] for t in p['tasks']) else 0)" "$fid")
     fi
   fi
   FAILING="$saved_failing"; FAIL_DETAIL="$saved_detail"; TESTS_RC=1
-  if [ "$all_carried" -eq 1 ] && [ "$isolation_supports_flake" -eq 1 ]; then
+  if [ "$isolation_supports_flake" -eq 1 ]; then
+    [ "$all_carried" -eq 1 ] || LOAD_ONLY_FAILURE=1
+    load_only_log="${STATE_DIR:-.pipeline-state}/load-only.tsv"
     recurring_evidence=""
     while IFS=$'\t' read -r flake_id flake_passes; do
       projected_count=$(python3 "$FLAKE_LEDGER_TOOL" projected-count \
@@ -3656,11 +3773,27 @@ print(1 if any(sys.argv[1] in t['tests'] for t in p['tasks']) else 0)" "$fid")
         RECURRING_FLAKE=1
         recurring_evidence="${recurring_evidence}${recurring_evidence:+; }$flake_id: occurrence $projected_count (threshold $FLAKE_ESCALATION_THRESHOLD)"
       fi
+      if [ "$LOAD_ONLY_FAILURE" = 1 ]; then
+        # Kept beside the task state: a tracked ledger edit would leave the
+        # tree dirty at this halt. The next green run moves it to the ledger.
+        load_only_row="$FROZEN_V"$'\t'"$flake_id"$'\t'"$flake_passes"
+        if grep -Fxq -- "$load_only_row" "$load_only_log" 2>/dev/null; then
+          RECURRING_FLAKE=1
+          recurring_evidence="${recurring_evidence}${recurring_evidence:+; }$flake_id: failed only in the full run twice at spec v$FROZEN_V"
+        else
+          mkdir -p "$(dirname "$load_only_log")"
+          printf '%s\n' "$load_only_row" >> "$load_only_log"
+        fi
+      fi
     done <<< "$isolation_records"
     if [ "$RECURRING_FLAKE" = "1" ]; then
       echo "D-111: recurring flake threshold reached — keeping the suite red"
       echo "  $recurring_evidence"
       FAIL_DETAIL="${FAIL_DETAIL}${FAIL_DETAIL:+; }recurring flake threshold reached: $recurring_evidence; isolation evidence: $iso_evidence"
+    elif [ "$LOAD_ONLY_FAILURE" = 1 ]; then
+      echo "D-268: every failing test passes alone and the same run repeated is green — the verdict stays red."
+      echo "  $iso_evidence"
+      FAIL_DETAIL="${FAIL_DETAIL}${FAIL_DETAIL:+; }load-only evidence: $iso_evidence"
     else
       echo "WARNING (D-77): every full-suite failure is a carried-forward node,"
       echo "  unmapped in the plan, with an isolated pass and a green same-order re-run — accepted as a flake (evidence, not proof). Isolation evidence: $iso_evidence"
@@ -3672,6 +3805,8 @@ WARNING (D-77): carried-forward node(s) failed in the full run — accepted as a
   elif [ "$all_carried" -eq 1 ]; then
     echo "D-77: carried-forward failure reproduced, failed again in suite order, or could not be isolated;"
     echo "  keeping the frozen suite red. Isolation evidence: $iso_evidence"
+  elif [ -n "$iso_evidence" ]; then
+    echo "D-268: a mapped failure reproduced or could not be isolated — spec drift. $iso_evidence"
   fi
 fi
 # END D-77 flake triage
@@ -3708,6 +3843,7 @@ if [ "$TESTS_RC" -eq 0 ]; then
         || die "full suite passed, but recurring-flake history could not be recorded"
     done <<< "$FLAKE_RECORDS"
   fi
+  record_load_only_history || die "verdict passed, but load-only failure history could not be recorded"
   # The ledger fingerprints the VALIDATED plan, the view every .fp was
   # written from by the task loop (`--task --field fingerprint`); the raw
   # tasks/plan.json can lack gate-owned placement (everything v24, T6).
@@ -3735,7 +3871,7 @@ if [ "$TESTS_RC" -eq 0 ]; then
 
 ## Results
 
-  $_verdict_note. Feature built and validated.${FLAKE_NOTE}${LEGACY_NOTE:-}
+  $_verdict_note. Feature built and validated.${LOAD_ONLY_NOTE}${FLAKE_NOTE}${LEGACY_NOTE:-}
 EOF
   # D-126 ordering + M2b criterion 4: persist -> commit -> teardown, so a
   # failed [success] commit surfaces (nonzero exit, checkpoint kept) instead of
@@ -3743,6 +3879,22 @@ EOF
   # above; finalize_success records the measurement row, commits the [success]
   # evidence, then removes $STATE_DIR (see its definition near the EXIT trap).
   finalize_success
+fi
+
+# D-268: a load-only failure points at no brief, plan or spec, so no model is
+# consulted and nothing is changed. The run still halts red: a mapped test is
+# accepted only by a complete green verdict in a later run. The second such
+# failure at one spec, or the D-111 threshold, goes to the TPM below.
+if [ "$LOAD_ONLY_FAILURE" = 1 ] && [ "$RECURRING_FLAKE" != 1 ]; then
+  echo ""
+  echo "=========================================="
+  echo "  HALT: verdict red only under full-run load — not spec drift (D-268)"
+  echo "=========================================="
+  echo "  $FAILING"
+  echo "  $FAIL_DETAIL"
+  mark "HALT load-only verdict failure"
+  FAULT_ROLE="environment"
+  die "tests failed only in the full run. No fix or refreeze is indicated: check machine load, then re-run scripts/orchestrate.sh once. Finished tasks stay done and the whole verdict runs again; a repeat goes to the TPM as an unstable test."
 fi
 
 # tasks green but the verdict red = SPEC DRIFT: routes EM -> TPM, never coder retries (D-28/D-112)

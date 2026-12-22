@@ -161,6 +161,8 @@ whose accepted bytes are unchanged, and whose file, mapped tests and
 contracts no newer freeze names, is rechecked even when its plan entry
 changed. The coder runs only if the recheck fails. A failed recheck is
 counted against the task's strike budget, as under D-249.
+D-266: a changed brief or repair note counts as naming the file, declared or
+not, so a correction is never skipped because the old file still passes.
 
 D-246 resolves Uvicorn module targets in argument lists, literal subprocess
 commands and uvicorn.run calls. Native C/C++ source references must match a
@@ -298,6 +300,12 @@ fails after its neighbours but passes alone) or a flake that failed twice, and
 the rule is fail-closed. A green re-run lets the flake be accepted, but that is
 evidence, not proof, so the milestone lands labelled `[success] spec vN — WITH
 ACCEPTED FLAKE`, never as a plain success (D-220).
+
+A mapped test is never accepted this way. When mapped tests fail in the
+verdict, the same re-runs only decide the name of the halt (D-268): drift if
+any failure repeats, load-only if every test passes alone twice and the
+repeated verdict is green. A load-only halt consults no model. Check machine
+load and re-run the build once. A repeat at the same spec goes to the TPM.
 
 The sandbox image is built by the builder at first use: `sandbox-run.sh`
 builds the canonical `Containerfile` (or an app's override) when its content

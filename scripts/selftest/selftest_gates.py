@@ -6712,19 +6712,30 @@ def test_recurring_flake_bypasses_em_and_routes_to_tpm_bundle():
 
 def test_flake_one_mapped_among_many_keeps_drift(tmp_path):
     """A single delta-mapped failing node — even alongside many unmapped
-    ones — is real signal, not a flake candidate. The all_carried loop
-    breaks on the first mapped hit, the DRIFT path is preserved, and
-    isolation runs must NEVER fire (they would waste budget on a
-    known-drift case)."""
+    ones — is never flake-green: the DRIFT path is preserved. Since D-268
+    the nodes are re-run alone to name the failure, and the first one that
+    fails again ends it, so real drift costs one extra run."""
     r = run_drive_drift(
         tmp_path,
         failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",
-        rt_outcomes="",   # must not be consumed — a call would go BAD
+        rt_outcomes="1",
     )
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert _kv(r.stdout, "FINAL_TESTS_RC") == "1"    # DRIFT preserved
     assert _kv(r.stdout, "FLAKE_NOTE") == ""
-    assert _kv(r.stdout, "RT_CALLS") == "0"          # no isolation runs
+    assert _kv(r.stdout, "RT_CALLS") == "1"          # reproduced alone: stop
+
+
+def test_flake_mapped_node_is_never_green_even_when_every_rerun_passes(tmp_path):
+    r = run_drive_drift(
+        tmp_path,
+        failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",
+        rt_outcomes="0:0:0:0:0",
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _kv(r.stdout, "FINAL_TESTS_RC") == "1"
+    assert _kv(r.stdout, "FLAKE_NOTE") == ""
+    assert _kv(r.stdout, "FLAKE_RECORDS") == ""
 
 
 def test_flake_collection_error_bypasses_the_whole_block(tmp_path):
@@ -6777,12 +6788,10 @@ def test_flake_failing_and_detail_survive_isolation_clobber(tmp_path):
         "original detail preserved across isolation"
 
 
-def test_flake_failing_and_detail_untouched_when_isolation_never_ran(tmp_path):
-    """When a mapped node short-circuits the flake path, the save/restore
-    dance is never reached — but nothing else touches FAILING/FAIL_DETAIL
-    either (RT_CALLS=0 above proves it), so the values arrive at the DRIFT
-    handler unmodified. This is the symmetric pin to the isolation-ran
-    case above: same guarantee, different code path."""
+def test_flake_failing_and_detail_untouched_when_a_mapped_node_failed(tmp_path):
+    """With a mapped node in the failure, the original FAILING/FAIL_DETAIL
+    still arrive at the DRIFT handler unmodified. This is the symmetric pin
+    to the all-carried case above: same guarantee, different code path."""
     r = run_drive_drift(
         tmp_path,
         failing="tests/test_flake.py::test_a|tests/test_delta.py::test_new",
@@ -12244,7 +12253,8 @@ def _lock_fixture(repo, t1_bytes="A = 1\n"):
     (approved / "DELTA-v2.json").write_text(json.dumps({
         "changed_files": ["src/b.py"], "changed_tests": [],
         "changed_contract_ids": []}))
-    helper = _extract_shell_function(ORCHESTRATE, "lock_candidates")
+    helper = "\n".join(_extract_shell_function(ORCHESTRATE, name)
+                       for name in ("unrevised_tasks", "lock_candidates"))
     env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
     return subprocess.run(
         ["bash", "-c", f"set -eu\nPLANE_DIR={SCRIPTS.parent}\n"
@@ -12266,6 +12276,197 @@ def test_lock_candidates_skip_files_changed_since_acceptance(repo):
     r = _lock_fixture(repo, t1_bytes="A = 2\n")
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == []
+
+
+BRIEF_V1 = "## Coder briefs (verbatim)\n\n### T1 — src/a.py\nSet A to 1.\n"
+
+
+def _revision_run(repo, new_text, *, status="done", marker=None, function="lock_candidates"):
+    """v1 built both files; v2 names only src/b.py in its declared scope."""
+    plan = good_plan()
+    for task in plan["tasks"]:
+        task["contracts"] = []
+    approved = repo / "scripts" / ".approved"
+    state = repo / ".pipeline-state" / "tasks"
+    state.mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    (repo / ".pipeline-state" / "plan-validated.json").write_text(json.dumps(plan))
+    for task in plan["tasks"]:
+        (repo / task["file"]).write_text("accepted\n")
+        (state / f"{task['id']}.status").write_text(status + "\n")
+        (state / f"{task['id']}.fp").write_text(hashlib.sha256(
+            json.dumps(task, sort_keys=True).encode()).hexdigest())
+        (state / f"{task['id']}.sha256").write_text(
+            hashlib.sha256(b"accepted\n").hexdigest())
+        if marker:
+            (state / f"{task['id']}.recheck").write_text(marker + "\n")
+    deltas = []
+    for v, files, text in ((1, ["src/a.py", "src/b.py"], BRIEF_V1), (2, ["src/b.py"], new_text)):
+        delta = approved / f"DELTA-v{v}.json"
+        delta.write_text(json.dumps({"changed_files": files, "changed_tests": [],
+                                     "changed_contract_ids": [], "inventory_files": files}))
+        (approved / f"ERD-DELTA-v{v}.md").write_text(text)
+        deltas.append(delta.relative_to(repo).as_posix())
+    (approved / "ERD-DELTA.md").write_text(new_text)
+    helpers = "\n".join(_extract_shell_function(ORCHESTRATE, name)
+                        for name in ("unrevised_tasks", "revised_instruction_files",
+                                     "lock_candidates", "recheck_candidates",
+                                     "warn_undelivered_instructions"))
+    return subprocess.run(
+        ["bash", "-c", f"set -eu\nPLANE_DIR={SCRIPTS.parent}\n"
+         "APPROVED=scripts/.approved STATE_DIR=.pipeline-state\n"
+         "TASK_STATE=.pipeline-state/tasks LAST_V=1 FROZEN_V=2\n"
+         f"COMPLETION_LEDGER_TOOL={COMPLETION_LEDGER}\n" + helpers + f"\n{function}\n"],
+        cwd=repo, env={**os.environ, "SWBP_ACTIVE_DELTA_FILES": "\n".join(deltas)},
+        capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("text", [
+    "## Coder briefs (verbatim)\n\n### T1 — src/a.py\nSet A to 2 (corrected).\n",
+    "## Coder briefs (verbatim)\n\n### T1 — src/a.py (replaces)\nSet A to 2.\n",
+    "Repair strategy for `src/a.py`: A must be 2\n",
+    "Repair diagnosis for `src/a.py`: A is 1 | read by b | print A\n",
+])
+@pytest.mark.parametrize("function", ["lock_candidates", "recheck_candidates"])
+def test_revised_instructions_reach_the_coder_even_when_undeclared(repo, text, function):
+    """D-266: a passing file whose brief or repair note was corrected is not
+    accepted on a recheck; its old bytes pass the very tests that missed it."""
+    r = _revision_run(repo, text, function=function)
+    assert r.returncode == 0, r.stderr
+    assert "T1" not in r.stdout.split()
+
+
+@pytest.mark.parametrize("text", ["", BRIEF_V1, BRIEF_V1.replace("src/a.py", "src/a.py (replaces)")])
+def test_restated_instructions_keep_the_accepted_file(repo, text):
+    r = _revision_run(repo, text)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["T1"]
+
+
+@pytest.mark.parametrize("marker,expected", [("lock", ["T1"]), (None, [])])
+def test_file_awaiting_its_recheck_stays_locked_through_another_freeze(repo, marker, expected):
+    """The run halted before rechecking T1; the repair freeze must not turn
+    an accepted file into coder work. A task that failed has no marker."""
+    r = _revision_run(repo, "", status="pending", marker=marker)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == expected
+
+
+@pytest.mark.parametrize("no_edit,warned", [([], True), (["src/zz.py"], False)])
+def test_instructions_that_cannot_be_delivered_are_named(repo, no_edit, warned):
+    """Scope is never widened: the file stays no-edit, but not silently."""
+    (repo / "zz.py").write_text("old\n")
+    contracts = repo / "scripts/.approved/contracts.json"
+    contracts.write_text(json.dumps({**json.loads(contracts.read_text()), "no_edit_files": no_edit}))
+    r = _revision_run(repo, "Repair strategy for `src/zz.py`: new idea\n",
+                      function="mkdir -p src; mv zz.py src/; AFFECTED_IDS=' T1 T2 ' "
+                               "warn_undelivered_instructions")
+    assert r.returncode == 0, r.stderr
+    assert ("src/zz.py will NOT reach the coder" in r.stdout) == warned
+    assert "src/a.py" not in r.stdout
+
+
+# --- D-267: a rebuild after cancellation rechecks accepted files ------------
+
+def _rebuild_run(repo, *, where="archive", spec=2, status="done", frozen_text="", declared=("src/b.py",),
+                 current="accepted\n", success=None, frozen=3):
+    """Specs 1..3 are one unfinished milestone unless `success` says otherwise.
+    Drives the live restore/reset block of orchestrate.sh, not a copy."""
+    plan = good_plan()
+    for task in plan["tasks"]:
+        task["contracts"] = []
+    approved = repo / "scripts" / ".approved"
+    (repo / "src").mkdir()
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    subprocess.run(["git", "init", "-q", "."], cwd=repo, check=True)
+    sha = hashlib.sha256(b"accepted\n").hexdigest()
+    for task in plan["tasks"]:
+        (repo / task["file"]).write_text(current)
+    if where != "none":
+        old = (repo / ".git/swbp-cancelled-x/.pipeline-state" if where == "archive"
+               else repo / ".pipeline-state")
+        (old / "tasks").mkdir(parents=True)
+        (old / "spec_version").write_text(f"{spec}\n")
+        (old / "plan-validated.json").write_text(json.dumps(plan))
+        for task in plan["tasks"]:
+            (old / "tasks" / f"{task['id']}.status").write_text(status + "\n")
+            (old / "tasks" / f"{task['id']}.sha256").write_text(sha + "\n")
+    if success:
+        (repo / ".pipeline-completions.json").write_text(json.dumps({
+            "schema_version": 1, "specs": {str(success): {"tasks": {
+                t["id"]: {"file": t["file"], "file_sha256": sha, "fingerprint": "f"}
+                for t in plan["tasks"]}}}}))
+    deltas = []
+    for v in range(1, frozen + 1):
+        delta = approved / f"DELTA-v{v}.json"
+        both = ["src/a.py", "src/b.py"]
+        delta.write_text(json.dumps({"changed_files": list(declared) if v == frozen else both,
+                                     "changed_tests": [], "changed_contract_ids": [],
+                                     "inventory_files": both}))
+        (approved / f"ERD-DELTA-v{v}.md").write_text(
+            frozen_text if v == frozen else BRIEF_V1 if v == 1 else "")
+        if v > (success or 0):
+            deltas.append(delta.relative_to(repo).as_posix())
+    source = ORCHESTRATE.read_text()
+    helpers = source[source.index("# BEGIN D-113 affected helpers"):source.index("# END D-113 affected helpers")]
+    start = source.index('REBUILD_KEEP=""\nif [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then')
+    block = source[start:source.index('write_state spec_version "$FROZEN_V"', start)]
+    # DELTA_BASELINE_V/LAST_V as resolve_* compute them for a rebuild.
+    last = success or frozen
+    script = f"""set -euo pipefail
+PLANE_DIR={SCRIPTS.parent} APPROVED=scripts/.approved STATE_DIR=.pipeline-state
+TASK_STATE=.pipeline-state/tasks BRIEF_DIR=.pipeline-state/briefs
+COMPLETION_LEDGER=.pipeline-completions.json COMPLETION_LEDGER_TOOL={COMPLETION_LEDGER}
+FROZEN_V={frozen} LAST_V={last} DELTA_BASELINE_V={success or 0} SPEC_ADVANCED={int(last != frozen)}
+ACTIVE_DELTA_FILES=({' '.join(deltas)})
+mkdir -p "$TASK_STATE" "$BRIEF_DIR"
+tstat() {{ [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }}
+set_tstat() {{ printf '%s\\n' "$2" > "$TASK_STATE/$1.status"; }}
+die() {{ echo "DIE: $*" >&2; exit 5; }}
+{helpers}
+compute_active_delta_scope
+{block}
+for id in T1 T2; do echo "RESULT $id $(tstat $id) $(cat "$TASK_STATE/$id.recheck" 2>/dev/null || echo coder) $(cat "$TASK_STATE/$id.sha256" 2>/dev/null || echo -)"; done
+"""
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True,
+                       env={**os.environ, "SWBP_REBUILD_FROM_SCRATCH": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "\n".join(deltas)})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rows = [line.split() for line in r.stdout.splitlines() if line.startswith("RESULT")]
+    assert {row[2] for row in rows} == {"pending"}, r.stdout   # every file is checked again
+    return {row[1]: row[3] for row in rows}, r.stdout
+
+
+@pytest.mark.parametrize("where", ["archive", "live"])
+def test_rebuild_after_cancel_rechecks_accepted_files(repo, where):
+    """Everything v92: cancel, then the rebuild the guard demands, sent every
+    file accepted since v63 back to the coder and regressed four of them."""
+    result, out = _rebuild_run(repo, where=where)
+    assert result == {"T1": "lock", "T2": "coder"}, out   # v3 names src/b.py
+
+
+def test_rebuild_rechecks_files_unchanged_since_the_last_success(repo):
+    result, out = _rebuild_run(repo, where="none", success=2)
+    assert result == {"T1": "lock", "T2": "coder"}, out
+
+
+@pytest.mark.parametrize("case", [
+    {"current": "changed since\n"},                      # not the accepted bytes
+    {"status": "escalated"},                             # never accepted
+    {"frozen_text": BRIEF_V1.replace("A to 1", "A to 2")},  # corrected brief
+    {"declared": ("src/a.py", "src/b.py")},              # named by the new freeze
+    {"where": "none"},                                   # no evidence at all
+    {"spec": 9},                                         # evidence from another line
+])
+def test_rebuild_still_recodes_without_current_acceptance(repo, case):
+    result, out = _rebuild_run(repo, **case)
+    assert result == {"T1": "coder", "T2": "coder"}, out
+
+
+def test_rebuild_of_a_finished_spec_stays_a_full_rebuild(repo):
+    result, out = _rebuild_run(repo, where="none", success=3)
+    assert set(result.values()) == {"coder"}, out
 
 
 def test_reusable_any_entry_ignores_only_the_plan_entry(tmp_path):
@@ -12347,6 +12548,8 @@ def test_reset_marks_lock_candidates_after_the_d249_recheck_copy():
     source = ORCHESTRATE.read_text()
     block = source[source.index('if [ "$SPEC_ADVANCED" = "1" ]; then\n  RECHECK_TASKS=""'):]
     block = block[:block.index("\nfi\n")]
+    assert "RECHECK_TASKS=$(recheck_candidates)" in block
+    assert "warn_undelivered_instructions ||" in block
     assert block.index("LOCK_TASKS=$(lock_candidates)") < block.index("reset_active_delta_tasks")
     assert block.rstrip().endswith('LOCK_TASKS=""')
 

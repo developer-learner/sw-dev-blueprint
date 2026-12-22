@@ -3,6 +3,7 @@
 A successful freeze already records the immutable builder in its commit.
 That is also the recovery record in a new clone, before task state exists.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -33,20 +34,90 @@ def latest():
     return resolve("refs/remotes/origin/main")
 
 
+BOUNDARY = r"^\[(refreeze v[0-9]+|success)\]"
+
+
+def boundary_heads(app):
+    """The newest boundary on every line of history reachable from HEAD.
+
+    A pull request merge has several parents (D-265). Following only the first
+    missed a milestone that finished, or was frozen, on the merged branch."""
+    heads = []
+    while True:
+        row = git("log", "-1", "--topo-order", "--format=%H%n%s%n%(trailers:key=Swbp-Plane,valueonly)",
+                  "--extended-regexp", "--grep=" + BOUNDARY, "HEAD",
+                  *("^" + commit for commit, _, _ in heads), cwd=app)
+        if not row:
+            return heads
+        commit, subject, *planes = row.splitlines()
+        if len(planes) > 1:
+            raise ValueError("ambiguous milestone revision")
+        heads.append((commit, subject, planes[0] if planes else ""))
+
+
+def spec_of(subject):
+    match = re.match(r"\[(?:refreeze|success\] spec) v([0-9]+)", subject)
+    return int(match.group(1)) if match else 0
+
+
+def committed_success(app, version):
+    """A squash merge drops the [success] commit but keeps its tracked record."""
+    shown = subprocess.run(["git", "show", "HEAD:.pipeline-completions.json"],
+                           cwd=app, capture_output=True, text=True)
+    if shown.returncode:
+        return False
+    try:
+        return str(version) in json.loads(shown.stdout)["specs"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError("unreadable committed completion ledger") from error
+
+
 def last_boundary(app):
     if subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=app, stdout=subprocess.DEVNULL).returncode:
         return "", "", ""
-    rows = git("log", "--first-parent", "--format=%H%n%s%n%(trailers:key=Swbp-Plane,valueonly)%x00",
-              "--extended-regexp", r"--grep=^\[(refreeze v[0-9]+|success)\]", cwd=app)
-    for row in rows.split("\0"):
-        if not row.strip():
-            continue
-        commit, subject, *planes = row.strip().splitlines()
-        if re.match(r"^\[(refreeze v[0-9]+|success)\]", subject):
-            if len(planes) > 1:
-                raise ValueError("ambiguous milestone revision")
-            return commit, subject, planes[0] if planes else ""
-    return "", "", ""
+    heads = boundary_heads(app)
+    if not heads:
+        return "", "", ""
+    newest = max(spec_of(subject) for _, subject, _ in heads)
+    heads = [head for head in heads if spec_of(head[1]) == newest]
+    # Diverged lines at one version: unfinished work wins, so a merge can
+    # never release a builder that a freeze still depends on.
+    frozen = [head for head in heads if head[1].startswith("[refreeze v")]
+    if len({plane for _, _, plane in frozen}) > 1:
+        raise ValueError("ambiguous milestone revision")
+    commit, subject, plane = (frozen or heads)[0]
+    if frozen and committed_success(app, newest):
+        subject = f"[success] spec v{newest}"
+    return commit, subject, plane
+
+
+# Written by refreeze.sh between a preview and its apply, not by a run.
+PREVIEW = ("last-preview-sha", "refreeze-")
+
+
+def finished_checkpoint(state, subject):
+    """True when history records the success this checkpoint led up to (D-265).
+
+    Success removes the checkpoint only where the run happened. A milestone
+    landed from a VM leaves an older host checkpoint behind. Tasks without an
+    older recorded spec may be in flight and are never treated as finished."""
+    if not subject.startswith("[success]"):
+        return False
+    tasks = state / "tasks"
+    if not tasks.is_dir() or not any(tasks.iterdir()):
+        return True
+    spec = state / "spec_version"
+    version = spec.read_text().strip() if spec.is_file() else ""
+    return version.isdigit() and int(version) < spec_of(subject)
+
+
+def set_aside(state, gitdir):
+    leftovers = [path for path in state.iterdir() if not path.name.startswith(PREVIEW)]
+    archive = Path(tempfile.mkdtemp(prefix="swbp-stale-", dir=gitdir)) / state.name
+    archive.mkdir()
+    for path in leftovers:
+        path.rename(archive / path.name)
+    print(f"swbp: finished milestone's leftover checkpoint archived in {archive}", file=sys.stderr)
 
 
 def choose(app, command, requested, args):
@@ -71,13 +142,20 @@ def choose(app, command, requested, args):
     commit, subject, prior = last_boundary(app)
     gitdir = Path(git("rev-parse", "--absolute-git-dir", cwd=app))
     cancelled = gitdir / "swbp-cancelled"
+    if active and finished_checkpoint(state, subject):
+        active = ""
+        if command in ("refreeze", "orchestrate") and "--diff" not in args:
+            set_aside(state, gitdir)
+        in_flight = False
+    else:
+        in_flight = (state / "tasks").is_dir() and any((state / "tasks").iterdir())
     abandoned = cancelled.exists() and cancelled.read_text().strip() == commit
     if subject.startswith("[refreeze v") and not abandoned:
         frozen = prior or ref
         if not SHA.fullmatch(frozen) or (active and active != frozen):
             raise ValueError("inconsistent or missing builder on frozen milestone")
         active = frozen
-    if not active and (state / "tasks").is_dir() and any((state / "tasks").iterdir()):
+    if not active and in_flight:
         raise ValueError("active tasks missing a builder checkpoint")
     if command == "cancel":
         if not active:

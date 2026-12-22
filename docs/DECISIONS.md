@@ -21,6 +21,60 @@
 
 ## Decisions
 
+## D-268 — 2026-12-22 — Tell a load-only failure from spec drift
+
+Everything halted as drift on a docs-only commit: four mapped UI tests failed
+under full-run load and passed 28/28 alone. D-77 re-ran only unmapped tests,
+so a mapped failure went straight to an EM drift consult that could reopen a
+passing task. Failing mapped tests now also run alone twice, then the verdict
+scope runs once more in the same order. If any of that fails, it is drift as
+before, and the first repeat stops the re-runs. If all of it passes, the run
+still halts red, named load-only, with no model consulted and nothing changed.
+**Mapped tests are never accepted on re-runs.** Success needs a complete green
+verdict in a later run, which records the occurrence in the flake ledger. A
+second load-only failure at one spec, or the D-111 threshold, goes to the TPM.
+Alternative rejected: continue automatically as D-77 does for unmapped tests.
+That would relax acceptance for the behavior a milestone is building.
+
+## D-267 — 2026-12-22 — A rebuild rechecks accepted files before rewriting them
+
+After `swbp cancel` the empty-state guard requires
+`SWBP_REBUILD_FROM_SCRATCH=1`, and that sent every file in the milestone back
+to the coder. Everything v92 regressed four verified sync files this way. The
+rebuild still discards task state, but a file whose bytes match the last
+success, the live checkpoint or one archived by `swbp cancel` runs its full
+current acceptance first. It is recoded if that fails, or if a later freeze
+names it or changes its instructions (D-266). Without matching evidence it is
+recoded as before. Rebuilding a spec that already succeeded stays a full
+rebuild. Before an app's first success, a rebuild now also resets live tasks.
+Do not suggest: trusting archived results without rerunning acceptance.
+
+## D-266 — 2026-12-22 — Deliver corrected instructions for passing files
+
+D-249 and D-264 recheck a file that already passed instead of recoding it.
+Both trusted the hand-declared `changed_files`, which is only read when
+contracts are staged. A corrected brief or repair note for a passing file was
+therefore dropped: the old bytes passed the tests that had missed the fault.
+Testchat v139 and Vortex v50 both froze real undeclared corrections. The
+builder now compares each file's briefs and repair notes with those in force
+when it was accepted. Changed text goes to the coder. Restated text does not.
+A file still waiting for its recheck keeps its lock through a second freeze.
+Edit scope is unchanged: `no_edit_files` and undeclared files stay locked, and
+a correction that cannot be delivered is named in a warning.
+
+## D-265 — 2026-12-22 — Recognise a finished milestone from history
+
+Vortex v50 finished in the VM, but an October checkpoint left on the host
+refused every later refreeze as mid-milestone. A checkpoint is now finished
+when the newest boundary is a success and it holds no tasks, or its recorded
+spec is older than that success. The next refreeze archives it under
+`.git/swbp-stale-*` and keeps the preview files. Tasks of the same or an
+unknown spec still hold their builder.
+Boundaries are read across every merged branch, not the first parent alone.
+A milestone finished through a pull request (merged or squashed) releases its
+builder. A merged unfinished freeze keeps its builder, where before it did
+not. Lines that disagree about the builder at one version stop.
+
 ## D-264 — 2026-12-19 — Keep passing files through a repair re-plan
 
 Everything v92 regressed passing sync files after a repair re-plan reworded
