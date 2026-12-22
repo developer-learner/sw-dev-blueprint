@@ -96,7 +96,10 @@ def test_only_per_task_acceptance_sets_the_cap():
              and not line.lstrip().startswith("#")
              and "run_tests()" not in line]
     capped = [line for line in calls if "RUN_TESTS_MAXFAIL=" in line]
-    assert len(capped) == 2, capped
-    assert all('run_tests "${mapped[@]}"' in line for line in capped)
+    # The third is the shared recheck of accepted files (D-280). When it is red,
+    # each file runs its own capped acceptance.
+    assert len(capped) == 3, capped
+    task_runs = ('run_tests "${mapped[@]}"', 'run_tests "${tests[@]}"')
+    assert all(any(run in line for run in task_runs) for line in capped)
     assert all("RUN_TESTS_MAXFAIL" not in line for line in calls
-               if 'run_tests "${mapped[@]}"' not in line)
+               if not any(run in line for run in task_runs))

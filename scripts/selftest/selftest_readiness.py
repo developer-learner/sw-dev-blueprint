@@ -159,7 +159,7 @@ def test_legacy_evidence_is_current_and_requires_review(app):
 def test_real_verdict_and_finalization(app, fail):
     """Run the shipped full verdict block and commit path with fixture test results."""
     source = (SCRIPTS / "orchestrate.sh").read_text()
-    block = source[source.index("readiness_begin() {"):source.index("# --- D-77: flake triage")]
+    block = source[source.index("readiness_begin() {"):source.index("# --- D-280: rechecks that waited")]
     final = source[source.index("finalize_success() {"):source.index("\ncheck_budget() {")]
     script = r'''
 set -eu
@@ -344,10 +344,14 @@ def test_stale_reports_actual_survived_mutation_outcomes(app, tmp_path_factory):
     assert r.returncode == 0 and "survived" in r.stderr, r.stderr
     finish(app, key)
     assert status(app) == "investigate"
-    # Subsequent docs edit makes readiness stale; stale output must not claim 1/1 detected.
+    # A docs edit needs no new run, and it must not hide the surviving mutation.
     (app / "docs").mkdir(exist_ok=True)
     (app / "docs/note.md").write_text("note\n")
     commit(app, "docs tweak")
+    assert status(app) == "investigate"
+    # A code edit makes readiness stale; stale output must not claim 1/1 detected.
+    (app / "src/item.py").write_text("def x(): return 1  # same\n")
+    commit(app, "code tweak")
     out = json.loads(run(app, "show", "--json"))
     assert out["status"] == "stale"
     st = out["staleness"]
