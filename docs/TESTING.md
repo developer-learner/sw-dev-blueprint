@@ -175,6 +175,16 @@ counted against the task's strike budget, as under D-249.
 D-266: a changed brief or repair note counts as naming the file, declared or
 not, so a correction is never skipped because the old file still passes.
 
+D-280 runs the tests of waiting rechecks together, once, before any coder call,
+or leaves them to the milestone verdict when nothing is left to build. A red
+shared run rechecks each file alone. Tests the freeze changed never wait.
+
+One test, with its setup and teardown, may take 300 seconds (D-278). After that
+the run stops and names the test and the line it was on. Set
+`SWBP_TEST_TIMEOUT` to other whole seconds, or 0 to turn it off. In a task's
+own run it counts as a failed test. In a milestone verdict it is `HUNG_TEST`,
+never a flake. The limit for a whole run is still 30 minutes.
+
 D-246 resolves Uvicorn module targets in argument lists, literal subprocess
 commands and uvicorn.run calls. Native C/C++ source references must match a
 literal filename in reachable Python code. Unresolved native sources, native
@@ -445,6 +455,8 @@ standing requirements in `contracts.host_checks` for future builds.
 Run `scripts/swbp readiness --app <app> -- --require-ready` before offering
 the build. Stop on nonzero exit. Add `--json` for automation. Without
 `--require-ready`, the exit code only indicates whether inspection ran. A scoped run reports `full-run-needed` even if many tests ran.
+The exception is a scoped verdict that ran every frozen test, all passing, with
+a clean type check of the whole app. It counts as a full run (D-279).
 Both an explicit full run and D-191 fallback can qualify. Starting a later
 verdict replaces the previous receipt. A failed initial verdict stays visible
 even if triage accepts a flake. A missing or interrupted record, an unmatched
@@ -472,7 +484,15 @@ report (verified against its digest and spec version), and transfers
 results and any VM-side legacy disposition. When inputs change after a
 verified build, `readiness` reports `stale` along with the changed files,
 still-valid evidence (including actual mutation detection counts), and what
-needs rerunning. Keep `.measurement/` ignored. The identity covers the pinned
+needs rerunning. Commits that change only Markdown (under `docs/`, at the top
+level or in `tasks/`) keep the result, and the ready message lists the files.
+Any other file type in those folders needs a new full run. So does Markdown that
+code may reach: named by another tracked file, linked, found by a recursive
+folder search, or part of a built docs site (D-279). When in doubt the answer is
+`stale`. A path that comes from outside the repository, such as a setting on one
+machine, is not detected, so run the full suite after editing a document your
+app loads that way.
+Keep `.measurement/` ignored. The identity covers the pinned
 builder, tracked files and modes except `tasks/CURRENT.md` and the two pipeline
 ledgers, frozen manifest, and sandbox recipe tag. It does not attest to ignored
 data, live services, the image binary or the honesty of host reports.

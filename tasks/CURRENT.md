@@ -19,12 +19,18 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-22, build correctness** (branch `fix/build-correctness`, not yet
-merged). D-273 to D-277 close P2 items 2, 3, 7, 16, 30 and 31: the plan that is
+**2026-12-22, efficiency** (branch `feat/efficiency`, not yet merged). D-278 to
+D-280 close P2 items 6, 11, 20 and 21: accepted files share one recheck run, a
+hung test is stopped and named, and readiness asks for a full run only when one
+is needed. A simulated ten-file correction fell from 30.6 s to 15.5 s. Verified
+by the full selftest suite and simulated milestones in the dev VM, not by a live
+app milestone. Item 22 (parallel tests) is deferred until there is evidence that
+it is safe. Dashboard work and model trials stay parked.
+
+**2026-12-22, build correctness.** Merged in PR #19 (`d097894`). D-273 to D-277 close P2 items 2, 3, 7, 16, 30 and 31: the plan that is
 built keeps the owners, order and wording the TPM froze. Verified by the full
 selftest suite, archived freezes replayed old against new, and simulated
-milestones in the dev VM, not by a live app milestone. Next is the efficiency
-milestone (items 6, 11, 21, 22), after the CEO has seen these results.
+milestones in the dev VM, not by a live app milestone.
 
 **2026-12-22, pre-build validation.** Merged in PR #18 (`2af141c`). D-269 to D-272 close P2 items 8, 13, 15, 17 and 18. Refreeze
 reports every problem in one pass and rejects instructions a build would

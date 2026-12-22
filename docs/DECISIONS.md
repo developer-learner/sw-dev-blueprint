@@ -21,6 +21,117 @@
 
 ## Decisions
 
+## D-286 — 2026-12-22 — Supported recovery for nonstandard VM workspaces and external staging
+
+Workspaces not started with `vm-sync start` lacked a supported recovery path
+(items 12 and 27), and `refreeze.sh` rejected staging directories outside the
+repository such as `/tmp` (item 28). `scripts/vm_recover.py` validates project
+and milestone identity, `.swbp` pin compatibility, linear history and safe paths
+(reusing `vm_land.validate`), destination working-tree conflicts, and readiness
+checksum/SHA/verdict integrity. Missing or unverifiable readiness is reported
+as `fresh_verification_required`. With `--apply`, a backup ref is created on
+the destination before fast-forwarding via a temporary quarantine ref, never
+modifying the source workspace. For external staging, `refreeze.sh` imports only
+regular files (rejecting symlinks) into an isolated gitignored directory under
+`scripts/.approved/incoming/` so every existing validation gate runs unchanged.
+
+## D-285 — 2026-12-22 — Minimal staged contracts delta template and clearer errors
+
+Item 29 showed that discovering the minimal valid staged `contracts.json`
+delta was error-prone. `examples/minimal-contracts-delta.json` provides a
+minimal valid delta (linked from `docs/TPM-ROLE.md`), and `contracts-merge.py`
+explicitly names missing `erd_version`, invalid `entry_points`, and
+byte-identical no-op entries with a pointer to the template.
+
+## D-284 — 2026-12-22 — Enforce context budgets without silently truncating instructions
+
+Context budgets previously only warned (item 24). `scripts/context-budget.py`
+adds an `enforce` command (with `--dedupe` duplicate-block detection, per-file
+byte breakdown, and priority-ordered remediation guidance). `orchestrate.sh`
+enforces `em-context` by default (`SWBP_STRICT_CONTEXT_BUDGET=1`) before
+calling the EM, blocking oversized requests instead of silently discarding
+approved instructions. Existing `warn`/`warn-bytes`/`slice` commands remain
+unchanged for compatibility.
+
+## D-283 — 2026-12-22 — Classify specification refreezes instead of assuming corrective
+
+The assessment previously counted every refreeze after the first as corrective
+(item 26). `scripts/metrics-report.py` classifies refreezes as
+`planned_progression`, `correction`, `scope_change`, `clarification`, or
+`unknown` (excluding productive kinds from `corrective_commits` while keeping
+existing keys compatible). `scripts/refreeze.sh` accepts an optional validated
+`SWBP_REFREEZE_KIND` to emit a `Swbp-Refreeze-Kind:` trailer.
+
+## D-282 — 2026-12-22 — Record actual model usage, latency, and separate prompt time
+
+`scripts/llm-call.sh` previously recorded only `model` and `call_id` on success
+(item 25). It now records `prompt_tokens`, `completion_tokens`, `total_tokens`,
+`latency_ms`, `prompt_ms` (server-reported prompt-processing time), explicit
+`ttft_ms` (never aliasing `prompt_ms`; empty/`null` when unavailable),
+`finish_reason`, `outcome`, and `role` on both success and failure paths, with
+an optional local JSONL sink (`SWBP_LLM_TELEMETRY_OUT`) that stores no prompt
+or reply contents.
+
+## D-281 — 2026-12-22 — Standardized failure classification across reports and escalations
+
+Edit-block mismatches, model endpoint failures, specification defects,
+infrastructure errors, and test failures previously looked alike (item 14).
+`scripts/failure_class.py` defines six canonical categories (`coding`,
+`specification`, `infrastructure`, `model`, `test`, `unknown`) and avoids
+automatic blame when evidence is inconclusive. `orchestrate.sh` attaches the
+classification to escalation bundles (`package_escalation`) and non-zero
+`run-exit.log` rows (`record_exit`).
+
+## D-280 — 2026-12-22 — Rechecks of accepted files share one test run
+
+A recheck runs a file's own tests although the file did not change. Each one
+started its own container, and the milestone verdict then ran the same tests
+again. Lint, module and smoke checks still run per file, in place. The tests
+now run together, before any coder call or stricter recheck, so no model builds
+on a broken file. When nothing is left to build, the milestone verdict runs
+them. If a shared run is red, or did not run every waiting test, each file is
+rechecked alone, as before. If all of them then pass alone and nothing changed,
+the first red verdict stands and goes to the flake rules (D-77). Tests that the
+freeze changed never wait, and a killed run starts the recheck again.
+A simulated ten-file correction fell from 30.6 s to 15.5 s (two runs each).
+**Do not suggest:** skipping rechecks. In one Everything log, 19 of 196 failed.
+Running files in parallel (backlog item 22) needs its own evidence first.
+
+## D-279 — 2026-12-22 — Readiness asks for a full run only when one is needed
+
+Two cases forced a full run that proved nothing new. A milestone verdict could
+run every frozen test and still count as partial (Everything v62, 8 mapped plus
+208 dependent tests, all 216). It now counts as full when the report shows a
+clean pass of every frozen test and the whole app type-checks. And a commit
+that changes only documentation no longer expires the result.
+Documentation is Markdown, and only Markdown: at the top level, in `tasks/`, or
+anywhere under `docs/`. The first version exempted every file under `docs/`. An
+independent review broke an app by changing `docs/helper.py`, which the app
+imports, and readiness still said ready. Location does not make a file a
+document. A Markdown file is not exempt either when anything suggests that code
+can reach it: its name or folder in any other tracked file (code inside `docs/`
+included), a path or `.md` name built at run time, an import from the folder, a
+link, a recursive search of any folder, or a built docs site. Every uncertain
+case asks for the full run. A path that arrives from outside the repository is
+not recognised.
+The cost is measured: of 52 past documentation commits in Everything, 38 need no
+new run. Vortex and Testchat search folders recursively, so theirs still do.
+**Do not suggest:** adding file types or folders for convenience. pytest runs
+`test*.txt` as doctests, and an SVG or HTML file may be served.
+
+## D-278 — 2026-12-22 — A hung test is stopped and named
+
+Only the 30-minute limit on a whole run caught a hang, and it named nothing.
+Each test, with setup and teardown, now has 300 seconds (`SWBP_TEST_TIMEOUT`,
+0 turns it off). The slowest passing test in any app takes 15 s. The timer is
+Python's `faulthandler`, a C thread, so it also stops a hung regular expression.
+In a task's own run the hung test is a failed test and goes back to the coder.
+In a milestone verdict it stays "no verdict", because the rest of the suite
+never ran, so the flake rules cannot accept it. A freeze whose red check hangs
+is still refused, and now says which test.
+**Do not suggest:** raising an exception inside the test. A test can swallow
+it, and the shared browser is often unusable afterwards.
+
 ## D-277 — 2026-12-22 — A locked dependent is rechecked, not re-planned
 
 Everything v94 repaired one file, but the locked service worker depends on it.

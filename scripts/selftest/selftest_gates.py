@@ -7082,6 +7082,7 @@ def freezable_repo(tmp_path):
     sandbox.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        f"export PYTHONPATH='{SCRIPTS / 'pytest_plugins'}'\n"   # as the real sandbox does
         "while [ \"$#\" -gt 0 ]; do\n"
         "  case \"$1\" in --rw) shift 2 ;; --) shift; break ;; *) break ;; esac\n"
         "done\n"
@@ -7368,6 +7369,7 @@ def _install_refreeze_scripts(repo):
     sandbox.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
+        f"export PYTHONPATH='{SCRIPTS / 'pytest_plugins'}'\n"   # as the real sandbox does
         "while [ \"$#\" -gt 0 ]; do\n"
         "  case \"$1\" in --rw) shift 2 ;; --) shift; break ;; *) break ;; esac\n"
         "done\n"
@@ -12190,10 +12192,11 @@ def test_done_file_rechecked_without_coding(repo, mode):
         (state / "T1.sha256").write_text(hashlib.sha256(b"A = 2\n").hexdigest())
     _init_git(repo)
     source = (SCRIPTS / "orchestrate.sh").read_text()
-    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    shared = source[source.index("# BEGIN D-280 shared"):source.index("# END D-280 shared")]
+    loop = shared + source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
     script = r'''
 set -eu
-STATE_DIR=.pipeline-state
+STATE_DIR=.pipeline-state APPROVED=scripts/.approved
 FROZEN_V=8
 TASK_STATE="$STATE_DIR/tasks"
 COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
@@ -12504,10 +12507,11 @@ def test_locked_task_rechecks_without_coding_after_a_replan(repo, marker):
     (state / "T1.sha256").write_text(hashlib.sha256(b"A = 2\n").hexdigest())
     _init_git(repo)
     source = ORCHESTRATE.read_text()
-    loop = source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
+    shared = source[source.index("# BEGIN D-280 shared"):source.index("# END D-280 shared")]
+    loop = shared + source[source.index("while :; do\n  TOPO="):source.index('  echo "task $id: FAIL')]
     script = r'''
 set -eu
-STATE_DIR=.pipeline-state
+STATE_DIR=.pipeline-state APPROVED=scripts/.approved FROZEN_V=2
 TASK_STATE="$STATE_DIR/tasks"
 COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 tstat() { cat "$TASK_STATE/$1.status"; }

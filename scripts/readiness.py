@@ -5,6 +5,7 @@ records the initial verdict before triage, then seals it after finalization.
 Treat the record as local engineering evidence, not a signed attestation.
 """
 import argparse
+import ast
 import contextlib
 import hashlib
 import io
@@ -193,11 +194,14 @@ def probe_mutation(m, revision, reader):
     return "detected"
 
 
-def observe(data, verdict_rc, runner):
+def observe(data, verdict_rc, runner, whole_suite=False):
+    """`whole_suite`: a milestone verdict selected every frozen test and the
+    whole app type-checks (D-279). The report must prove it: only a clean run of
+    every frozen test is recorded as full, anything less stays scoped."""
     require(data["phase"] == "started", "Wrong verdict phase")
     require(data["identity"] == identity(), "Inputs changed during tests")
     data.update(phase="observed", verdict=verdict_rc, runner=runner, clean=False)
-    if data["scope"] != "scoped" and runner in (0, 1):
+    if (data["scope"] != "scoped" or whole_suite) and runner in (0, 1):
         reader = runpy.run_path(str(HERE / "test-verdict.py"))
         report = reader["read_report"]()
         expected = reader["expected_ids"]([])
@@ -215,6 +219,8 @@ def observe(data, verdict_rc, runner):
                     clean=(verdict_rc == result == runner == 0
                            and all(t["outcome"] == "passed" for t in tests)))
         if data["clean"]:
+            if whole_suite:
+                data["scope"] = "full"
             data["mutations"] = []
             for m in json.loads((SPEC / "contracts.json").read_text()).get("critical_mutations", []):
                 try:
@@ -284,6 +290,113 @@ def _categorize_file(path):
     if path.startswith("tests/") or Path(path).name.startswith("test_") or Path(path).name.endswith("_test.py"):
         return "tests"
     return "source"
+
+
+# The only file type a commit may change without a new full run (D-279), and
+# where. Markdown is never imported, executed or collected by pytest unless
+# something names it. Add a type only with evidence that the same holds for it:
+# pytest runs test*.txt files as doctests, for example.
+DOCUMENT = re.compile(r"(?:docs/(?:[^/]+/)*|tasks/)?[^/]+\.md")
+# A folder of documents that is itself built or served.
+DOCS_SITE = ("docs/index.html", "docs/CNAME", "docs/.nojekyll", "docs/_config.yml",
+             "docs/conf.py", "docs/mkdocs.yml", "mkdocs.yml", "mkdocs.yaml")
+# Code that may reach a document without naming it.
+MAY_READ_DOCUMENTS = re.compile("|".join([
+    r"^\s*(?:from\s+|import\s+(?:[^\n]*,\s*)?)(?:docs|tasks)\b",       # a package in the folder
+    r"[\"'`]docs(?:\.[^\"'`]*)?[\"'`]",                                # "docs", "docs.helper"
+    r"(?:/|Path\(|open\(|dir\(|join\([^)\n]*)\s*[\"'`]tasks[\"'`]",    # "tasks" alone is a common data key
+    r"(?:[\"'`*})]|%s)\.md\b",                                         # "*.md", f"{name}.md", "%s.md", ".md"
+    r"\bls-files\b",
+    # a search of every file below a folder, whichever folder it is
+    r"\brglob\(\s*[\"'](?:\*|\*\*/\*)[\"']", r"\bglob\([^)\n]*[\"'][^\"'\n]*\*\*(?:/\*)?[\"']",
+    r"\b(?:os\.walk|copytree|make_archive)\(",
+    r"\b(?:glob|walk|listdir|scandir)\(\s*[\"']\.",                    # or one that starts at the root
+    r"(?:Path\((?:[\"']\.[\"'])?\)|cwd\(\)|parents\[\d+\]|parent\.parent|\b(?:ROOT|REPO|BASE)\w*)\)*"
+    r"\.(?:glob|iterdir|walk)\(",
+]), re.M)
+MENTION = re.compile(r"(?:(?<![\w.-])docs|(?<![\w./-])(?:\.{1,2}/)*tasks)/[^\s\"'`<>(),;:\]]*")
+
+
+def _code(file):
+    """File text without comments and docstrings, which cannot read a file.
+    A docstring with an example stays: pytest can run it."""
+    text = file.read_bytes().decode(errors="replace")
+    if file.suffix in (".yml", ".yaml", ".toml", ".cfg", ".ini", ".sh"):
+        return re.sub(r"(?m)^\s*#.*$", "", text)
+    if file.suffix != ".py":
+        return text
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return text
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            node.body = [n for n in body if not (
+                isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+                and isinstance(n.value.value, str) and ">>>" not in n.value.value)] or [ast.Pass()]
+    return ast.unparse(tree)
+
+
+def changed_documents(data, current_id):
+    """The Markdown files committed since the tested candidate, when they are
+    the only change and nothing suggests that code can read them (D-279). None
+    means a new full run is needed, and is the answer in every uncertain case.
+
+    Every other tracked file is searched, code inside docs/ included, for the
+    document's path or name, its folder, a path built at run time, or a search
+    that could find it. A path that arrives entirely from outside the
+    repository is not recognised."""
+    old_id = data.get("identity") or {}
+    if any(old_id.get(k) != v for k, v in current_id.items() if k != "tree"):
+        return None
+    # The tested commit was clean, so its tree is what the record's hash covers.
+    if not SHA.fullmatch(str(data.get("tested"))):
+        return None
+    raw = subprocess.check_output(
+        ["git", "diff", "--raw", "--no-renames", "--no-abbrev", "-z", data["tested"], "HEAD", "--", ".",
+         *(":(exclude,literal)" + p for p in BOOKKEEPING)], stderr=subprocess.DEVNULL).decode()
+    fields = raw.split("\0")[:-1]
+    changed = []
+    for meta, path in zip(fields[::2], fields[1::2], strict=True):
+        old_mode, new_mode = meta.lstrip(":").split()[:2]
+        if {old_mode, new_mode} - {"000000", "100644"}:   # links, scripts, submodules
+            return None
+        if not DOCUMENT.fullmatch(path):   # anything else may be code
+            return None
+        changed.append(path)
+    tracked = set(git("ls-files", "-z").split("\0")) - {""}
+    if not changed or tracked.intersection(DOCS_SITE):
+        return None
+    names = {n for path in changed for n in (path, Path(path).name)}
+    targets = {Path(path).resolve() for path in changed}
+    for path in sorted(tracked):
+        file = Path(path)
+        if file.is_symlink():
+            linked = file.resolve()
+            if any(linked == t or linked in t.parents for t in targets):
+                if not DOCUMENT.fullmatch(path):
+                    return None
+                names |= {path, file.name}
+        elif not file.is_file():   # a submodule can read anything
+            return None
+    named = re.compile("|".join(re.escape(n) for n in sorted(names)))
+    for path in sorted(tracked):
+        file = Path(path)
+        if (path.endswith(".md") or file.is_symlink()
+                or path in (".gitignore", ".gate-paths", *BOOKKEEPING)
+                or path.startswith((".githooks/", ".swbp-evidence/"))
+                or (path.startswith(f"{SPEC}/") and path != f"{SPEC}/contracts.json")):
+            continue
+        code = _code(file)
+        if named.search(code) or MAY_READ_DOCUMENTS.search(code):
+            return None
+        # Naming one other file in the folder is fine. Anything else is not:
+        # the folder itself, a pattern, or the start of a path.
+        for mention in MENTION.findall(code):
+            if re.sub(r"^(?:\.{1,2}/)+", "", mention).rstrip(".") not in tracked:
+                return None
+    return sorted(changed)
 
 
 def explain_staleness(data, current_id=None):
@@ -360,7 +473,10 @@ def explain_staleness(data, current_id=None):
 
 def evaluate(data, args):
     current_id = identity()
+    documents = []
     if data.get("identity") != current_id:
+        documents = changed_documents(data, current_id)
+    if documents is None:
         info = explain_staleness(data, current_id)
         cats = ", ".join(sorted(info["categories"])) or ", ".join(info["changed_inputs"]) or "inputs"
         return "stale", f"Candidate inputs changed ({cats})"
@@ -448,6 +564,9 @@ def evaluate(data, args):
             return "incomplete", "Host check required: " + check
         if data["host"][check]["result"] != "pass":
             return "investigate", "Host check failed: " + check
+    if documents:
+        return "ready", ("Ready for product review (only documentation changed since the tested "
+                         f"commit: {', '.join(documents)})")
     return "ready", "Ready for product review"
 
 
@@ -649,7 +768,7 @@ def main(action, *args):
     data = load()
     require(data["key"] == args[0], "Superseded verification")
     if action == "observe":
-        observe(data, int(args[1]), int(args[2]))
+        observe(data, int(args[1]), int(args[2]), args[3:] == ("whole-suite",))
     elif action == "finish":
         finish(data, int(args[1]), int(args[2]), args[3])
     else:

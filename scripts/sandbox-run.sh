@@ -67,6 +67,11 @@ fi
 STACK_HASH="$( { printf '%s\n' "$RECIPE_MODE"; cat "$RECIPE"; cat "$REPO/requirements.txt" 2>/dev/null || true; } | sha256sum | cut -c1-12)"
 IMAGE="swbp-sandbox:$STACK_HASH"
 TIMEOUT="${SANDBOX_TIMEOUT:-1800}"
+# D-278: seconds one test may take before the run stops and names it (0 = off).
+TEST_TIMEOUT="${SWBP_TEST_TIMEOUT:-300}"
+case "$TEST_TIMEOUT" in
+  ''|*[!0-9]*) echo "sandbox-run: SWBP_TEST_TIMEOUT must be whole seconds, got '$TEST_TIMEOUT'" >&2; exit 2 ;;
+esac
 
 RW_MOUNTS=()
 while [ $# -gt 0 ]; do
@@ -152,6 +157,7 @@ podman run --rm --timeout "$TIMEOUT" \
   --network none \
   --env PYTHONPATH=/work:/swbp-plugins \
   --env PYTHONDONTWRITEBYTECODE=1 \
+  --env SWBP_TEST_TIMEOUT="$TEST_TIMEOUT" \
   --memory=4g --cpus=2 --pids-limit="${SANDBOX_PIDS_LIMIT:-1024}" \
   --cap-drop=ALL --security-opt no-new-privileges \
   "$IMAGE" "$@"
