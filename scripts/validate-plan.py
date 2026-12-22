@@ -946,14 +946,9 @@ def validate():
     # authority: an id never declared changed in the active D-113 range cannot
     # be claimed by the task owning its file. Greenfield leaves the check inert.
     claim_delta_paths = active_delta_paths()
-    changed_contracts = delta_changed_contract_ids(claim_delta_paths)
     if claim_delta_paths:
-        pins = contract_file_pins(contracts)
         for t in tasks:
-            ride = sorted(
-                c for c in t["contracts"]
-                if pins.get(c) == t["file"] and c not in changed_contracts
-            )
+            ride = ride_along_claims(t, contracts, claim_delta_paths)
             if ride:
                 errs.append(
                     f"task {t['id']} claims contract(s) {ride} that are "
@@ -3328,7 +3323,8 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
             # The prior plan's copy may hold EM wording or edges an earlier
             # closure repair added; refusing over them sent planning to the EM.
             if task["file"] in carried_files:
-                task["contracts"] = sorted({*task["contracts"], *old["contracts"]})
+                task["contracts"] = sorted(
+                    {*task["contracts"], *carried_claims(old, contracts, paths)})
         # The subtree also owes still-runnable tests from the previous plan.
         # Historical parameter spellings resolve against this freeze.
         required = runnable_milestone_ids(
@@ -3402,6 +3398,23 @@ def _load_plan_lenient(path, what="prior plan"):
     return plan
 
 
+def ride_along_claims(task, contracts, delta_paths):
+    """The contracts `task` claims on its own file that no active freeze
+    changed. The plan gate rejects them; a task carried from an earlier
+    milestone still has that milestone's claims and drops them (D-277)."""
+    if not delta_paths:
+        return []
+    changed = delta_changed_contract_ids(delta_paths)
+    pins = contract_file_pins(contracts)
+    return sorted(c for c in task["contracts"]
+                  if pins.get(c) == task["file"] and c not in changed)
+
+
+def carried_claims(task, contracts, delta_paths):
+    dropped = ride_along_claims(task, contracts, delta_paths)
+    return [c for c in task["contracts"] if c not in dropped]
+
+
 def cmd_subtree_scope(prior_path, delta_paths):
     """What must a delta re-plan cover? Computed against the prior plan and
     the CURRENT frozen spec. Prints a scope JSON for the orchestrator.
@@ -3425,6 +3438,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
     deltas = [load_json(Path(p), f"delta {p}") for p in delta_paths]
     mapping = contracts.get("test_mapping") or {}
     hit = set()
+    direct = set()
     changed_tests = set()
     contract_changed = False
     for d in deltas:
@@ -3444,6 +3458,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
         if "retired_tests" not in d:
             invalidation_ids |= set(d.get("changed_tests", [])) - current_ids
         hit |= _hit_task_ids(tasks, d, sorted(invalidation_ids))
+        direct |= _hit_task_ids(tasks, d, sorted(invalidation_ids), transitive=False)
         changed_tests |= set(slice_ids)
         if d.get("changed_contract_ids"):
             contract_changed = True
@@ -3460,6 +3475,10 @@ def cmd_subtree_scope(prior_path, delta_paths):
                 edges = _parse_delta_dag(body, _parse_brief_blocks(body))
                 moved = [f for f in locked & prior_files if new_owners.intersection(edges.get(f, []))]
                 hit |= _hit_task_ids(tasks, {"changed_files": moved})
+                direct |= {t["id"] for t in tasks if t["file"] in moved}
+    # D-277: a locked file reached only because a file it depends on changes
+    # has nothing to re-plan. --affected still resets and rechecks it.
+    hit -= {t["id"] for t in tasks if t["file"] in locked} - direct
     reemit = [{"file": t["file"], "keep_id": t["id"]}
               for t in tasks if t["id"] in hit]
     new_files = sorted(new_owners)
@@ -3544,7 +3563,8 @@ def cmd_construct_one_file(prior_path, scope_path, delta_paths=()):
         "file": r["file"],
         "depends_on": sorted(deps),
         "brief": brief,
-        "contracts": prior_task["contracts"],
+        "contracts": carried_claims(
+            prior_task, load_json(CONTRACTS, "frozen contracts"), active_delta_paths()),
         "tests": scope["map_nodeids"],
     }
     print(json.dumps({
@@ -3637,7 +3657,9 @@ def cmd_merge_subtree(prior_path, subtree_path, scope_path):
 
     all_ids = carried_ids | {t["id"] for t in sub_tasks}
     current_families = {_id_family(c) for c in current_ids}
+    contracts = load_json(CONTRACTS, "frozen contracts")
     for t in carried:
+        t["contracts"] = carried_claims(t, contracts, active_delta_paths())
         # Stale mappings cannot survive on carried tasks by construction
         # (a removed id was mapped -> its task was hit -> re-emitted), but
         # the delta files are computed by refreeze.sh — filter defensively
