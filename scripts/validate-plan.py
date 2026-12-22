@@ -2609,7 +2609,8 @@ def revised_instruction_files(new_paths: list[Path]) -> set[str]:
     old = [(version, text) for version, text in texts if version not in new]
 
     def briefs(rows):
-        return {file: [" ".join(brief.split()) for _, _, brief in segments]
+        # Joined: consolidating stacked briefs into one is a restatement.
+        return {file: " ".join(" ".join(brief for _, _, brief in segments).split())
                 for file, segments in active_brief_segments(rows, deltas).items()}
 
     def notes(rows):

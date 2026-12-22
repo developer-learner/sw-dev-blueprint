@@ -125,6 +125,9 @@ after a merge into main. To abandon a stopped milestone in a clean worktree,
 run `./scripts/swbp cancel --app <path>`. This archives runtime state inside
 the worktree's Git directory and retains all commits. Start with a new
 refreeze in that worktree. Cancellation is local until the next freeze.
+The next build then needs `SWBP_REBUILD_FROM_SCRATCH=1`. It rechecks files
+that were already accepted and rewrites only those that fail, or that the new
+freeze names or gives new instructions (D-267).
 The older
 copy/link model (`bootstrap.sh`, `update-template.sh`, `link-template.sh`,
 `check-drift.sh`) was retired at stage F (D-218).

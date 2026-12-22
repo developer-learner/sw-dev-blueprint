@@ -169,6 +169,51 @@ def reusable(args: argparse.Namespace) -> None:
             continue
 
 
+def checkpoint_digests(state: Path) -> tuple[int, dict[str, str]]:
+    """Spec version and accepted digest per output file of one checkpoint."""
+    spec, plan = state / "spec_version", state / "plan-validated.json"
+    if not (spec.is_file() and plan.is_file() and spec.read_text().strip().isdigit()):
+        return 0, {}
+    accepted = {}
+    for task in load_plan(plan):
+        stem = state / "tasks" / task["id"]
+        status, stamp = stem.with_suffix(".status"), stem.with_suffix(".sha256")
+        if not (status.is_file() and stamp.is_file()):
+            continue
+        value = status.read_text().strip()
+        if value == "done" or (value == "pending" and stem.with_suffix(".recheck").is_file()):
+            accepted[task["file"]] = stamp.read_text().strip()
+    return int(spec.read_text()), accepted
+
+
+def evidence(args: argparse.Namespace) -> None:
+    """D-267: `<spec>\\t<task>\\t<sha256>` for each planned file whose current
+    bytes were accepted, by the last success or by a checkpoint of the
+    unfinished milestone. The caller drops files a later freeze touched."""
+    ledger = load_ledger(args.ledger, missing_ok=True)
+    success = max((int(version) for version in ledger["specs"]), default=0)
+    sources = []
+    if success:
+        newest: dict[str, str] = {}
+        for version in sorted(ledger["specs"], key=int):
+            for row in ledger["specs"][version]["tasks"].values():
+                newest[row["file"]] = row["file_sha256"]
+        sources.append((success, newest))
+    for state in args.checkpoint:
+        version, accepted = checkpoint_digests(state)
+        if success < version <= args.spec_version:
+            sources.append((version, accepted))
+    for task in load_plan(args.plan):
+        try:
+            digest = file_sha256(safe_output_path(task["file"]))
+        except LedgerError:
+            continue
+        found = [version for version, accepted in sources
+                 if accepted.get(task["file"]) == digest]
+        if found:
+            print(f"{max(found)}\t{task['id']}\t{digest}")
+
+
 def restore_rejected(args: argparse.Namespace) -> None:
     """Restore only a committed rejected attempt. The launcher owns the commit."""
     from source_paths import source_parts
@@ -318,9 +363,10 @@ def latest(args):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest", "reusable", "restore-rejected"))
+    parser.add_argument("action", choices=("record", "restore", "latest", "stale", "digest", "reusable", "evidence", "restore-rejected"))
     parser.add_argument("--output")
     parser.add_argument("--any-entry", action="store_true")
+    parser.add_argument("--checkpoint", type=Path, action="append", default=[])
     parser.add_argument("--spec-version", type=int)
     parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER)
     parser.add_argument("--plan", type=Path, default=DEFAULT_PLAN)
@@ -330,8 +376,8 @@ def parse_args(argv):
     args = parser.parse_args(argv)
     if args.action == "digest" and not args.output:
         parser.error("--output is required for digest")
-    if args.action in ("record", "restore") and args.spec_version is None:
-        parser.error("--spec-version is required for record and restore")
+    if args.action in ("record", "restore", "evidence") and args.spec_version is None:
+        parser.error("--spec-version is required for record, restore and evidence")
     if args.spec_version is not None and args.spec_version < 1:
         parser.error("--spec-version must be positive")
     return args
@@ -344,6 +390,8 @@ def main(argv=None):
             print(file_sha256(safe_output_path(args.output)))
         elif args.action == "reusable":
             reusable(args)
+        elif args.action == "evidence":
+            evidence(args)
         elif args.action == "restore-rejected":
             restore_rejected(args)
         elif args.action == "stale":

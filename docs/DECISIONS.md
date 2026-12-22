@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-267 — 2026-12-22 — A rebuild rechecks accepted files before rewriting them
+
+After `swbp cancel` the empty-state guard requires
+`SWBP_REBUILD_FROM_SCRATCH=1`, and that sent every file in the milestone back
+to the coder. Everything v92 regressed four verified sync files this way. The
+rebuild still discards task state, but a file whose bytes match the last
+success, the live checkpoint or one archived by `swbp cancel` runs its full
+current acceptance first. It is recoded if that fails, or if a later freeze
+names it or changes its instructions (D-266). Without matching evidence it is
+recoded as before. Rebuilding a spec that already succeeded stays a full
+rebuild. Before an app's first success, a rebuild now also resets live tasks.
+Do not suggest: trusting archived results without rerunning acceptance.
+
 ## D-266 — 2026-12-22 — Deliver corrected instructions for passing files
 
 D-249 and D-264 recheck a file that already passed instead of recoding it.

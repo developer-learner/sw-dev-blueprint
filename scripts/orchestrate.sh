@@ -612,7 +612,8 @@ guard_task_state() {
   die "pipeline task-state is empty, but the newest [task] commit is not covered by a later [success] — .pipeline-state/tasks/ was LOST mid-milestone.
   Every unfinished task would read 'pending' and the coder could be handed files no delta touches.
   Recover the task status/fingerprint files from the run record before retrying.
-  If a full rebuild is genuinely intended, make that destructive scope explicit:
+  After 'swbp cancel', or if a full rebuild is genuinely intended, make that scope explicit.
+  Files with acceptance evidence (last success or a cancelled checkpoint) are rechecked before any rewrite:
     SWBP_REBUILD_FROM_SCRATCH=1 scripts/orchestrate.sh"
 }
 
@@ -3000,6 +3001,28 @@ revised_instruction_files() {
   python3 "$PLANE_DIR/scripts/validate-plan.py" --revised-instructions "${new_deltas[@]}"
 }
 
+# accepted_before_rebuild — D-267: "<task> <sha256>" for files a rebuild need
+# not recode: their bytes were accepted by the last success, this checkpoint or
+# one archived by `swbp cancel`, and no later freeze names or re-instructs them.
+# A rebuild of a spec that already succeeded has no such files.
+accepted_before_rebuild() {
+  local success gitdir state rows version kept checkpoints=(--checkpoint "$STATE_DIR")
+  success=$(python3 "$COMPLETION_LEDGER_TOOL" latest --ledger "$COMPLETION_LEDGER") || return 1
+  [ "$success" -lt "$FROZEN_V" ] || return 0
+  gitdir=$(git rev-parse --absolute-git-dir) || return 1
+  for state in "$gitdir"/swbp-cancelled-*/.pipeline-state; do
+    [ -d "$state" ] && checkpoints+=(--checkpoint "$state")
+  done
+  rows=$(python3 "$COMPLETION_LEDGER_TOOL" evidence --spec-version "$FROZEN_V" \
+    --ledger "$COMPLETION_LEDGER" --plan "$1" "${checkpoints[@]}") || return 1
+  for version in $(printf '%s\n' "$rows" | cut -f1 | sort -un); do
+    kept=$(printf '%s\n' "$rows" | awk -F'\t' -v v="$version" '$1 == v {print $2}' \
+      | unrevised_tasks "$version") || return 1
+    printf '%s\n' "$rows" | awk -F'\t' -v v="$version" -v kept=" $(printf '%s' "$kept" | tr '\n' ' ') " \
+      '$1 == v && index(kept, " " $2 " ") {print $2, $3}'
+  done
+}
+
 # D-266: the coder may edit only files the milestone declares, so a changed
 # brief for any other existing file is not delivered. Name it, never widen scope.
 warn_undelivered_instructions() {
@@ -3072,8 +3095,19 @@ compute_active_delta_scope
 # full-rebuild override bypasses history by definition. This runs BEFORE the
 # re-freeze delta reset below, so changed test content still invalidates every
 # affected task even when its plan entry and output bytes happen to match.
+REBUILD_KEEP=""
 if [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then
   echo "completion ledger: restore bypassed by SWBP_REBUILD_FROM_SCRATCH=1"
+  # Read the old checkpoint's evidence before the reset and the new plan
+  # snapshot replace it.
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-rebuild.json" \
+    || die "could not snapshot the validated plan for the rebuild"
+  REBUILD_KEEP=$(accepted_before_rebuild "$STATE_DIR/plan-rebuild.json") \
+    || die "cannot inspect outputs accepted before this rebuild"
+  mv "$STATE_DIR/plan-rebuild.json" "$STATE_DIR/plan-validated.json"
+  # Before the first success there is no prior spec to advance from (D-226),
+  # so a rebuild over live tasks would skip the reset and keep them done.
+  [ "$DELTA_BASELINE_V" != 0 ] || SPEC_ADVANCED=1
 else
   python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
     || die "could not snapshot the validated plan for the completion ledger"
@@ -3100,6 +3134,14 @@ if [ "$SPEC_ADVANCED" = "1" ]; then
   RECHECK_TASKS=""
   LOCK_TASKS=""
 fi
+# D-267: "from scratch" rebuilds task state, not files that were accepted.
+# Each runs its full current acceptance first and is recoded only if that fails.
+while read -r id digest; do
+  [ -n "$id" ] && [ "$(tstat "$id")" = pending ] || continue
+  printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
+  printf 'lock\n' > "$TASK_STATE/$id.recheck"
+  echo "  accepted before this rebuild, rechecking first: $id"
+done <<< "$REBUILD_KEEP"
 write_state spec_version "$FROZEN_V"
 
 # --- Delta-scoped edit permission (inverts D-65's default) -------------------

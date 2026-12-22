@@ -12358,6 +12358,108 @@ def test_instructions_that_cannot_be_delivered_are_named(repo, no_edit, warned):
     assert "src/a.py" not in r.stdout
 
 
+# --- D-267: a rebuild after cancellation rechecks accepted files ------------
+
+def _rebuild_run(repo, *, where="archive", spec=2, status="done", frozen_text="", declared=("src/b.py",),
+                 current="accepted\n", success=None, frozen=3):
+    """Specs 1..3 are one unfinished milestone unless `success` says otherwise.
+    Drives the live restore/reset block of orchestrate.sh, not a copy."""
+    plan = good_plan()
+    for task in plan["tasks"]:
+        task["contracts"] = []
+    approved = repo / "scripts" / ".approved"
+    (repo / "src").mkdir()
+    (repo / "tasks" / "plan.json").write_text(json.dumps(plan))
+    subprocess.run(["git", "init", "-q", "."], cwd=repo, check=True)
+    sha = hashlib.sha256(b"accepted\n").hexdigest()
+    for task in plan["tasks"]:
+        (repo / task["file"]).write_text(current)
+    if where != "none":
+        old = (repo / ".git/swbp-cancelled-x/.pipeline-state" if where == "archive"
+               else repo / ".pipeline-state")
+        (old / "tasks").mkdir(parents=True)
+        (old / "spec_version").write_text(f"{spec}\n")
+        (old / "plan-validated.json").write_text(json.dumps(plan))
+        for task in plan["tasks"]:
+            (old / "tasks" / f"{task['id']}.status").write_text(status + "\n")
+            (old / "tasks" / f"{task['id']}.sha256").write_text(sha + "\n")
+    if success:
+        (repo / ".pipeline-completions.json").write_text(json.dumps({
+            "schema_version": 1, "specs": {str(success): {"tasks": {
+                t["id"]: {"file": t["file"], "file_sha256": sha, "fingerprint": "f"}
+                for t in plan["tasks"]}}}}))
+    deltas = []
+    for v in range(1, frozen + 1):
+        delta = approved / f"DELTA-v{v}.json"
+        both = ["src/a.py", "src/b.py"]
+        delta.write_text(json.dumps({"changed_files": list(declared) if v == frozen else both,
+                                     "changed_tests": [], "changed_contract_ids": [],
+                                     "inventory_files": both}))
+        (approved / f"ERD-DELTA-v{v}.md").write_text(
+            frozen_text if v == frozen else BRIEF_V1 if v == 1 else "")
+        if v > (success or 0):
+            deltas.append(delta.relative_to(repo).as_posix())
+    source = ORCHESTRATE.read_text()
+    helpers = source[source.index("# BEGIN D-113 affected helpers"):source.index("# END D-113 affected helpers")]
+    start = source.index('REBUILD_KEEP=""\nif [ "${SWBP_REBUILD_FROM_SCRATCH:-0}" = "1" ]; then')
+    block = source[start:source.index('write_state spec_version "$FROZEN_V"', start)]
+    # DELTA_BASELINE_V/LAST_V as resolve_* compute them for a rebuild.
+    last = success or frozen
+    script = f"""set -euo pipefail
+PLANE_DIR={SCRIPTS.parent} APPROVED=scripts/.approved STATE_DIR=.pipeline-state
+TASK_STATE=.pipeline-state/tasks BRIEF_DIR=.pipeline-state/briefs
+COMPLETION_LEDGER=.pipeline-completions.json COMPLETION_LEDGER_TOOL={COMPLETION_LEDGER}
+FROZEN_V={frozen} LAST_V={last} DELTA_BASELINE_V={success or 0} SPEC_ADVANCED={int(last != frozen)}
+ACTIVE_DELTA_FILES=({' '.join(deltas)})
+mkdir -p "$TASK_STATE" "$BRIEF_DIR"
+tstat() {{ [ -f "$TASK_STATE/$1.status" ] && cat "$TASK_STATE/$1.status" || echo pending; }}
+set_tstat() {{ printf '%s\\n' "$2" > "$TASK_STATE/$1.status"; }}
+die() {{ echo "DIE: $*" >&2; exit 5; }}
+{helpers}
+compute_active_delta_scope
+{block}
+for id in T1 T2; do echo "RESULT $id $(tstat $id) $(cat "$TASK_STATE/$id.recheck" 2>/dev/null || echo coder) $(cat "$TASK_STATE/$id.sha256" 2>/dev/null || echo -)"; done
+"""
+    r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True,
+                       env={**os.environ, "SWBP_REBUILD_FROM_SCRATCH": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "\n".join(deltas)})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    rows = [line.split() for line in r.stdout.splitlines() if line.startswith("RESULT")]
+    assert {row[2] for row in rows} == {"pending"}, r.stdout   # every file is checked again
+    return {row[1]: row[3] for row in rows}, r.stdout
+
+
+@pytest.mark.parametrize("where", ["archive", "live"])
+def test_rebuild_after_cancel_rechecks_accepted_files(repo, where):
+    """Everything v92: cancel, then the rebuild the guard demands, sent every
+    file accepted since v63 back to the coder and regressed four of them."""
+    result, out = _rebuild_run(repo, where=where)
+    assert result == {"T1": "lock", "T2": "coder"}, out   # v3 names src/b.py
+
+
+def test_rebuild_rechecks_files_unchanged_since_the_last_success(repo):
+    result, out = _rebuild_run(repo, where="none", success=2)
+    assert result == {"T1": "lock", "T2": "coder"}, out
+
+
+@pytest.mark.parametrize("case", [
+    {"current": "changed since\n"},                      # not the accepted bytes
+    {"status": "escalated"},                             # never accepted
+    {"frozen_text": BRIEF_V1.replace("A to 1", "A to 2")},  # corrected brief
+    {"declared": ("src/a.py", "src/b.py")},              # named by the new freeze
+    {"where": "none"},                                   # no evidence at all
+    {"spec": 9},                                         # evidence from another line
+])
+def test_rebuild_still_recodes_without_current_acceptance(repo, case):
+    result, out = _rebuild_run(repo, **case)
+    assert result == {"T1": "coder", "T2": "coder"}, out
+
+
+def test_rebuild_of_a_finished_spec_stays_a_full_rebuild(repo):
+    result, out = _rebuild_run(repo, where="none", success=3)
+    assert set(result.values()) == {"coder"}, out
+
+
 def test_reusable_any_entry_ignores_only_the_plan_entry(tmp_path):
     _completion_fixture(tmp_path)
     state = tmp_path / ".pipeline-state/tasks"
