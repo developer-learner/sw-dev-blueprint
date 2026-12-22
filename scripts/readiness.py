@@ -292,8 +292,34 @@ def _categorize_file(path):
     return "source"
 
 
+# The only file type a commit may change without a new full run (D-279), and
+# where. Markdown is never imported, executed or collected by pytest unless
+# something names it. Add a type only with evidence that the same holds for it:
+# pytest runs test*.txt files as doctests, for example.
+DOCUMENT = re.compile(r"(?:docs/(?:[^/]+/)*|tasks/)?[^/]+\.md")
+# A folder of documents that is itself built or served.
+DOCS_SITE = ("docs/index.html", "docs/CNAME", "docs/.nojekyll", "docs/_config.yml",
+             "docs/conf.py", "docs/mkdocs.yml", "mkdocs.yml", "mkdocs.yaml")
+# Code that may reach a document without naming it.
+MAY_READ_DOCUMENTS = re.compile("|".join([
+    r"^\s*(?:from\s+|import\s+(?:[^\n]*,\s*)?)(?:docs|tasks)\b",       # a package in the folder
+    r"[\"'`]docs(?:\.[^\"'`]*)?[\"'`]",                                # "docs", "docs.helper"
+    r"(?:/|Path\(|open\(|dir\(|join\([^)\n]*)\s*[\"'`]tasks[\"'`]",    # "tasks" alone is a common data key
+    r"(?:[\"'`*})]|%s)\.md\b",                                         # "*.md", f"{name}.md", "%s.md", ".md"
+    r"\bls-files\b",
+    # a search of every file below a folder, whichever folder it is
+    r"\brglob\(\s*[\"'](?:\*|\*\*/\*)[\"']", r"\bglob\([^)\n]*[\"'][^\"'\n]*\*\*(?:/\*)?[\"']",
+    r"\b(?:os\.walk|copytree|make_archive)\(",
+    r"\b(?:glob|walk|listdir|scandir)\(\s*[\"']\.",                    # or one that starts at the root
+    r"(?:Path\((?:[\"']\.[\"'])?\)|cwd\(\)|parents\[\d+\]|parent\.parent|\b(?:ROOT|REPO|BASE)\w*)\)*"
+    r"\.(?:glob|iterdir|walk)\(",
+]), re.M)
+MENTION = re.compile(r"(?:(?<![\w.-])docs|(?<![\w./-])(?:\.{1,2}/)*tasks)/[^\s\"'`<>(),;:\]]*")
+
+
 def _code(file):
-    """File text without comments and docstrings, which cannot read a file."""
+    """File text without comments and docstrings, which cannot read a file.
+    A docstring with an example stays: pytest can run it."""
     text = file.read_bytes().decode(errors="replace")
     if file.suffix in (".yml", ".yaml", ".toml", ".cfg", ".ini", ".sh"):
         return re.sub(r"(?m)^\s*#.*$", "", text)
@@ -306,20 +332,21 @@ def _code(file):
     for node in ast.walk(tree):
         body = getattr(node, "body", None)
         if isinstance(body, list):
-            node.body = [n for n in body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
-                                                 and isinstance(n.value.value, str))] or [ast.Pass()]
+            node.body = [n for n in body if not (
+                isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+                and isinstance(n.value.value, str) and ">>>" not in n.value.value)] or [ast.Pass()]
     return ast.unparse(tree)
 
 
 def changed_documents(data, current_id):
-    """The documentation files committed since the tested candidate, when they
-    are the only change and no code can be reading them (D-279). None means a
-    new full run is needed.
+    """The Markdown files committed since the tested candidate, when they are
+    the only change and nothing suggests that code can read them (D-279). None
+    means a new full run is needed, and is the answer in every uncertain case.
 
-    Documentation is anything under docs/, and Markdown at the top level or in
-    tasks/. A file that the code, tests, contracts or build settings name, by
-    path, by name or through its folder, may be an input, so it is not exempt.
-    A path assembled from parts at run time is not recognised."""
+    Every other tracked file is searched, code inside docs/ included, for the
+    document's path or name, its folder, a path built at run time, or a search
+    that could find it. A path that arrives entirely from outside the
+    repository is not recognised."""
     old_id = data.get("identity") or {}
     if any(old_id.get(k) != v for k, v in current_id.items() if k != "tree"):
         return None
@@ -335,33 +362,40 @@ def changed_documents(data, current_id):
         old_mode, new_mode = meta.lstrip(":").split()[:2]
         if {old_mode, new_mode} - {"000000", "100644"}:   # links, scripts, submodules
             return None
-        if not (path.startswith("docs/") or re.fullmatch(r"(?:tasks/)?[^/]+\.md", path)):
+        if not DOCUMENT.fullmatch(path):   # anything else may be code
             return None
         changed.append(path)
-    if not changed or any(Path("docs", n).exists() for n in ("index.html", "CNAME", "_config.yml")):
-        return None   # a docs/ folder with a site in it is a published product
+    tracked = set(git("ls-files", "-z").split("\0")) - {""}
+    if not changed or tracked.intersection(DOCS_SITE):
+        return None
     names = {n for path in changed for n in (path, Path(path).name)}
-    folders = {str(f) for path in changed for f in Path(path).parents if str(f) != "."}
-    pattern = re.compile("|".join([
-        *(re.escape(n) for n in sorted(names)),
-        # a folder as a whole: "docs", docs/, docs/m4/*; not one other file in it
-        *(rf"(?:^|[^\w.-]){re.escape(f)}(?:/?[\"'`*\s)]|/?$)" if "/" in f
-          else rf"[\"'`/]{re.escape(f)}/[\"'`*]|(?:^|\s){re.escape(f)}/(?:\s|$)" for f in sorted(folders)),
-        r"[\"'`]docs[\"'`]",
-        r"(?:/|Path\(|open\(|dir\(|join\([^)\n]*)\s*[\"'`]tasks[\"'`]",   # "tasks" alone is a common data key
-        # a search that starts at the project root, or for any Markdown file
-        r"\*\.md\b", r"\bls-files\b", r"(?:glob|walk|listdir|scandir)\(\s*[\"'](?:\.|\*\*)",
-        r"(?:Path\((?:[\"']\.[\"'])?\)|cwd\(\)|parents\[\d+\]|\b(?:ROOT|REPO)\w*)\)*\.(?:r?glob|iterdir|walk)\(",
-    ]), re.M)
-    for path in git("ls-files", "-z").split("\0"):
+    targets = {Path(path).resolve() for path in changed}
+    for path in sorted(tracked):
         file = Path(path)
-        if (not path or path.endswith(".md") or file.is_symlink() or not file.is_file()
+        if file.is_symlink():
+            linked = file.resolve()
+            if any(linked == t or linked in t.parents for t in targets):
+                if not DOCUMENT.fullmatch(path):
+                    return None
+                names |= {path, file.name}
+        elif not file.is_file():   # a submodule can read anything
+            return None
+    named = re.compile("|".join(re.escape(n) for n in sorted(names)))
+    for path in sorted(tracked):
+        file = Path(path)
+        if (path.endswith(".md") or file.is_symlink()
                 or path in (".gitignore", ".gate-paths", *BOOKKEEPING)
-                or path.startswith(("docs/", ".githooks/", ".swbp-evidence/"))
+                or path.startswith((".githooks/", ".swbp-evidence/"))
                 or (path.startswith(f"{SPEC}/") and path != f"{SPEC}/contracts.json")):
             continue
-        if pattern.search(_code(file)):
+        code = _code(file)
+        if named.search(code) or MAY_READ_DOCUMENTS.search(code):
             return None
+        # Naming one other file in the folder is fine. Anything else is not:
+        # the folder itself, a pattern, or the start of a path.
+        for mention in MENTION.findall(code):
+            if re.sub(r"^(?:\.{1,2}/)+", "", mention).rstrip(".") not in tracked:
+                return None
     return sorted(changed)
 
 
