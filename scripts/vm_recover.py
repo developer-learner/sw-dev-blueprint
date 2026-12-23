@@ -116,17 +116,15 @@ def verify_readiness_evidence(
     }
 
 
+def _uncommitted(repo: Path, paths: list[str] | None = None) -> list[str]:
+    """Edited and untracked files, inside new folders too; optionally only *paths*."""
+    raw = vm_land.git(repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+                      *(["--", *paths] if paths else [])).stdout.decode("utf-8", errors="surrogateescape")
+    return sorted(entry[3:] for entry in raw.split("\0") if len(entry) > 3)
+
+
 def _host_dirty_conflicts(host: Path, touched: list[str]) -> list[str]:
-    if not touched:
-        return []
-    raw = vm_land.git(host, "status", "--porcelain", "-z", check=False).stdout.decode(
-        "utf-8", errors="surrogateescape"
-    )
-    dirty_paths: set[str] = set()
-    for entry in raw.split("\0"):
-        if len(entry) >= 4:
-            dirty_paths.add(entry[3:])
-    return sorted(dirty_paths & set(touched))
+    return _uncommitted(host, touched) if touched else []
 
 
 def _import_verified_readiness(host: Path, readiness_path: Path) -> None:
@@ -265,6 +263,8 @@ def inspect_recovery(
         },
         "readiness": readiness,
         "dirty_conflicts": dirty_conflicts,
+        # Only commits are recovered; say what stays behind in the workspace.
+        "workspace_uncommitted": _uncommitted(workspace),
         "errors": errors,
         "verification_status": (
             "verified" if readiness.get("verified") else "fresh_verification_required"

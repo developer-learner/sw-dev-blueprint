@@ -126,6 +126,11 @@ case "${1:-}" in
     die "the ${1} approval path was removed (D-121) — refreeze installs by gate verdict once every preflight is green; use --diff for a read-only preview" ;;
 esac
 
+case "${SWBP_REFREEZE_KIND:-}" in
+  ""|planned_progression|correction|scope_change|clarification) ;;
+  *) die "invalid SWBP_REFREEZE_KIND='$SWBP_REFREEZE_KIND' (expected planned_progression|correction|scope_change|clarification)" ;;
+esac
+
 [ -d "$IN" ] || die "staging dir not found: $IN (see docs/ESCALATION.md for the layout)"
 
 # --- Controlled import of external staging directories (#28) ----------------
@@ -134,6 +139,7 @@ esac
 # scripts/.approved/incoming/ tree, so every existing validation gate runs
 # unchanged and nothing outside the repo is trusted in place.
 EXT_STAGE_TMP=""
+STAGED_FROM="$IN"
 if python3 - "$IN" "$(pwd)" <<'PYEXT'
 import sys
 from pathlib import Path
@@ -146,13 +152,15 @@ except ValueError:
     sys.exit(0)  # outside repo
 PYEXT
 then
-  EXT_STAGE_TMP="$APPROVED/incoming/_ext-$$"
   if [ -L "$IN" ]; then
     die "external staging dir must not be a symlink: $IN"
   fi
-  rm -rf "$EXT_STAGE_TMP"
+  EXT_STAGE_TMP="$APPROVED/incoming/_ext-$$"
+  # The copy never outlives the run: left in incoming/, it would get the next
+  # staging refused as unexpected files. The original is never touched.
+  trap 'rm -rf "$EXT_STAGE_TMP"' EXIT
   mkdir -p "$EXT_STAGE_TMP"
-  python3 - "$IN" "$EXT_STAGE_TMP" <<'PYCOPY' || { rm -rf "$EXT_STAGE_TMP"; die "external staging import failed (symlinks or unreadable entries rejected)"; }
+  python3 - "$IN" "$EXT_STAGE_TMP" <<'PYCOPY' || die "external staging import failed (symlinks or unreadable entries rejected)"
 import shutil, sys
 from pathlib import Path
 src = Path(sys.argv[1])
@@ -542,7 +550,7 @@ fi
 # approval prompt. A TPM test that reaches past the contracts is rejected
 # here — it never gets frozen (D-32).
 PREVIEW="$(mktemp -d)"
-trap 'rm -rf "$PREVIEW"' EXIT
+trap 'rm -rf "$PREVIEW" ${EXT_STAGE_TMP:+"$EXT_STAGE_TMP"}' EXIT
 mkdir -p "$PREVIEW/tests"
 [ -d tests ] && cp -R tests/. "$PREVIEW/tests/" 2>/dev/null || true
 [ -d "$IN/tests" ] && cp -R "$IN/tests/." "$PREVIEW/tests/"
@@ -836,7 +844,7 @@ if [ "$MODE" = "diff" ]; then
   fi
   echo ""
   echo ">>> TO APPLY, run the SAME command without --diff:"
-  echo ">>>     scripts/refreeze.sh $IN"
+  echo ">>>     scripts/refreeze.sh $STAGED_FROM"
   exit 0
 fi
 
@@ -937,7 +945,7 @@ fi
 REFREEZE_APPLIED=0
 on_refreeze_exit() {
   rc=$?
-  rm -rf "$PREVIEW"
+  rm -rf "$PREVIEW" ${EXT_STAGE_TMP:+"$EXT_STAGE_TMP"}
   [ "$rc" -eq 0 ] && return 0
   [ "$REFREEZE_APPLIED" = "1" ] || return 0
   echo "REFREEZE FAIL: failure after apply (rc=$rc) — rolling back the applied freeze to HEAD" >&2
@@ -1214,22 +1222,10 @@ p.write_text(updated)
 PYPIN
   git add .swbp
 fi
-if [ -n "${SWBP_REFREEZE_KIND:-}" ]; then
-  case "$SWBP_REFREEZE_KIND" in
-    planned_progression|correction|scope_change|clarification)
-      if [ -n "${SWBP_EXTRA_TRAILERS:-}" ]; then
-        SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS}
-Swbp-Refreeze-Kind: $SWBP_REFREEZE_KIND"
-      else
-        SWBP_EXTRA_TRAILERS="Swbp-Refreeze-Kind: $SWBP_REFREEZE_KIND"
-      fi
-      export SWBP_EXTRA_TRAILERS
-      ;;
-    *)
-      echo "REFREEZE FAIL: invalid SWBP_REFREEZE_KIND='$SWBP_REFREEZE_KIND' (expected planned_progression|correction|scope_change|clarification)" >&2
-      exit 2
-      ;;
-  esac
+if [ -n "${SWBP_REFREEZE_KIND:-}" ]; then   # its value was checked before anything changed
+  SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS:+$SWBP_EXTRA_TRAILERS
+}Swbp-Refreeze-Kind: $SWBP_REFREEZE_KIND"
+  export SWBP_EXTRA_TRAILERS
 fi
 swbp_commit tpm "[refreeze v$NEW]" || {
   # D-151, extended: the on_refreeze_exit trap owns the rollback for EVERY

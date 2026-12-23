@@ -41,7 +41,7 @@ AGENT_TIMEOUT="${AGENT_TIMEOUT:-1800}"
 # a fatal unbound reference. (The first D-168 cut defined die() ~240 lines
 # later; any preflight rejection would have died as "die: unbound variable"
 # instead of its message.)
-die() { echo "FAIL: $*" >&2; exit 1; }
+die() { DIE_MESSAGE="$*"; echo "FAIL: $*" >&2; exit 1; }
 # PLANE_DIR must exist before ANY reference (set -u): initialized empty here,
 # set by plane_entry_guard below — snapshot root inside a snapshot, and also
 # under DRYRUN so a dry-run continuation can never build "/scripts/..." paths.
@@ -686,12 +686,14 @@ record_exit() {
   mkdir -p "$LOG_DIR" 2>/dev/null || true
   local failure_class=""
   if [ "$rc" -ne 0 ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
-    local last_err=""
-    if [ -f "$LOG_DIR/last-error.log" ]; then
-      last_err=$(tail -c 2000 "$LOG_DIR/last-error.log" 2>/dev/null || true)
-    fi
+    # The reason this run stopped, never an older run's: die's own message, and
+    # the call's log when a model call was in progress.
+    local last_err="${DIE_MESSAGE:-}" stop_kind="$phase"
+    [ "$phase" != em ] || last_err="$last_err
+$(tail -c 2000 "$LOG_DIR/em-last.err" 2>/dev/null || true)"
+    [ "${FAULT_ROLE:-}" != environment ] || stop_kind=transient_or_environmental
     failure_class=$(python3 "${PLANE_DIR:-.}/scripts/failure_class.py" \
-      --category-only --kind "${phase:-}" --evidence "$last_err" 2>/dev/null || echo "unknown")
+      --category-only --kind "$stop_kind" --evidence "$last_err" 2>/dev/null || echo "unknown")
   fi
   if [ -d "$LOG_DIR" ]; then
     printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\n' \

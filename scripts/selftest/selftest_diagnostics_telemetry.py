@@ -5,9 +5,12 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import threading
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -280,3 +283,28 @@ def test_refreeze_classification_separates_productive_from_corrective(tmp_path: 
     assert stats["unknown_count"] == 1
     # Productive kinds (scope_change, clarification, planned_progression) are excluded
     assert stats["count"] == 2
+
+
+# --- The exit row carries the reason the run stopped -------------------------
+
+@pytest.mark.parametrize("phase,fault,call_log,message,expected", [
+    ("em", "", "llm-call FAIL: cannot reach http://x (refused)", "EM call failed (see x)", "model"),
+    ("", "", "", "podman is not running", "infrastructure"),
+    ("", "environment", "", "task T1 needs operator review", "infrastructure"),
+    ("", "", "llm-call FAIL: cannot reach http://x (refused)", "working tree is dirty", "unknown"),
+])
+def test_the_exit_row_is_classified_from_the_reason(tmp_path, phase, fault, call_log, message, expected):
+    """It read a file nothing wrote, so every row said unknown."""
+    src = (SCRIPTS / "orchestrate.sh").read_text()
+    parts = [re.search(p, src, re.M | re.S).group(0) for p in (r"^die\(\) \{.*?\}$", r"^record_exit\(\) \{.*?^\}")]
+    state = tmp_path / "state"
+    (state / "logs").mkdir(parents=True)
+    (state / "phase").write_text(phase)
+    (state / "logs/em-last.err").write_text(call_log)
+    script = "\n".join([
+        "set -euo pipefail", f"PLANE_DIR={ROOT} STATE_DIR={state} LOG_DIR={state}/logs FAULT_ROLE={fault}",
+        "run_elapsed() { echo 1; }", "record_measurement() { :; }", "dashboard_refresh() { :; }", *parts,
+        "trap record_exit EXIT", f"die '{message}'"])
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 1 and f"FAIL: {message}" in r.stderr
+    assert f"\tfailure_class={expected}\t" in (state / "logs/run-exit.log").read_text()
