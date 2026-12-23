@@ -12,7 +12,10 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 
@@ -28,7 +31,7 @@ def _app(tmp_path, subjects):
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=app, check=True)
     for i, subject in enumerate(subjects):
-        stamp = f"2026-12-06T10:{i:02d}:00"
+        stamp = f"2026-12-06T10:{i:02d}:00+0000"
         subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-q",
                         "--allow-empty", "-m", subject], cwd=app, check=True,
                        env={**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
@@ -98,7 +101,8 @@ def test_an_escalation_asks_for_the_tpm(tmp_path):
     (state / "escalations" / "BATCH.md").write_text("# batch\n")
     _, text = _page(app)
     assert "Waiting for the TPM" in text
-    assert "Yes. The TPM needs to answer the escalation batch" in text
+    assert "No decision is needed from you. The TPM answers the batch at .pipeline-state/escalations/BATCH.md" in text
+    assert "a person" not in text and " stuck " not in text       # the TPM is a model
 
 
 def test_a_stopped_run_asks_the_operator(tmp_path):
@@ -108,7 +112,7 @@ def test_a_stopped_run_asks_the_operator(tmp_path):
         "2026-12-06T10:20:00Z\trc=1\tphase=task\ttask=src/app.js\telapsed=90s\tlast_mark=x\n")
     _, text = _page(app)
     assert "Stopped the build stopped while working on app.js" in text
-    assert "Yes. The operator needs to look" in text
+    assert "Yes. The operator needs to look" in text and "waiting for a person" in text
 
 
 def test_a_fresh_freeze_waits_for_the_build(tmp_path):
@@ -124,6 +128,144 @@ def test_a_success_asks_for_acceptance_and_counts_every_step(tmp_path):
     assert "2 of 2 steps done" in text
     assert "Check the app yourself against what you approved" in text
     assert "app.js: try 1 written" in text
+
+
+# --- D-287: old evidence never outranks a newer freeze or success -----------
+
+def _clock(minute, second=0):
+    return datetime(2026, 12, 6, 10, minute, second, tzinfo=timezone.utc)
+
+
+def _escalate(app, version, minute, header="# TPM escalation batch — 1 item(s) — spec v{}\n"):
+    batch = _state(app) / "escalations" / "BATCH.md"
+    batch.parent.mkdir(exist_ok=True)
+    batch.write_text(header.format(version))
+    os.utime(batch, (_clock(minute).timestamp(),) * 2)
+
+
+def _exit(app, minute, rc=1, elapsed=30, stamp=None):
+    with (_state(app) / "logs" / "run-exit.log").open("a") as log:
+        log.write(f"{stamp or _clock(minute).strftime('%Y-%m-%dT%H:%M:%SZ')}\trc={rc}\tphase=task\t"
+                  f"task=src/app.js\telapsed={elapsed}s\tlast_mark=x\n")
+
+
+V3_FROZEN = HISTORY[:7]                                    # v2 at 10:05, v3 at 10:06
+V3_BUILT = [*HISTORY, "[success] spec v3 (plane x)"]       # success at 10:11
+
+
+def test_a_new_spec_answers_the_old_escalation(tmp_path):
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 2, 5)
+    _exit(app, 5, rc=2)
+    (_state(app) / "tasks/T2.lastfail").write_text("old failure")
+    _, text = _page(app)
+    assert "Spec ready spec v3 is frozen" in text
+    assert "TPM" not in text and "person" not in text
+
+
+def test_the_spec_version_decides_even_if_the_batch_file_looks_new(tmp_path):
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 2, 50)                                  # copied or touched later
+    assert "Spec ready" in _page(app)[1]
+
+
+def test_a_success_outranks_a_leftover_escalation(tmp_path):
+    app = _app(tmp_path, V3_BUILT)
+    _escalate(app, 3, 9)
+    _exit(app, 9, rc=2)
+    (_state(app) / "tasks/T2.lastfail").write_text("old failure")
+    _, text = _page(app)
+    assert "Built spec v3 passed its tests" in text
+    assert "TPM" not in text and "person" not in text and "old failure" not in text
+
+
+def test_a_new_spec_outranks_an_older_failure(tmp_path):
+    app = _app(tmp_path, V3_FROZEN)
+    _exit(app, 5)
+    assert "Spec ready spec v3 is frozen" in _page(app)[1]
+
+
+@pytest.mark.parametrize("later", [None, 40])
+def test_an_unanswered_escalation_stays(tmp_path, later):
+    """Also when a rerun of the same spec then failed for another reason."""
+    app = _app(tmp_path, HISTORY)
+    _escalate(app, 3, 12)
+    _exit(app, 12, rc=2)
+    if later:
+        _exit(app, later)
+    assert "Waiting for the TPM" in _page(app)[1]
+
+
+def test_an_escalation_for_the_frozen_spec_stays_whatever_its_file_time(tmp_path):
+    """A copied file or a VM clock can date it before the freeze it answers to."""
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 3, 2)
+    assert "Waiting for the TPM" in _page(app)[1]
+
+
+def test_an_escalation_raised_after_a_success_stays(tmp_path):
+    app = _app(tmp_path, V3_BUILT)
+    _escalate(app, 3, 20)
+    assert "Waiting for the TPM" in _page(app)[1]
+
+
+@pytest.mark.parametrize("minute,expected", [(12, "Waiting for the TPM"), (3, "Spec ready")])
+def test_a_batch_without_a_version_is_judged_by_its_time(tmp_path, minute, expected):
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 3, minute, header="# batch\n")
+    assert expected in _page(app)[1]
+
+
+def test_a_batch_for_a_newer_spec_than_this_checkout_stays(tmp_path):
+    app = _app(tmp_path, V3_FROZEN)
+    _escalate(app, 4, 3)
+    assert "Waiting for the TPM" in _page(app)[1]
+
+
+def test_a_failed_run_after_a_success_is_shown(tmp_path):
+    app = _app(tmp_path, V3_BUILT)
+    _exit(app, 30)
+    assert "Stopped the build stopped while working on app.js" in _page(app)[1]
+
+
+def test_a_run_that_landed_the_success_is_built_whatever_its_exit_code(tmp_path):
+    app = _app(tmp_path, V3_BUILT)
+    _exit(app, 12, elapsed=300)                            # started 10:07, landed 10:11
+    assert "Built spec v3" in _page(app)[1]
+
+
+def test_a_failure_right_after_a_freeze_is_shown(tmp_path):
+    """Rounding may put the start of an immediate run before the freeze."""
+    app = _app(tmp_path, V3_FROZEN)
+    _exit(app, 6, elapsed=2)
+    assert "Stopped" in _page(app)[1]
+
+
+def test_a_failure_without_a_readable_time_is_shown(tmp_path):
+    app = _app(tmp_path, V3_BUILT)
+    _exit(app, 0, stamp="unknown")
+    assert "Stopped" in _page(app)[1]
+
+
+@pytest.mark.parametrize("old_failure", [True, False])
+def test_a_build_with_no_record_of_its_end_is_unknown(tmp_path, old_failure):
+    """Killed outright, or built somewhere else. It used to read 'Not started'."""
+    app = _app(tmp_path, HISTORY)
+    if old_failure:
+        _exit(app, 5)
+    _, text = _page(app)
+    assert "Status unknown" in text and "no frozen spec yet" not in text
+    assert "person" not in text
+
+
+def test_no_spec_yet_still_reads_not_started(tmp_path):
+    app = _app(tmp_path, ["first commit"])
+    (app / "scripts/.approved/VERSION").unlink()
+    assert "Not started no frozen spec yet" in _page(app)[1]
+
+
+def test_the_batch_heading_the_dashboard_reads_is_the_one_the_build_writes():
+    assert 'echo "# TPM escalation batch — $n item(s) — spec v$FROZEN_V"' in (SCRIPTS / "orchestrate.sh").read_text()
 
 
 def test_the_page_refreshes_itself_and_is_wired_into_the_pipeline():
