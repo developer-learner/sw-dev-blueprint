@@ -142,7 +142,7 @@ scripts/.approved/incoming/
 then runs:
 
 ```bash
-scripts/refreeze.sh scripts/.approved/incoming
+scripts/refreeze.sh scripts/.approved/incoming    # or a folder outside the repository (D-286)
 ```
 
 `ERD-DELTA.md` uses the four required sections from `docs/TPM-ROLE.md`;

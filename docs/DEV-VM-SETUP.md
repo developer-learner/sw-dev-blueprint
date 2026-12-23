@@ -49,6 +49,12 @@ scripts/vm-sync list  ~/dev/vortex
 scripts/vm-sync discard ~/dev/vortex <run>
 ```
 
+A workspace that `vm-sync start` did not create cannot be landed. Recover it
+with `scripts/vm_recover.py --host <app> --workspace <copy>` (D-286), which
+prints a report and changes nothing. `--apply` lands the commits after saving a
+backup ref. Both paths must be readable on the machine that runs it. Files under
+`workspace_uncommitted` are not recovered: commit them first.
+
 - `start` clones the current branch's **committed** HEAD onto the VM's disk.
   Uncommitted and ignored host files (`.env`, drafts) do not go across unless
   named with `--copy-file`, and a copied file never comes back.

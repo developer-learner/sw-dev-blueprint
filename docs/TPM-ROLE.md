@@ -95,7 +95,8 @@ This is what moved up the ladder and why the role exists at frontier tier:
   **Stage it as a delta, not the whole file (D-136).** On every freeze after
   v1, `contracts.json` is a STAGED MERGE ARTIFACT: include only the entries
   this milestone CHANGES or ADDS (each `file`-pinned per D-120), plus the
-  per-delta scalars (`files`, `erd_version`, `changed_files`). Omit every
+  per-delta scalars (`files`, `erd_version`, `changed_files`). See
+  `examples/minimal-contracts-delta.json` for a minimal valid staged delta. Omit every
   unchanged carried entry — `refreeze.sh` merges your delta onto the standing
   contracts, and re-staging an entry byte-identical to standing fails closed
   with its id named. Do NOT reproduce the accumulated routes/schemas/errors/ui

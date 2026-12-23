@@ -37,6 +37,73 @@ layout is unchanged.
 **Do not suggest:** a "waiting for the CEO" state. Nothing the pipeline writes
 says when a decision is the CEO's, so the page would be guessing.
 
+## D-286 — 2026-12-22 — Supported recovery for nonstandard VM workspaces and external staging
+
+Workspaces not started with `vm-sync start` lacked a supported recovery path
+(items 12 and 27), and `refreeze.sh` rejected staging directories outside the
+repository such as `/tmp` (item 28). `scripts/vm_recover.py` validates project
+and milestone identity, `.swbp` pin compatibility, linear history and safe paths
+(reusing `vm_land.validate`), destination working-tree conflicts, and readiness
+checksum/SHA/verdict integrity. Missing or unverifiable readiness is reported
+as `fresh_verification_required`. With `--apply`, a backup ref is created on
+the destination before fast-forwarding via a temporary quarantine ref, never
+modifying the source workspace. For external staging, `refreeze.sh` imports only
+regular files (rejecting symlinks) into an isolated gitignored directory under
+`scripts/.approved/incoming/` so every existing validation gate runs unchanged.
+The copy is removed on every exit, because a leftover got the next staging
+refused; the original is never touched. Recovery refuses to overwrite unsaved
+files, new folders included, and names uncommitted work left in the workspace.
+
+## D-285 — 2026-12-22 — Minimal staged contracts delta template and clearer errors
+
+Item 29 showed that discovering the minimal valid staged `contracts.json`
+delta was error-prone. `examples/minimal-contracts-delta.json` provides a
+minimal valid delta (linked from `docs/TPM-ROLE.md`), and `contracts-merge.py`
+explicitly names missing `erd_version`, invalid `entry_points`, and
+byte-identical no-op entries with a pointer to the template.
+
+## D-284 — 2026-12-22 — A context budget check that can stop a build, off by default
+
+Context budgets previously only warned (item 24). `scripts/context-budget.py`
+adds an `enforce` command (with `--dedupe` duplicate-block detection, per-file
+byte breakdown, and priority-ordered remediation guidance). `orchestrate.sh`
+runs it on `em-context` only with `SWBP_STRICT_CONTEXT_BUDGET=1`, where an
+oversized request stops instead of losing approved instructions. The default
+stays a warning (CEO, 2026-12-23): 104 of 446 past EM calls were over 64 KB, in
+18 runs, and many of those runs succeeded. Existing `warn`/`warn-bytes`/`slice`
+commands remain unchanged for compatibility.
+
+## D-283 — 2026-12-22 — Classify specification refreezes instead of assuming corrective
+
+The assessment previously counted every refreeze after the first as corrective
+(item 26). `scripts/metrics-report.py` classifies refreezes as
+`planned_progression`, `correction`, `scope_change`, `clarification`, or
+`unknown` (excluding productive kinds from `corrective_commits` while keeping
+existing keys compatible). `scripts/refreeze.sh` accepts an optional validated
+`SWBP_REFREEZE_KIND` to emit a `Swbp-Refreeze-Kind:` trailer. A wrong value is
+refused before anything changes.
+
+## D-282 — 2026-12-22 — Record actual model usage, latency, and separate prompt time
+
+`scripts/llm-call.sh` previously recorded only `model` and `call_id` on success
+(item 25). It now records `prompt_tokens`, `completion_tokens`, `total_tokens`,
+`latency_ms`, `prompt_ms` (server-reported prompt-processing time), explicit
+`ttft_ms` (never aliasing `prompt_ms`; empty/`null` when unavailable),
+`finish_reason`, `outcome`, and `role` on both success and failure paths, with
+an optional local JSONL sink (`SWBP_LLM_TELEMETRY_OUT`) that stores no prompt
+or reply contents.
+
+## D-281 — 2026-12-22 — Standardized failure classification across reports and escalations
+
+Edit-block mismatches, model endpoint failures, specification defects,
+infrastructure errors, and test failures previously looked alike (item 14).
+`scripts/failure_class.py` defines six canonical categories (`coding`,
+`specification`, `infrastructure`, `model`, `test`, `unknown`) and avoids
+automatic blame when evidence is inconclusive. `orchestrate.sh` attaches the
+classification to escalation bundles (`package_escalation`) and non-zero
+`run-exit.log` rows (`record_exit`). A row is classified from that run's own
+stop message, plus the call log when a model call was in progress.
+
 ## D-280 — 2026-12-22 — Rechecks of accepted files share one test run
 
 A recheck runs a file's own tests although the file did not change. Each one

@@ -189,6 +189,12 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
 - **D-287**: The dashboard reads the newest milestone event; an old failure or escalation is history, and the TPM is not "a person"
+- **D-286**: Recovery of a VM copy that `vm-sync` did not create; spec staging from outside the repository
+- **D-285**: A minimal contracts delta example, named in the merge errors
+- **D-284**: An oversized EM context warns; stopping there is opt-in
+- **D-283**: Refreezes are classified, so planned ones do not count as corrections
+- **D-282**: Token counts and latency of each model call, without its contents
+- **D-281**: One set of failure classes for escalations and exit rows
 - **D-280**: Rechecks of accepted files share one test run, or the milestone verdict; red means each is rechecked alone
 - **D-279**: A verdict that ran every frozen test counts as a full run; a commit that changes only Markdown no code can reach keeps readiness
 - **D-278**: One test may take 300 s; a hung test ends the run and is named

@@ -19,13 +19,20 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-22, efficiency** (branch `feat/efficiency`, not yet merged). D-278 to
+**2026-12-23, diagnostics, recovery and dashboard.** PR #21 holds D-281 to D-286
+and closes P2 items 12, 14 and 24 to 29. PR #22 (`3aa99ae`) holds D-287 and
+closes item 10. Verified by the full selftest suite and simulated milestones in
+the dev VM, not by a live app milestone. Item 22 was benchmarked on
+`experiment/parallel-tests`: two workers are 48% faster, and one Everything
+swipe test still fails now and then, with one worker too. Production stays on
+one worker.
+
+**2026-12-22, efficiency.** Merged in PR #20 (`727ccf2`). D-278 to
 D-280 close P2 items 6, 11, 20 and 21: accepted files share one recheck run, a
 hung test is stopped and named, and readiness asks for a full run only when one
 is needed. A simulated ten-file correction fell from 30.6 s to 15.5 s. Verified
 by the full selftest suite and simulated milestones in the dev VM, not by a live
-app milestone. Item 22 (parallel tests) is deferred until there is evidence that
-it is safe. Dashboard work and model trials stay parked.
+app milestone. Model trials stay parked.
 
 **2026-12-22, build correctness.** Merged in PR #19 (`d097894`). D-273 to D-277 close P2 items 2, 3, 7, 16, 30 and 31: the plan that is
 built keeps the owners, order and wording the TPM froze. Verified by the full
