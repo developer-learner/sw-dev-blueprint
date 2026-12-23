@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 REFRESH_SECONDS = 15
@@ -135,7 +136,9 @@ def load(root: Path) -> State:
         st.marks_age = time.time() - timings.stat().st_mtime
     exits = _read(state / "logs" / "run-exit.log").splitlines()
     if exits:
-        for part in exits[-1].split("\t")[1:]:
+        stamp, *parts = exits[-1].split("\t")
+        st.exit_line["when"] = stamp
+        for part in parts:
             key, _, value = part.partition("=")
             st.exit_line[key] = value
     batch = state / "escalations" / "BATCH.md"
@@ -202,6 +205,47 @@ def milestone_events(st: State) -> list[Event]:
     return st.events[last_success + 1:]
 
 
+# D-287: which evidence still applies. The newest freeze or success is the state
+# of the milestone. An escalation or a failed run from before it is history. When
+# it cannot be dated, it counts as current, so a real request is never hidden.
+
+def milestone_state(st: State) -> Event | None:
+    return next((e for e in reversed(st.events) if e.kind in ("freeze", "success")), None)
+
+
+def escalation_outstanding(st: State) -> bool:
+    """The batch names its spec, and a newer frozen spec answers it, as in
+    orchestrate.sh. For the same spec only a later success closes it."""
+    if not st.escalation:
+        return False
+    named = re.match(r"# TPM escalation batch\b.*\bspec v(\d+)\s*$", _read(st.escalation).partition("\n")[0])
+    version = int(named[1]) if named else None
+    if version is not None and st.version is not None and version != st.version:
+        return version > st.version
+    state = milestone_state(st)
+    if state is None or (version is not None and state.kind == "freeze"):
+        return True
+    try:
+        return st.escalation.stat().st_mtime >= state.when
+    except OSError:
+        return True
+
+
+def failure_current(st: State) -> bool:
+    if st.exit_line.get("rc") in (None, "0"):
+        return False
+    state = milestone_state(st)
+    try:
+        ended = datetime.strptime(st.exit_line["when"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        ran = int(st.exit_line.get("elapsed", "0s").rstrip("s"))
+    except ValueError:
+        return True
+    if state is None:
+        return True
+    # The run that landed the success can still exit with an error afterwards.
+    return ended >= state.when if state.kind == "freeze" else ended - ran > state.when
+
+
 def typical_run_seconds(st: State) -> float | None:
     durations, start = [], None
     for e in st.events:
@@ -219,6 +263,7 @@ def assess(st: State) -> dict:
     ms = milestone_events(st)
     freezes = [e for e in ms if e.kind == "freeze"]
     newest = st.events[-1] if st.events else None
+    failed = failure_current(st)
     done = sum(1 for t in st.tasks if st.status.get(t.get("id")) == "done")
     total = len(st.tasks)
     a: dict = {"freezes": len(freezes), "done": done, "total": total, "why": [], "action": None}
@@ -243,19 +288,20 @@ def assess(st: State) -> dict:
             a["track"], a["track_note"] = "on track", f"running {ago(elapsed)}; a typical build takes {ago(typical)}"
         else:
             a["track"], a["track_note"] = "on track", f"running {ago(elapsed)}; no earlier builds to compare with yet"
-    elif st.escalation:
+    elif escalation_outstanding(st):
         a["stage"], a["stage_note"] = "Waiting for the TPM", "the build stopped on a question about the spec"
         a["now"] = "Nothing is running. The build is paused until the TPM answers."
-        a["track"], a["track_note"] = "stuck", "waiting for a person"
-        a["action"] = ("Yes. The TPM needs to answer the escalation batch, then re-freeze the spec. "
-                       f"The batch is at {st.escalation.relative_to(st.root)}.")
-    elif newest and newest.kind == "success":
+        a["track"], a["track_note"] = "waiting", "the TPM has to answer first"
+        a["action"] = ("No decision is needed from you. The TPM answers the batch at "
+                       f"{st.escalation.relative_to(st.root)}, then re-freezes the spec. "
+                       "If the TPM is not working on it yet, start it.")
+    elif newest and newest.kind == "success" and not failed:
         a["done"] = a["total"]          # the success teardown clears task state
         a["stage"], a["stage_note"] = "Built", f"spec v{newest.version} passed its tests"
         a["now"] = "Nothing is running. The milestone is built."
         a["track"], a["track_note"] = "done", f"finished {clock(newest.when)}"
         a["action"] = "Yes. Check the app yourself against what you approved (prototype and PRD), then accept it or list the differences."
-    elif st.exit_line.get("rc") not in (None, "0"):
+    elif failed:
         where = file_name(st, None)
         task = st.exit_line.get("task", "")
         if task and task != "<none>":
@@ -269,6 +315,10 @@ def assess(st: State) -> dict:
         a["now"] = "Nothing is running."
         a["track"], a["track_note"] = "waiting", "the build has not been started"
         a["action"] = "Yes, if you want it built now: start the build."
+    elif milestone_state(st):
+        a["stage"], a["stage_note"] = "Status unknown", "a build started, but nothing here records how it ended"
+        a["now"] = "Nothing is running here."
+        a["track"], a["track_note"] = "waiting", "the build may have been cut off, or be running on another machine"
     else:
         a["stage"], a["stage_note"] = "Not started", "no frozen spec yet"
         a["now"] = "Nothing is running."
@@ -281,7 +331,7 @@ def assess(st: State) -> dict:
         if n >= 3:
             a["why"].append(f"{file_name(st, task)} has taken {n} tries.")
     for task, fail in st.lastfail.items():
-        if st.status.get(task) != "done" and fail:
+        if st.status.get(task) != "done" and fail and a["stage"] != "Built":
             reason = re.sub(r"\s+", " ", fail)
             a["why"].append(f"The last try at {file_name(st, task)} failed: {reason[:220]}"
                             + ("…" if len(reason) > 220 else ""))

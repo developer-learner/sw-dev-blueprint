@@ -21,6 +21,22 @@
 
 ## Decisions
 
+## D-287 — 2026-12-23 — The dashboard reads the newest milestone event
+
+D-237 ranked evidence by type, so a leftover escalation file outranked a newer
+success, and an old failed run outranked a newly frozen spec. Both told the CEO
+that a person was needed. The newest freeze or success is now the state of the
+milestone, and older failures and escalations are history. An escalation is
+closed by a newer frozen spec (the batch names its version) or by a later
+success on the same spec. One that cannot be dated stays, so a real request is
+never hidden. A failed run that started after a success is now shown too.
+Waiting for the TPM no longer reads "stuck, waiting for a person": the TPM is a
+model, and the page says no decision is needed. A build whose end was never
+recorded reads "Status unknown" instead of "Not started". Display only, and the
+layout is unchanged.
+**Do not suggest:** a "waiting for the CEO" state. Nothing the pipeline writes
+says when a decision is the CEO's, so the page would be guessing.
+
 ## D-286 — 2026-12-22 — Supported recovery for nonstandard VM workspaces and external staging
 
 Workspaces not started with `vm-sync start` lacked a supported recovery path

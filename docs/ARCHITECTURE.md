@@ -188,6 +188,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-287**: The dashboard reads the newest milestone event; an old failure or escalation is history, and the TPM is not "a person"
 - **D-280**: Rechecks of accepted files share one test run, or the milestone verdict; red means each is rechecked alone
 - **D-279**: A verdict that ran every frozen test counts as a full run; a commit that changes only Markdown no code can reach keeps readiness
 - **D-278**: One test may take 300 s; a hung test ends the run and is named
