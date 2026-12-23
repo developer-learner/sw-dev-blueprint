@@ -62,15 +62,16 @@ minimal valid delta (linked from `docs/TPM-ROLE.md`), and `contracts-merge.py`
 explicitly names missing `erd_version`, invalid `entry_points`, and
 byte-identical no-op entries with a pointer to the template.
 
-## D-284 — 2026-12-22 — Enforce context budgets without silently truncating instructions
+## D-284 — 2026-12-22 — A context budget check that can stop a build, off by default
 
 Context budgets previously only warned (item 24). `scripts/context-budget.py`
 adds an `enforce` command (with `--dedupe` duplicate-block detection, per-file
 byte breakdown, and priority-ordered remediation guidance). `orchestrate.sh`
-enforces `em-context` by default (`SWBP_STRICT_CONTEXT_BUDGET=1`) before
-calling the EM, blocking oversized requests instead of silently discarding
-approved instructions. Existing `warn`/`warn-bytes`/`slice` commands remain
-unchanged for compatibility.
+runs it on `em-context` only with `SWBP_STRICT_CONTEXT_BUDGET=1`, where an
+oversized request stops instead of losing approved instructions. The default
+stays a warning (CEO, 2026-12-23): 104 of 446 past EM calls were over 64 KB, in
+18 runs, and many of those runs succeeded. Existing `warn`/`warn-bytes`/`slice`
+commands remain unchanged for compatibility.
 
 ## D-283 — 2026-12-22 — Classify specification refreezes instead of assuming corrective
 
