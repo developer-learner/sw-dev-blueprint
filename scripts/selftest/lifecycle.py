@@ -4,6 +4,8 @@
 `.swbp`, JavaScript files, a service worker and one Python file. Only three
 things are stood in for: the container (commands run directly), the models (a
 scripted server) and, on a Mac, the operating-system name the VM check reads.
+With SWBP_LIFECYCLE_SANDBOX=real (in the dev VM) the container is the real one;
+scripts/selftest/e2e-sim.sh runs the milestones that way.
 """
 import json
 import os
@@ -16,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+REAL = os.environ.get("SWBP_LIFECYCLE_SANDBOX") == "real"
 MAIN, PAGE, STORE, APP, SW = ("src/main.py", "src/static/index.html", "src/static/store.js",
                               "src/static/app.js", "src/static/sw.js")
 
@@ -55,7 +58,8 @@ def make_builder(root: Path, source: Path = REPO) -> Path:
             continue
         (builder / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / name, builder / name)
-    (builder / "scripts/sandbox-run.sh").write_text(SANDBOX)
+    if not REAL:
+        (builder / "scripts/sandbox-run.sh").write_text(SANDBOX)
     git(builder, "init", "-q", "-b", "main")
     identity(builder)
     commit_all(builder, "builder")
@@ -63,7 +67,8 @@ def make_builder(root: Path, source: Path = REPO) -> Path:
 
 
 class Models:
-    """The coder's replies per file, and the planner's, in order."""
+    """The coder's replies per file, and the planner's, in order. A reply may be
+    a function: what it does happens while that model is working."""
 
     def __init__(self):
         self.coder, self.em, self.log = {}, [], []
@@ -102,6 +107,7 @@ class Models:
                 else:
                     role, reply = "em", outer.em.pop(0) if outer.em else "{}"
                 outer.log.append((role, user))
+                reply = reply() if callable(reply) else reply
                 self.send({"id": "sim", "model": req.get("model", ""), "object": "chat.completion",
                            "choices": [{"index": 0, "finish_reason": "stop",
                                         "message": {"role": "assistant", "content": reply}}],
@@ -137,6 +143,8 @@ class App:
                     "SIM_PYTHON": sys.executable, "SANDBOX_LLM_HOST": "127.0.0.1",
                     "SANDBOX_LLM_PORT": str(self.models.port), "SWBP_EM_MODEL": "sim-em",
                     "SWBP_CODER_MODEL": "sim-coder", "SWBP_DASHBOARD": "0"}
+        if REAL:        # Podman keeps its images under the real home, also when a test sets another
+            self.env.update(HOME=os.environ["HOME"], XDG_DATA_HOME=f"{os.environ['HOME']}/.local/share")
         for name in [k for k in self.env if k.startswith("GIT_")]:
             del self.env[name]
 

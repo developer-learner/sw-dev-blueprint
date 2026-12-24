@@ -1887,7 +1887,7 @@ if sys.argv[1] in modules:
   pass=0; task_catch="module-contract"
   evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
 }
-# js_gate <file>... — D-290: a JavaScript file must parse, import only what
+# js_gate <file> — D-290: a JavaScript file must parse, import only what
 # exists and name only what is declared (pytest_plugins/swbp_js_check.py). Its
 # smoke check is usually a text search, which sees none of these.
 # A problem older than this milestone is not reported. JS_PENDING names the
@@ -1904,7 +1904,7 @@ js_gate() {
   [ "${#older[@]}" -eq 0 ] || git archive "$base" -- "${older[@]}" | tar -x -C .cache/js-base
   for file in ${JS_PENDING:-}; do pending+=(--pending "$file"); done
   out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- python3 -m swbp_js_check --base .cache/js-base \
-    ${pending[@]+"${pending[@]}"} --roots "${BUILD_DIRS[@]}" -- "$@" 2>&1) || rc=$?
+    ${pending[@]+"${pending[@]}"} --roots "${BUILD_DIRS[@]}" -- "$1" 2>&1) || rc=$?
   case "$rc" in
     0) ;;
     1) pass=0; task_catch="js-check"
@@ -1913,16 +1913,15 @@ js_gate() {
     *) die "the JavaScript check tooling error: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)" ;;
   esac
 }
-# plan_files — "<task id> <file>" for every task of the plan.
-plan_files() {
-  python3 -c 'import json; [print(t["id"], t["file"]) for t in json.load(open("tasks/plan.json"))["tasks"]]'
-}
-# js_pending_files <file> — the other files not accepted yet.
+# js_pending_files <file> — the other files a coder still has to write. What
+# they lack is reported at their own task, which also checks who imports them.
 js_pending_files() {
-  local task file
+  local task file no_edit
   while read -r task file; do
-    [ "$(tstat "$task")" = done ] || [ "$file" = "$1" ] || echo "$file"
-  done < <(plan_files)
+    [ "$file" != "$1" ] && [ "$(tstat "$task")" != done ] || continue
+    no_edit=$(task_no_edit "$task" "$file")
+    [ "${no_edit%% *}" = 1 ] || echo "$file"
+  done < <(python3 -c 'import json; [print(t["id"], t["file"]) for t in json.load(open("tasks/plan.json"))["tasks"]]')
 }
 # Restored tasks skip the task loop. Recheck the frozen interfaces together
 # before the verdict, including modules whose dependencies changed later.
@@ -1940,14 +1939,6 @@ print("\n".join(modules))
     module_gate "$file"
     [ "$pass" = "1" ] || die "Frozen module requires TPM review: $evidence"
   done <<< "$files"
-  # Every file is written now, so nothing an import names may be missing.
-  local -a scripts=()
-  while read -r _ file; do
-    case "$file" in *.js|*.mjs) [ ! -f "$file" ] || scripts+=("$file") ;; esac
-  done < <(plan_files)
-  [ "${#scripts[@]}" -gt 0 ] || return 0
-  js_gate "${scripts[@]}"
-  [ "$pass" = "1" ] || die "JavaScript files need TPM review: $evidence"
 }
 # END module gate
 

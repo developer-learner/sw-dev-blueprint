@@ -450,8 +450,8 @@ def test_unfinished_files_keep_the_rules_they_were_frozen_with(app):
 def test_the_task_and_the_lock_follow_the_active_rules(app):
     correction(app)
     set_plan(app, 3)
-    show = lambda task: vp(app, "--task", task, "--field", "smoke_check", versions=(2, 3)).stdout.strip()
-    assert (show("T1"), show("T2")) == ("grep -q new src/static/app.js", RULES["smoke_checks"][STORE])
+    checks = [vp(app, "--task", task, "--field", "smoke_check", versions=(2, 3)).stdout.strip() for task in ("T1", "T2")]
+    assert checks == ["grep -q new src/static/app.js", RULES["smoke_checks"][STORE]]
     # The lock on sw.js was frozen with v2 and still keeps it out of the rework.
     set_plan(app, path=".pipeline-state/prior.json")
     freeze(app, 3, erd({CLIENT: "Retry."}, dag={}, pins={}, labels=(CLIENT,)), [CLIENT])

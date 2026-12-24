@@ -22,7 +22,7 @@ jobs:
       - name: Install pytest reporting + ruff
         # ruff: the refreeze fixture selftests run the real apply path,
         # whose D-67 staged-test lint gate fails closed without it.
-        run: pip install pytest pytest-json-report ruff
+        run: pip install pytest pytest-json-report pytest-xdist ruff
       - name: Lint control-plane Python
         run: ruff check --isolated --select E4,E7,E9,F scripts/
       - name: Shellcheck control-plane shell scripts
@@ -38,7 +38,7 @@ jobs:
         # nothing here. The glob is drift-proof: a new selftest suite is picked
         # up automatically instead of being silently omitted from CI (the
         # milestone-trim/context-budget/mypy-cache suites were dark this way).
-        run: pytest scripts/selftest/selftest_*.py -q
+        run: pytest scripts/selftest/selftest_*.py -q -n auto
 
   # T7 M2 (D-184): provenance verification — ADVISORY in M2a (report mode
   # always exits 0; the table is the evidence). The M2b flip, after one

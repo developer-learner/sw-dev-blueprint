@@ -121,7 +121,7 @@ _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "model", "model call failed or returned an unusable reply"),
     (re.compile(r"needs? (?:the )?TPM review|requires TPM review|no frozen TPM spec|incoming is populated"
                 r"|spec version|frozen spec v|delta baseline|preserve delta scope|affected tasks across"
-                r"|verbatim brief exceeds|plan invalidated|rejected (?:plan|subtree)|mypy target|must be a relative directory", re.I),
+                r"|verbatim brief exceeds|plan invalid after|plan invalidated|rejected (?:plan|subtree)|mypy target|must be a relative directory", re.I),
      "specification", "the frozen spec or plan stopped the run"),
     (re.compile(r"lane/integrity gate failed|unsafe coder destination", re.I),
      "coding", "a model wrote outside its lane"),
@@ -133,7 +133,7 @@ _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
                 r"|cannot (?:build|read|inspect|compare|compute|verify|record)"
                 r"|could not (?:snapshot|assemble|be (?:read|recorded|restored|snapshotted))|ledger returned invalid"
                 r"|budget measurement failed|unverified|missing repair receipt|setting rejected|tooling error"
-                r"|output changed during acceptance|unexpected blocked green check|uncommitted repair", re.I | re.M),
+                r"|CI is RED|output changed during acceptance|unexpected blocked green check|uncommitted repair", re.I | re.M),
      "infrastructure", "the machine, checkout or builder state stopped the run"),
     (re.compile(r"over budget at|killed|exit (?:130|137|143) ", re.I),
      "infrastructure", "the run was cut short"),

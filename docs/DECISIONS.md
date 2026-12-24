@@ -21,6 +21,73 @@
 
 ## Decisions
 
+## D-291 — 2026-12-24 — The VM recovery tool is removed; planted faults must keep fitting
+
+`scripts/vm_recover.py` (D-286) reported a copy pinned to a different builder as
+compatible, landed it, and imported host checks and a review written in the VM,
+which `readiness.py import-vm` drops on purpose. Nothing called it and no app
+holds one of its backup refs. The ordinary path does the job: start a run, fetch
+the copy's commits into it, cherry-pick, build, land. A self-test does exactly
+that. The other half of D-286, staging outside the repository, stays.
+
+An audit planted 25 faults in the checks around a build. Eight went unnoticed:
+the checks worked, but nothing would have shown it if they stopped. Seven now
+fail a test. The eighth was in the removed tool. Faults that D-288 to D-290
+added are planted too (`docs/mutation/build-guards.tsv`). Four older entries no
+longer matched the code, so they proved nothing. They are repaired, and a
+self-test fails when any entry stops matching exactly once.
+`scripts/selftest/lifecycle.py` runs whole milestones through the shipped
+launcher on an app set up like Everything. `e2e-sim.sh` repeats them in the dev
+VM in the real container, with this checkout's builder instead of the shared one.
+**Do not suggest:** a second way to land VM work.
+
+## D-290 — 2026-12-24 — A JavaScript file must parse, link and name real things
+
+11 of 20 file tasks in Everything v164 to v168 were accepted by a text search
+alone. Lint, types and the swallowed-error check are Python only, so a file that
+did not even parse could pass. `scripts/pytest_plugins/swbp_js_check.py` now runs
+in the sandbox before a JavaScript file's tests. It rejects a syntax error, an
+import of a file or name that does not exist (also in the files that import this
+one), and a name nothing declares. It uses the parser inside the node that
+Playwright ships, so nothing is installed, and it runs no project code. Problems
+from before the milestone are not reported, and what a file still to be written
+lacks is reported at that file's own task. Another script's global is declared
+with `/* global name */`. Without node in the image it warns.
+
+Replayed over Everything's history: of 86 accepted milestones it objects to ten,
+v51 to v63, all for `ctx` in `sync-engine.js`, a real ReferenceError that stayed
+until 2026-12-21. It objects to nothing else.
+**Do not suggest:** treating this as a behaviour test. A freeze still warns when
+an editable JavaScript file has no pinned test.
+
+## D-289 — 2026-12-24 — Reports separate the coder's own code from supplied code
+
+First-attempt success counted a file the coder had only copied from its brief.
+`scripts/authorship.py` compares each accepted file's new lines with the prompt
+the coder was given, which is committed with every attempt. Up to 10% given is
+`independent`, 80% or more is `supplied`, between them is `guided`, and a file
+without a recorded prompt is `unmeasured`. The assessment and `metrics.tsv` count
+each class apart, and supplied files are marked as not evidence about the coder.
+`first_attempt_coder_success` is now `first_attempt_acceptance`. In Everything
+v153 to v169, 27 files were supplied, 12 guided and 12 independent.
+**Do not suggest:** one combined coder success rate.
+
+## D-288 — 2026-12-24 — A mid-build correction keeps unfinished rules; every run is recorded
+
+A freeze accepted before the previous one was built (Everything v167) had to drop
+the checks of the files it did not list, because the freeze gate refuses to carry
+them. The plan was then accepted, committed, and refused at the next read. Each
+`DELTA-vN.json` now records the per-file rules it froze, and the newest unfinished
+freeze that lists a file governs it. A plan is judged after the gate has placed
+its tests, not before.
+
+A stopped run was never counted unless it was landed, its reason was often
+"unknown", and a run ended by a closed terminal was recorded as a success. A run
+now writes a row when it starts and a row with a class and a reason when it ends.
+A start without an end is a killed run. A milestone's report covers every run
+since the previous success, and VM runs come home when they stop, not only when
+they land. A model call left over from a killed run no longer blocks the next.
+
 ## D-287 — 2026-12-23 — The dashboard reads the newest milestone event
 
 D-237 ranked evidence by type, so a leftover escalation file outranked a newer
@@ -38,6 +105,8 @@ layout is unchanged.
 says when a decision is the CEO's, so the page would be guessing.
 
 ## D-286 — 2026-12-22 — Supported recovery for nonstandard VM workspaces and external staging
+
+> The recovery tool described here was removed by D-291. External staging stands.
 
 Workspaces not started with `vm-sync start` lacked a supported recovery path
 (items 12 and 27), and `refreeze.sh` rejected staging directories outside the

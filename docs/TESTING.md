@@ -433,15 +433,21 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
 
 ## End-to-end simulation and gate teeth (D-208)
 
+- `scripts/selftest/lifecycle.py` runs whole milestones on one machine through
+  the shipped launcher: only the container and the models are stood in for. Use
+  it to test a normal, corrected, stopped, killed, interrupted, cancelled or
+  discarded build (D-291).
 - `scripts/selftest/e2e-sim.sh` runs one full milestone through the real
   pipeline in the dev VM with scripted models (`e2e_fake_llm.py`) and checks
   that the gates fire, the catch ledger comes home, and a coder spec report
-  reaches the EM. Run it after changing orchestrate, refreeze, vm-sync or the
-  gates: it needs the VM running and takes a few minutes. It proves the
-  plumbing, not model quality.
+  reaches the EM. It then repeats the milestones above in the real container.
+  Run it after changing orchestrate, refreeze, vm-sync or the gates: it needs
+  the VM running and takes several minutes. It proves the plumbing, not model
+  quality.
 - `docs/mutation/<gate>.tsv` holds the curated mutants that prove each
   run-time gate's tests catch a planted defect. Re-run one with
   `scripts/mutation-pass.sh --repo . --mutants docs/mutation/<gate>.tsv --suite "<pytest command>"`.
+  Each entry must match the code exactly once, which a self-test checks (D-291).
 
 
 ## Checking a candidate for product review (D-247)

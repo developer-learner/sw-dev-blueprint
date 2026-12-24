@@ -447,6 +447,9 @@ def test_vm_land_transfers_and_verifies_legacy_report(env, monkeypatch):
         "spec_version": "3", "regressions": ["tests/test_old.py::test_old"],
         "run_problem": "", "skipped": 0, "changed_files": [], "known_failing_seen": []}))
     ready.finish(ws, key, legacy=".measurement/legacy-v3.json")
+    # A review written in the VM is not the host's: it is dropped on the way in.
+    ready.run(ws, "show", "--review-legacy", git(ws, "rev-parse", "HEAD"), "--disposition", "Fine by me")
+    assert ready.status(ws) == "ready"
     r = vm_sync(e, "land", str(host), run)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert (host / ".measurement/readiness.json").is_file()

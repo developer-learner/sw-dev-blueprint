@@ -1,7 +1,6 @@
 """D-290: a JavaScript file is parsed, linked and checked for unknown names."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 
@@ -9,7 +8,7 @@ import pytest
 
 from lifecycle import APP, PAGE, STORE, SW, edit
 from selftest_gates import SCRIPTS
-from selftest_lifecycle import (REPAIRED, SECOND, freeze_second, ok, released, runs, shared)  # noqa: F401
+from selftest_lifecycle import (SECOND, freeze_second, ok, released, runs, shared)  # noqa: F401
 
 STATIC = {
     "store.js": "export function save(task) { return task; }\nexport const all = [];\nexport default save;\n",
@@ -133,25 +132,24 @@ def test_code_in_the_file_never_runs(web):
 # --- In a real build: every file here has only a text search to pass ---------
 
 BROKEN = {
-    "syntax": edit("save('one');", "save('two';"),
-    "import": edit("import { save } from './store.js';\nsave('one');", "import { keep } from './store.js';\nkeep('two');"),
-    "name": edit("save('one');", "save(later('two'));"),
+    STORE: (edit("return task;", "return { task };\n}"), edit("return { task };\n}\n}", "return { task };\n}"),
+            "does not parse"),
+    APP: (edit("import { save } from './store.js';\nsave('one');", "import { keep } from './store.js';\nkeep('two');"),
+          edit("import { keep } from './store.js';\nkeep('two');", "import { save } from './store.js';\nsave('two');"),
+          "imports keep from ./store.js"),
+    SW: (edit("release 1", "release 2\nskipwaiting();"), edit("skipwaiting", "skipWaiting"), "uses skipwaiting"),
 }
 
 
-@pytest.mark.parametrize("kind", BROKEN)
-def test_a_broken_script_no_longer_passes_on_its_text(released, kind):  # noqa: F811
+def test_broken_scripts_no_longer_pass_on_their_text(released):  # noqa: F811
     app = released
     freeze_second(app)
-    app.models.coder = {f: list(r) for f, r in {**REPAIRED, STORE: [edit(*SECOND[STORE])]}.items()}
-    app.models.coder[APP] = [BROKEN[kind], edit(*{
-        "syntax": ("save('two';", "save('two');"), "name": ("save(later('two'));", "save('two');"),
-        "import": ("import { keep } from './store.js';\nkeep('two');", "import { save } from './store.js';\nsave('two');"),
-    }[kind])]
+    app.models.coder = {PAGE: [edit(*SECOND[PAGE])], **{f: [bad, good] for f, (bad, good, _) in BROKEN.items()}}
     out = ok(app.build()).stdout
-    assert "FAIL — JavaScript check (D-290): src/static/app.js" in out
-    assert app.models.calls().count(APP) == 2 and app.subjects()[0].startswith("[success]")
-    assert json.loads((app.repo / ".catch-ledger.json").read_text())
+    for file, (_, _, finding) in BROKEN.items():
+        failed = next(line for line in out.splitlines() if "FAIL — JavaScript check (D-290)" in line and f"{file}:" in line)
+        assert finding in failed and app.models.calls().count(file) == 2
+    assert app.subjects()[0].startswith("[success]")
     assert "js-check" in (app.repo / ".catch-ledger.json").read_text()
 
 
@@ -162,10 +160,26 @@ def test_a_script_is_checked_before_the_file_it_needs_is_written(released):  # n
               smoke_checks={APP: "grep -q keep src/static/app.js", STORE: "grep -q keep src/static/store.js"},
               remove={"test_mapping": ["tests/test_page.py::test_page_loads_the_app"], "smoke_checks": [SW]})
     ok(app.freeze())
-    app.models.coder = {APP: [BROKEN["import"]], STORE: [edit("export function save", "export const keep = save;\nexport function save")]}
+    app.models.coder = {APP: [BROKEN[APP][0]], STORE: [edit("export function save", "export const keep = save;\nexport function save")]}
     stopped = app.build()
     assert "task T1: PASS" in stopped.stdout and "task T2: PASS" in stopped.stdout, stopped.stdout + stopped.stderr
     assert app.subjects()[0].startswith("[success]"), stopped.stdout[-1500:] + stopped.stderr[-1500:]
+
+
+def test_a_name_from_a_file_nobody_will_change_is_not_waited_for(released):  # noqa: F811
+    app = released
+    app.stage([APP, STORE], {APP: "Use save.", STORE: "Unchanged."}, f"- `{STORE}` depends on `{APP}`",
+              smoke_checks={APP: "grep -q two src/static/app.js"}, no_edit_files=[STORE], changed_files=[APP],
+              remove={"test_mapping": ["tests/test_page.py::test_page_loads_the_app"], "smoke_checks": [SW]})
+    ok(app.freeze())
+    app.models.coder = {APP: [BROKEN[APP][0], edit("import { keep } from './store.js';\nkeep('two');",
+                                                     "import { save } from './store.js';\nsave('two');")]}
+    app.models.em = [json.dumps({"version": 2, "erd_version": 2, "tasks": [
+        {"id": "T1", "file": APP, "brief": "Use save.", "contracts": [], "depends_on": [], "tests": []},
+        {"id": "T2", "file": STORE, "brief": "Unchanged.", "contracts": [], "depends_on": ["T1"],
+         "tests": ["tests/test_page.py::test_store_saves"]}]})]
+    assert "imports keep from ./store.js" in ok(app.build()).stdout
+    assert app.models.calls().count(APP) == 2 and STORE not in app.models.calls()
 
 
 def test_the_last_file_must_provide_what_an_earlier_one_waited_for(released):  # noqa: F811
@@ -175,7 +189,7 @@ def test_the_last_file_must_provide_what_an_earlier_one_waited_for(released):  #
               smoke_checks={APP: "grep -q keep src/static/app.js", STORE: "grep -q later src/static/store.js"},
               remove={"test_mapping": ["tests/test_page.py::test_page_loads_the_app"], "smoke_checks": [SW]})
     ok(app.freeze())
-    app.models.coder = {APP: [BROKEN["import"]], STORE: [edit("return task;", "return task; // later")] * 2}
+    app.models.coder = {APP: [BROKEN[APP][0]], STORE: [edit("return task;", "return task; // later")] * 2}
     app.models.em = [json.dumps({"verdict": "contract_or_test_wrong", "reason": "keep was never promised"})] * 4
     stopped = app.build()
     assert stopped.returncode == 2 and "imports keep from ./store.js" in stopped.stdout, stopped.stdout + stopped.stderr

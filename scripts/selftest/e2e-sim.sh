@@ -13,26 +13,39 @@
 # 5. checks: the milestone reached [success]; the catch ledger that came home
 #    holds the gates the scripted misbehaviour must trip (validate-plan,
 #    coder-spec-report, coder-reply-format, test-verdict); the spec report
-#    skipped the retry and reached the EM consult.
+#    skipped the retry and reached the EM consult;
+# 6. runs the milestones of the self-tests again in the VM, in the real
+#    container (SWBP_LIFECYCLE_SANDBOX=real, D-291): a correction mid-build,
+#    stopped, killed and interrupted builds, cancel and rebuild, discard, land.
 #
-# Needs: the dev VM running, the builder HEAD pushed or present in the
-# mounted ~/dev/sw-dev-blueprint, the sandbox image for the builder's canonical
-# Containerfile (built on first use, D-222). Not part of the pytest suite: it drives a VM.
+# The builder under test is this checkout's HEAD, copied into the run's folder in
+# the VM (D-291; it used to be the shared checkout, whatever this one held).
 #
-# Usage: scripts/selftest/e2e-sim.sh [--keep]
+# Needs: the dev VM running, the sandbox image for the builder's canonical
+# Containerfile (built on first use, D-222), and network for step 6's pytest.
+# Not part of the pytest suite: it drives a VM.
+#
+# Usage: scripts/selftest/e2e-sim.sh [--keep] [--no-milestones]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 BUILDER="$(cd "$HERE/../.." && pwd -P)"
-MOUNTED_BUILDER="${SWBP_E2E_MOUNTED_BUILDER:-$HOME/dev/sw-dev-blueprint}"
 LINKBOX_SRC="${SWBP_E2E_LINKBOX_SRC:-$HOME/dev/linkbox/src}"
-KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
+KEEP=0; MILESTONES=1
+for arg in "$@"; do
+  case "$arg" in
+    --keep) KEEP=1 ;;
+    --no-milestones) MILESTONES=0 ;;
+    *) echo "usage: $0 [--keep] [--no-milestones]" >&2; exit 2 ;;
+  esac
+done
 VS="$BUILDER/scripts/vm-sync"
 PORT=18765
 fail() { echo "E2E FAIL: $*" >&2; exit 1; }
 ok() { echo "  ok: $*"; }
 
-PIN="${SWBP_E2E_PIN:-$(git -C "$MOUNTED_BUILDER" rev-parse HEAD)}"
+PIN="$(git -C "$BUILDER" rev-parse HEAD)"
+[ -z "$(git -C "$BUILDER" status --porcelain)" ] || echo "  note: uncommitted builder changes are not tested"
 [ -f "$LINKBOX_SRC/storage.py" ] && [ -f "$LINKBOX_SRC/api.py" ] \
   || fail "correct reference sources not found in $LINKBOX_SRC"
 case "$(limactl list 2>/dev/null)" in *"dev-vm "*Running*) ;; *) fail "dev VM is not running" ;; esac
@@ -47,9 +60,9 @@ mkdir -p "$APP/tasks" "$APP/scripts/.approved/incoming/tests" "$APP/sim"
 cd "$APP"
 git init -q -b main
 # D-222: no Containerfile — the sandbox builds from the builder's canonical recipe.
-cp "$MOUNTED_BUILDER/requirements.txt" .
+cp "$BUILDER/requirements.txt" .
 printf 'build=src/\ntest=tests/\n' > .gate-paths
-printf 'ref=%s\n' "$PIN" > .swbp
+printf 'repo=developer-learner/sw-dev-blueprint\nref=%s\ntrack=main\n' "$PIN" > .swbp
 printf '# CURRENT.md — e2e simulation app\n' > tasks/CURRENT.md
 cat > .gitignore <<'EOF'
 .pipeline-state/
@@ -83,6 +96,12 @@ echo "== 2. copy in"
 RUN="$(bash "$VS" start "$APP" "${COPY[@]}" 2>/dev/null | tail -1)"
 WS="$(sed -n 's/^vm_path=//p' "$APP/.git/swbp-vm/$RUN")"
 [ -n "$WS" ] || fail "vm-sync start did not record a VM path"
+VM_BUILDER="$(dirname "$WS")/builder"
+git -C "$BUILDER" bundle create -q "$TMP/builder.bundle" HEAD
+limactl shell dev-vm -- bash -c "cat > $(printf %q "$VM_BUILDER.bundle") \
+  && git init -q --bare -b main $(printf %q "$VM_BUILDER.git") \
+  && git -C $(printf %q "$VM_BUILDER.git") fetch -q $(printf %q "$VM_BUILDER.bundle") HEAD:refs/heads/main \
+  && git clone -q $(printf %q "$VM_BUILDER.git") $(printf %q "$VM_BUILDER")" < "$TMP/builder.bundle"
 ok "run $RUN -> $WS"
 
 echo "== 3. freeze + build in the VM (real gates, real sandbox, scripted models)"
@@ -90,7 +109,7 @@ set +e
 limactl shell dev-vm -- bash -lc "
 set -u
 cd $(printf %q "$WS")
-SWBP=$(printf %q "$MOUNTED_BUILDER")/scripts/swbp
+SWBP=$(printf %q "$VM_BUILDER")/scripts/swbp
 python3 sim/e2e_fake_llm.py --port $PORT --ws \"\$PWD\" --src sim --log sim/requests.jsonl &
 FAKE=\$!
 trap 'kill \$FAKE 2>/dev/null' EXIT
@@ -144,6 +163,19 @@ print("  model calls:", " -> ".join(roles))
 PY
 ok "spec report went straight to the EM consult (no wasted retry)"
 ok "the second failed attempt got a revised brief before a third (D-260)"
+
+if [ "$MILESTONES" = 1 ]; then
+  echo "== 6. the self-tests' milestones, in the real container"
+  limactl shell dev-vm -- bash -lc "
+    set -eu
+    cd $(printf %q "$VM_BUILDER")
+    python3 -m venv ../venv && ../venv/bin/pip install -q pytest==8.4.2 pytest-json-report==1.5.0 pytest-xdist
+    export PATH=\"\$PWD/../venv/bin:\$PATH\" PYTHONDONTWRITEBYTECODE=1 SWBP_LIFECYCLE_SANDBOX=real
+    python -m pytest -q -p no:cacheprovider -n 3 --basetemp=../milestones scripts/selftest/selftest_lifecycle.py \
+      scripts/selftest/selftest_build_guards.py scripts/selftest/selftest_js_check.py scripts/selftest/selftest_authorship.py
+  " || fail "a milestone failed in the real container"
+  ok "every milestone passed in the real container"
+fi
 
 bash "$VS" discard "$APP" "$RUN" >/dev/null 2>&1 || true
 echo "E2E PASS"

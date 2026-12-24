@@ -19,6 +19,13 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**2026-12-24, audit corrections.** Branch `fix/audit-correctness`, not merged,
+holds D-288 to D-291: corrections frozen mid-build, a record of every run,
+authorship in the reports, a JavaScript check, and removal of the VM recovery
+tool. Verified by the full selftest suite and simulated milestones in the dev VM
+with the real container, not by a live app milestone. Milestone acceleration is
+separate work and not in this branch.
+
 **2026-12-23, diagnostics, recovery and dashboard.** PR #21 holds D-281 to D-286
 and closes P2 items 12, 14 and 24 to 29. PR #22 (`3aa99ae`) holds D-287 and
 closes item 10. Verified by the full selftest suite and simulated milestones in
