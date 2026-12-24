@@ -188,6 +188,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-296**: A feature is timed from the business request to the CEO's acceptance, later corrections included; unrecorded time is unknown, not zero
 - **D-295**: Nine parallel test workers run beside finished milestones for comparison; nothing in the pipeline reads the result
 - **D-294**: A `ready` full run is reused instead of repeated; landing prints whether it still counts
 - **D-293**: The freeze names files no test was ever pinned to, and tests crowded on one file; advisory

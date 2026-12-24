@@ -629,3 +629,26 @@ ownership. It cannot infer a missing requirement or prove an assertion is
 strong enough. Use critical mutations for the actual failure modes.
 The D-255 review advisory counts distinct changed test families, independent
 of parameter combinations, and never rejects a file on size alone.
+
+## Milestone speed trial (D-295, D-296)
+
+Five Everything features, at least one large. Report only: nothing here can
+accept or stop a milestone. Run from the builder on the host.
+
+1. When the CEO asks for the feature:
+   `python3 scripts/feature_time.py start --app <app> --name "<feature>" --at <time of the request>`.
+   Add `--large` for the large one. The current Claude session is noted; name
+   others with `--session`.
+2. Build as usual. A planned second part is frozen with
+   `SWBP_REFREEZE_KIND=planned_progression`; any other later freeze counts as corrective.
+3. After each landing, in the background (about four minutes, no model):
+   `python3 scripts/parallel_compare.py run --app <app> --vm <VM with 16 processors>`.
+   `summary` counts the milestones. A disagreement is a finding to explain, and
+   changes nothing about the milestone.
+4. When the CEO accepts the feature, not at `[success]`:
+   `python3 scripts/feature_time.py accept --app <app> --name "<feature>"`.
+   Use `--spec` when other work was built on the same branch meanwhile.
+5. `python3 scripts/feature_time.py report --app <app>` shows all features.
+
+Both records are in the app's git folder (`swbp-speed/`), shared by its
+worktrees and never committed.

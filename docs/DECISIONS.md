@@ -21,6 +21,21 @@
 
 ## Decisions
 
+## D-296 — 2026-12-24 — A feature is timed from the request to its acceptance
+
+Milestone reports count one spec at a time, so a feature that needed two more
+specs after its first `[success]` looked like three clean milestones (Everything
+v166 to v168). `scripts/feature_time.py` opens at the business request and closes
+at the CEO's acceptance; every spec between belongs to the feature. It splits
+that time into pipeline, supervisor, background and waiting, and reports rework
+and duplicate tests apart. Time no session covers is `not recorded`, never zero.
+Freezes after the first count as corrective unless they carry
+`Swbp-Refreeze-Kind: planned_progression` (`SWBP_REFREEZE_KIND=planned_progression`).
+Tests the supervisor starts through a script of another name count as its other
+commands, and changes not committed yet cannot be seen when judging a repeat.
+**Do not suggest:** comparing these minutes with the 16.6-minute average of
+2026-12-23. That average was per milestone and started at the last message.
+
 ## D-295 — 2026-12-24 — Parallel test workers run beside finished milestones, for comparison only
 
 Nine workers ran Everything's suite about seven times faster, 122 of 122 cycles
