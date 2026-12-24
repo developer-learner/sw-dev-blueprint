@@ -489,10 +489,10 @@ def test_the_freeze_names_unfinished_files_without_a_check(app):
     correction(app)
     (app / ".pipeline-completions.json").write_text('{"specs": {"1": {}}}')
     warned = vp(app, "--preview-collected-pins", "3", versions=(2, 3)).stderr
-    assert f"{CLIENT} is part of this milestone and has no check" not in warned     # pinned in v2
+    assert f"{CLIENT} is unfinished from an earlier freeze and has no check" not in warned     # pinned in v2
     freeze(app, 2, erd(pins={PAGE: TESTS[PAGE]}), FILES)
     old = json.loads((app / deltas(2)[0]).read_text())
     (app / deltas(2)[0]).write_text(json.dumps({**old, "file_rules": RULES}))
     warned = vp(app, "--preview-collected-pins", "3", versions=(2, 3)).stderr
-    assert f"{CLIENT} is part of this milestone and has no check" in warned
-    assert STORE + " is part" not in warned and PAGE + " is part" not in warned
+    assert f"{CLIENT} is unfinished from an earlier freeze and has no check" in warned
+    assert STORE + " is unf" not in warned and PAGE + " is unf" not in warned

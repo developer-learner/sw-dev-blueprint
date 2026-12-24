@@ -39,6 +39,7 @@ _KIND_MAP: dict[str, tuple[str, str]] = {
     "spec-defect": ("specification", "plan gate repeatedly rejected specification"),
     "spec-wrong": ("specification", "EM diagnosed contract or test defect"),
     "spec-drift": ("specification", "frozen suite drifted from specification"),
+    "repeated-failure": ("specification", "the same failure returned after a revised brief"),
     "repair-strategy": ("specification", "repeated failure requires TPM repair strategy"),
     "plan-validator": ("specification", "plan rejected by validation gate"),
     "brief_wrong": ("specification", "EM diagnosed defect in task brief"),
@@ -66,7 +67,7 @@ _KIND_MAP: dict[str, tuple[str, str]] = {
 
 _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
     # Model / endpoint errors (check before generic timeout/error patterns)
-    (re.compile(r"llm-call FAIL: cannot reach|connection refused|model server running", re.I),
+    (re.compile(r"llm-call FAIL: cannot reach|connection refused|model server running|no LLM reachable", re.I),
      "model", "model endpoint unreachable"),
     (re.compile(r"llm-call FAIL: HTTP \d+|unconstrained retry also rejected", re.I),
      "model", "model endpoint returned HTTP error"),
@@ -80,6 +81,8 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "model", "model reply truncated at output token budget"),
     (re.compile(r"schema[_ -]invalid|invalid diagnosis|failed json", re.I),
      "model", "model output failed schema validation"),
+    (re.compile(r"module contract \(D-238\)", re.I),
+     "coding", "generated code does not export what the architecture promises"),
     # Coding / applier / static checks
     (re.compile(r"apply-edit-blocks|SEARCH/REPLACE|anchor (?:not found|matched \d+|mismatch)|edit[- ]block", re.I),
      "coding", "edit-block mismatch or applier rejection"),
@@ -101,11 +104,37 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "infrastructure", "sandbox, container, or host environment failure"),
     (re.compile(r"timed? ?out|SANDBOX_TIMEOUT|AGENT_TIMEOUT|deadline exceeded", re.I),
      "infrastructure", "execution exceeded timeout"),
-    (re.compile(r"transient_or_environmental|load[- ]only|TargetClosedError|recurring[- ]flake", re.I),
+    (re.compile(r"transient_or_environmental|transient/environmental|only in the full run|load[- ]only|TargetClosedError|recurring[- ]flake", re.I),
      "infrastructure", "transient, load-only, or environmental failure"),
     # Test
-    (re.compile(r"\bpytest\b|AssertionError|FAILED tests/|test[- ]verdict|\d+ failed", re.I),
+    (re.compile(r"mapped tests failing|smoke_check failed|\bpytest\b|AssertionError|FAILED tests/|test[- ]verdict|\d+ failed", re.I),
      "test", "frozen test suite failure"),
+]
+
+# What the run itself says when it stops (D-288). Only for a stop message: the
+# same words inside a test's output or a coder's reply mean something else.
+_STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(r"LLM smoke test failed|LM Studio drift|EM call failed|EM returned invalid JSON"
+                r"|EM diagnosis for \S+ still invalid|EM context exceeded", re.I),
+     "model", "model call failed or returned an unusable reply"),
+    (re.compile(r"needs? (?:the )?TPM review|requires TPM review|no frozen TPM spec|incoming is populated"
+                r"|spec version|frozen spec v|delta baseline|preserve delta scope|affected tasks across"
+                r"|verbatim brief exceeds|plan invalidated|rejected (?:plan|subtree)|mypy target|must be a relative directory", re.I),
+     "specification", "the frozen spec or plan stopped the run"),
+    (re.compile(r"lane/integrity gate failed|unsafe coder destination", re.I),
+     "coding", "a model wrote outside its lane"),
+    (re.compile(r"must run inside the Linux dev VM|runs only through the builder|^unknown argument"
+                r"|already running|is starting|state lock|must be a (?:non-negative|positive) integer"
+                r"|python3 (?:required|json)|git required|(?:missing|not found)(?: or not executable)?$"
+                r"|git identity missing|core\.hooksPath|working tree not clean|VERSION missing"
+                r"|ruff not found|SANDBOX must be 1|unsafe pytest cache|fingerprint"
+                r"|cannot (?:build|read|inspect|compare|compute|verify|record)"
+                r"|could not (?:snapshot|assemble|be (?:read|recorded|restored|snapshotted))|ledger returned invalid"
+                r"|budget measurement failed|unverified|missing repair receipt|setting rejected|tooling error"
+                r"|output changed during acceptance|unexpected blocked green check|uncommitted repair", re.I | re.M),
+     "infrastructure", "the machine, checkout or builder state stopped the run"),
+    (re.compile(r"over budget at|killed|exit (?:130|137|143) ", re.I),
+     "infrastructure", "the run was cut short"),
 ]
 
 
@@ -115,6 +144,7 @@ def classify(
     gate: str = "",
     finish_reason: str = "",
     verdict: str = "",
+    stop: bool = False,
 ) -> dict[str, str]:
     """Return a standardized classification without guessing when inconclusive."""
     for token in (verdict, gate, kind):
@@ -136,7 +166,7 @@ def classify(
 
     text = "\n".join(part for part in (evidence, kind, gate, verdict) if part).strip()
     if text:
-        for pattern, category, reason in _EVIDENCE_PATTERNS:
+        for pattern, category, reason in (_STOP_PATTERNS if stop else []) + _EVIDENCE_PATTERNS:
             if pattern.search(text):
                 return {
                     "category": category,
@@ -158,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verdict", default="", help="EM diagnosis verdict")
     parser.add_argument("--finish-reason", default="", help="LLM finish_reason")
     parser.add_argument("--evidence", default="", help="failure evidence text")
+    parser.add_argument("--stop", action="store_true", help="the evidence is the run's own stop message")
     parser.add_argument("--json", action="store_true", help="emit JSON object")
     parser.add_argument(
         "--category-only", action="store_true", help="emit only category name"
@@ -170,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         gate=args.gate,
         finish_reason=args.finish_reason,
         verdict=args.verdict,
+        stop=args.stop,
     )
     if args.json:
         sys.stdout.write(json.dumps(result) + "\n")

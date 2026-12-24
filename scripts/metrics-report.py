@@ -9,14 +9,18 @@ applied: the row must be recomputable after the milestone, from what outlives
 it.
 
 Durable sources (all survive teardown):
-  - .measurement/counters            per-run exit rows: rc, phase, task,
-                                     spec, elapsed (Phase 5 instrumentation)
+  - .measurement/counters            one start row and one exit row per run:
+                                     rc, phase, task, spec, elapsed, and for a
+                                     stop its class and reason (D-288)
   - .measurement/timings-<TS>.tsv    per-run timings copies
   - .em-archive/*/meta.txt           EM call outcome + gate result (spec-tagged)
   - .pipeline-flakes.json            committed per-spec flake history (D-111)
   - git history                      milestone ref, date, feature version,
                                      and who changed the build lane (D-211)
   - .measurement/legacy-v<N>.json    existing-suite regression record (D-212)
+
+A milestone owns every run and every EM call since the previous success, not
+only those of its last freeze (D-288).
 
 D-211 columns, from the D-174 `Swbp-Role` commit trailers: `human_edits` =
 commits during this milestone (first refreeze since the previous [success]
@@ -56,9 +60,8 @@ COLS = [
 PIPELINE_ROLES = {"em", "coder", "tpm", "pipeline"}
 METRICS_REL = Path(".measurement") / "metrics.tsv"
 RE_FEATURE = re.compile(r"\[(?:success\] spec|refreeze) v(\d+)")
-RE_RC = re.compile(r"rc=(\d+)")
-RE_SPEC = re.compile(r"spec=(\d+)")
-RE_ELAPSED = re.compile(r"elapsed=(\d+)s")
+RE_RUN_ROW = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\t(?:start run=\S+ spec=\S+[ -~]{0,200}"
+                        r"|exit rc=\d+ [ -~]{0,200}elapsed=\d+s[ -~]{0,600})$")
 
 
 def sh(root: Path, *a: str) -> str:
@@ -79,23 +82,70 @@ def resolve_milestone(
     return short, date or "", feature
 
 
-def counter_runs(path: Path, spec: int | None) -> list[dict[str, str]]:
-    """Exit rows in .measurement/counters, filtered to one spec."""
+def run_rows(text: str) -> list[str]:
+    """The lines of a counters file that record a run's start or its end."""
+    return [line for line in text.splitlines() if RE_RUN_ROW.match(line)]
+
+
+def counter_runs(path: Path, spec: int | None, after: int | None = None) -> list[dict[str, str]]:
+    """Every recorded run (D-288), oldest first: of one spec, or of all specs
+    above `after` up to `spec`, or of all. A started run without an end row was
+    killed outright, or is still going; its `rc` is empty."""
     if not path.is_file():
         return []
-    runs = []
-    for line in path.read_text().splitlines():
-        if "exit rc=" not in line:
+    runs: list[dict[str, str]] = []
+    started: dict[str, dict[str, str]] = {}
+    for line in run_rows(path.read_text()):
+        when, body = line.split("\t", 1)
+        fields, _, reason = body.partition(" reason=")
+        row = dict(part.split("=", 1) for part in fields.split() if "=" in part)
+        version = row.get("spec", "")
+        if spec is not None and not (version.isdigit() and (
+                int(version) == spec if after is None else after < int(version) <= spec)):
             continue
-        rc = RE_RC.search(line)
-        elapsed = RE_ELAPSED.search(line)
-        if not rc or not elapsed:
-            continue
-        m_spec = RE_SPEC.search(line)
-        if spec is not None and (not m_spec or int(m_spec.group(1)) != spec):
-            continue
-        runs.append({"rc": rc.group(1), "elapsed": elapsed.group(1)})
+        run = started.pop(row.get("run", ""), None)
+        if run is None:
+            run = {"when": when}
+            runs.append(run)
+        if body.startswith("start "):
+            started[row.get("run", "")] = run
+            run.update({"rc": "", "elapsed": "0", "spec": version, "class": "unknown",
+                        "reason": "no end recorded: killed, or still running"})
+        else:
+            run.update({"rc": row["rc"], "elapsed": row.get("elapsed", "0").rstrip("s"), "spec": version,
+                        "class": row.get("class", "none" if row["rc"] == "0" else "unknown"),
+                        "reason": reason.strip() or ("" if row["rc"] == "0" else "not recorded")})
     return runs
+
+
+def merge_runs(path: Path, incoming: Path) -> int:
+    """Add another copy's run rows to this app's record, once each."""
+    old = path.read_text().splitlines() if path.is_file() else []
+    new = [row for row in run_rows(incoming.read_text()) if row not in set(old)]
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(sorted(old + new, key=lambda row: row.split("\t")[0])) + "\n")
+    return len(new)
+
+
+def runs_block(runs: list[dict[str, str]]) -> str:
+    """Every run and why it stopped, one line each."""
+    lines = []
+    for run in runs:
+        end = "finished" if run["rc"] == "0" else f"STOPPED [{run['class']}] {run['reason']}"
+        lines.append(f"v{run['spec'] or '?'}  {run['when']}  {int(run['elapsed'])}s  {end}")
+    stopped = sum(run["rc"] != "0" for run in runs)
+    return "\n".join([*lines, f"{len(runs)} run(s), {stopped} stopped"]) + "\n"
+
+
+def previous_spec(root: Path, milestone: str) -> int | None:
+    """The spec version of the last success before `milestone`: a milestone
+    owns the runs of every freeze after it, not only of its last freeze."""
+    if not sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^"):
+        return None
+    prev = first_match(root, f"{milestone}^", r"^\[success\] spec v", last=True)
+    found = RE_FEATURE.search(sh(root, "git", "log", "-1", "--format=%s", prev)) if prev else None
+    return int(found.group(1)) if found else None
 
 
 def newest_timings_copy(meas_dir: Path) -> Path | None:
@@ -161,8 +211,9 @@ def selftest_stats(path: Path | None) -> tuple[int, int]:
     return count, seconds
 
 
-def em_outcomes(archive: Path, spec: int | None) -> tuple[int, int]:
-    """(em_calls, em_waste) — EM calls whose meta tags this spec version."""
+def em_outcomes(archive: Path, spec: int | None, after: int | None = None) -> tuple[int, int]:
+    """(em_calls, em_waste) — EM calls whose meta tags this spec version, or any
+    version above `after` up to it."""
     if not archive.is_dir():
         return 0, 0
     calls = waste = 0
@@ -183,7 +234,8 @@ def em_outcomes(archive: Path, spec: int | None) -> tuple[int, int]:
                 outcome = line.split("=", 1)[1]
             elif line.startswith("outcome=") and outcome == "ok":
                 outcome = line.split("=", 1)[1]
-        if spec is not None and entry_spec != str(spec):
+        if spec is not None and not (entry_spec == str(spec) or (
+                after is not None and (entry_spec or "").isdigit() and after < int(entry_spec or 0) < spec)):
             continue
         calls += 1
         if outcome not in ("ok", "accepted", "valid"):
@@ -310,6 +362,8 @@ def legacy_regressions(meas_dir: Path, feature: str) -> str:
 RE_CODER_ARCHIVE = re.compile(r"^(\d+)\.([^.]+)\.(\d+)\.(\d+)\.(?:raw|meta|log|prompt)$")
 RE_TASK_COMMIT = re.compile(r"^\[task ([^\]]+)\] attempt (\d+)")
 RE_SUCCESS_SUBJECT = re.compile(r"^\[success\] spec v(\d+)")
+RE_RC = re.compile(r"rc=(\d+)")
+RE_SPEC = re.compile(r"spec=(\d+)")
 RE_PHASE = re.compile(r"phase=([^\s]+)")
 RE_TASK_FIELD = re.compile(r"task=([^\s]+)")
 RE_FULL_SHA = re.compile(r"^[0-9a-f]{40,64}$")
@@ -652,7 +706,9 @@ def tpm_corrective_stats(root: Path, milestone: str, prev: str) -> dict[str, obj
 
 
 def verdict_drift_counter_runs(path: Path, spec: int | None) -> int:
-    """Count non-zero exit rows at verdict (phase=<none>/verdict, task=<none>)."""
+    """Count non-zero exit rows at verdict (phase=<none>/verdict, task=<none>).
+    A row that says why it stopped counts only when it names drift (D-288): a
+    refused start is not a defect that escaped."""
     if not path.is_file():
         return 0
     count = 0
@@ -669,7 +725,9 @@ def verdict_drift_counter_runs(path: Path, spec: int | None) -> int:
         m_task = RE_TASK_FIELD.search(line)
         phase = m_phase.group(1) if m_phase else ""
         task = m_task.group(1) if m_task else ""
-        if phase in ("", "<none>", "verdict") and task in ("", "<none>"):
+        _, stated, reason = line.partition(" reason=")
+        if phase in ("", "<none>", "verdict") and task in ("", "<none>") \
+                and (not stated or "drift" in reason):
             count += 1
     return count
 
@@ -772,7 +830,7 @@ def full_suite_regression_stats(meas_dir: Path, feature: str, spec: int | None) 
 def compute_assessment(
     root: Path, milestone: str, feature_override: str
 ) -> dict[str, object]:
-    """Compute the 7-metric milestone effectiveness assessment."""
+    """Compute the milestone effectiveness assessment."""
     meas_dir = root / ".measurement"
     archive = root / ".em-archive"
     full_sha = sh(root, "git", "rev-parse", milestone) if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone) else ""
@@ -789,6 +847,9 @@ def compute_assessment(
     flakes = flake_count(root / ".pipeline-flakes.json", feature)
     verdict_drift_runs = verdict_drift_counter_runs(meas_dir / "counters", spec)
     full_suite = full_suite_regression_stats(meas_dir, feature, spec)
+
+    runs = counter_runs(meas_dir / "counters", spec, previous_spec(root, milestone))
+    stops = [run for run in runs if run["rc"] != "0"]
 
     drift_count = max(int(em["drift_diagnoses"]), verdict_drift_runs)  # type: ignore[arg-type]
     legacy_reg_list = full_suite["legacy_regressions"]
@@ -828,6 +889,8 @@ def compute_assessment(
             "legacy_regressions": legacy_reg_count,
         },
         "full_suite_only_regressions": full_suite,
+        "runs": {"total": len(runs), "stopped": len(stops),
+                 "stops": [{key: run[key] for key in ("when", "spec", "class", "reason")} for run in stops]},
         "manual_interventions": {
             "count": len(manual_commits),
             "commits": manual_commits,
@@ -923,13 +986,14 @@ def compute(root: Path, milestone: str, feature_override: str) -> dict[str, str]
     feature = re.sub(r"^[vV]", "", feature.strip())
     spec = int(feature) if feature else None
 
-    runs = counter_runs(meas_dir / "counters", spec)
+    prev_spec = previous_spec(root, milestone)
+    runs = counter_runs(meas_dir / "counters", spec, prev_spec)
     gate_hours = sum(int(r["elapsed"]) for r in runs) / 3600.0
     success = sum(1 for r in runs if r["rc"] == "0")
     retries = len(runs) - success
 
     selftest_count, selftest_s = selftest_stats(timings_for_spec(meas_dir, spec))
-    em_calls, em_waste = em_outcomes(archive, spec)
+    em_calls, em_waste = em_outcomes(archive, spec, prev_spec)
     human_edits, post_success_fixes = intervention_counts(root, milestone)
 
     return {
@@ -1025,8 +1089,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--assessment", action="store_true",
-        help="print the 7-metric milestone effectiveness assessment as JSON without writing files",
+        help="print the milestone effectiveness assessment as JSON without writing files",
     )
+    parser.add_argument("--runs", action="store_true",
+                        help="list every recorded run and why it stopped, and write nothing")
+    parser.add_argument("--merge-runs", type=Path, metavar="COUNTERS",
+                        help="add another copy's recorded runs to this app's record")
     parser.add_argument(
         "--import-vm", nargs=2, metavar=("FILE", "TIP"),
         help="validate and import a VM-generated assessment JSON bound to TIP",
@@ -1040,6 +1108,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"assessment: {exc}", file=sys.stderr)
             return 1
         print(f"assessment: imported {imported.relative_to(args.root)}")
+        return 0
+
+    counters = args.root / ".measurement" / "counters"
+    if args.merge_runs:
+        print(f"runs: merged {merge_runs(counters, args.merge_runs)} new row(s)")
+        return 0
+    if args.runs:
+        feature = args.feature.lstrip("vV")
+        print(runs_block(counter_runs(counters, int(feature) if feature else None)), end="")
         return 0
 
     if args.assessment:

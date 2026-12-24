@@ -402,6 +402,8 @@ done
 # for free). Either path makes a second concurrent run halt with a clear
 # message instead of corrupting the in-flight run's counter files.
 if command -v flock >/dev/null 2>&1; then
+  # Model calls close this descriptor and swbp's (9): a call left behind by a
+  # killed run reads only its prompt, and kept the next run out (D-288).
   exec 200> "$STATE_DIR/.lock"
   flock -n 200 \
     || die "another scripts/orchestrate.sh is already running (holds $STATE_DIR/.lock) — wait for it to finish or kill it, then retry"
@@ -660,7 +662,9 @@ record_measurement() {  # record_measurement <rc> <phase> <task>
   if [ -d "$MEAS_DIR" ]; then
     [ -f "$LOG_DIR/timings.tsv" ] \
       && cp "$LOG_DIR/timings.tsv" "$MEAS_DIR/timings-$(date -u +%FT%TZ).tsv" 2>/dev/null || true
-    meas "exit rc=$rc phase=${phase:-<none>} task=${task:-<none>} spec=${FROZEN_V:-unknown} plane=${SWBP_PLANE_SHA:-unpinned} revisions=$(plan_revisions_used) fault_role=${FAULT_ROLE:-pipeline} elapsed=$(run_elapsed)s"
+    local spec="${FROZEN_V:-$(cat "$APPROVED/VERSION" 2>/dev/null || echo unknown)}" stop=""
+    [ "$rc" = 0 ] || stop=" class=${FAILURE_CLASS:-unknown} reason=${STOP_REASON:-}"
+    meas "exit rc=$rc phase=${phase:-<none>} task=${task:-<none>} spec=$spec plane=${SWBP_PLANE_SHA:-unpinned} revisions=$(plan_revisions_used) fault_role=${FAULT_ROLE:-pipeline} elapsed=$(run_elapsed)s run=${RUN_STAMP:-none}$stop"
   fi
 }
 
@@ -671,8 +675,8 @@ record_measurement() {  # record_measurement <rc> <phase> <task>
 # invariant is only: after this trap runs, the next feature-summary can
 # distinguish "died silently" from "halted cleanly", and can bound the
 # unaccounted wall-clock window.
-record_exit() {
-  local rc=$?
+record_exit() {  # record_exit [the command running when the shell left]
+  local rc=$? last_command="${1:-}"
   prefetch_reap 2>/dev/null || true  # no parallel coder call outlives the run
   local phase task last_ts
   phase=$( [ -f "$STATE_DIR/phase" ] && cat "$STATE_DIR/phase" 2>/dev/null || echo "" )
@@ -684,8 +688,20 @@ record_exit() {
   # Recreate the dir so every exit (success included) is still recorded, and
   # guard the write so it can never itself fail the run.
   mkdir -p "$LOG_DIR" 2>/dev/null || true
-  local failure_class=""
-  if [ "$rc" -ne 0 ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
+  # D-288: why it stopped, in one line. An exit nothing announced is a crash
+  # (the ERR trap saw it) or a signal. A signal leaves here the status of some
+  # older command, often 0, and was recorded as a success.
+  STOP_REASON=""
+  local code="$rc"
+  if [ "${SUCCESS_RECORDED:-0}" != 1 ] && [ -z "${DIE_MESSAGE:-}${CRASHED:-}" ]; then
+    rc=130 DIE_MESSAGE="interrupted while running: $last_command" STOP_CLASS=infrastructure
+  fi
+  if [ "$rc" -ne 0 ]; then
+    STOP_REASON="${DIE_MESSAGE:-crashed (exit $rc) while running: ${CRASHED:-}}"
+    STOP_REASON=$(printf '%s' "$STOP_REASON" | LC_ALL=C tr -cs '[:print:]' ' ' | cut -c1-400)
+  fi
+  local failure_class="${STOP_CLASS:-}"
+  if [ "$rc" -ne 0 ] && [ -z "$failure_class" ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
     # The reason this run stopped, never an older run's: die's own message, and
     # the call's log when a model call was in progress.
     local last_err="${DIE_MESSAGE:-}" stop_kind="$phase"
@@ -693,23 +709,30 @@ record_exit() {
 $(tail -c 2000 "$LOG_DIR/em-last.err" 2>/dev/null || true)"
     [ "${FAULT_ROLE:-}" != environment ] || stop_kind=transient_or_environmental
     failure_class=$(python3 "${PLANE_DIR:-.}/scripts/failure_class.py" \
-      --category-only --kind "$stop_kind" --evidence "$last_err" 2>/dev/null || echo "unknown")
+      --stop --category-only --kind "$stop_kind" --evidence "$last_err" 2>/dev/null || echo "unknown")
   fi
   if [ -d "$LOG_DIR" ]; then
-    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\n' \
+    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\treason=%s\n' \
       "$(date -u +%FT%TZ)" "$rc" "${phase:-<none>}" "${task:-<none>}" \
-      "$(run_elapsed)" "${failure_class:-none}" "${last_ts:-<none>}" \
+      "$(run_elapsed)" "${failure_class:-none}" "${last_ts:-<none>}" "$STOP_REASON" \
       >> "$LOG_DIR/run-exit.log"
   fi
+  FAILURE_CLASS="$failure_class"
   # Success has already persisted the same terminal event before deleting its
   # timing source. Do not append a duplicate rc=0 row from this EXIT trap.
   if [ "${SUCCESS_RECORDED:-0}" != "1" ]; then
     record_measurement "$rc" "$phase" "$task"
   fi
   dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc
-  return $rc
+  return $code
 }
-trap 'record_exit' EXIT
+trap 'record_exit "$BASH_COMMAND"' EXIT
+set -E
+trap 'CRASHED="$BASH_COMMAND"' ERR
+# D-288: a run killed outright writes no exit row. Its start row stays open, so
+# the report still counts it.
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+meas "start run=$RUN_STAMP spec=$(cat "$APPROVED/VERSION" 2>/dev/null || echo unknown) plane=${SWBP_PLANE_SHA:-unpinned}"
 
 # D-268: this green verdict stands on its own, but an earlier run at this spec
 # had tests that failed only under load. Count them toward the D-111 threshold.
@@ -1220,7 +1243,7 @@ em_smoke_probe() {
   _url="http://$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT/v1/chat/completions"
   # An unresolvable mapping is llm-call's own hard halt (D-52); no flag then.
   [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model' at $_url"
-  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err"); then
+  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err" 9>&- 200>&-); then
     rm -f "$_smoke_sys"
     tail -n 5 "$_smoke_err" >&2
     rm -f "$_smoke_err"
@@ -1298,7 +1321,7 @@ em_call() {
   timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" em "$sys_prompt" \
         --schema "$schema" --max-time "$AGENT_TIMEOUT" \
     < "$LOG_DIR/em-last.prompt" \
-    > "$LOG_DIR/em-last.raw" 2>> "$LOG_DIR/em-last.err" \
+    > "$LOG_DIR/em-last.raw" 2>> "$LOG_DIR/em-last.err" 9>&- 200>&- \
     || { cat "$LOG_DIR/em-last.err" >&2
          # Archive the failed call too (outcome=call_failed): the prompt in
          # em-last.prompt dies with .pipeline-state/ on the next success, and
@@ -1506,7 +1529,7 @@ prefetch_launch() {
         timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
           --max-time "$AGENT_TIMEOUT" < "$d/prompt" > "$d/raw" 2> "$d/log" || rc=$?
       printf '%s\n' "$rc" > "$d/rc"
-    ) &
+    ) 9>&- 200>&- &
     printf '%s\n' "$!" > "$d/pid"
     mark "coder $cand prefetch start ($cfile)"
     echo "  parallel: coder call for $cand ($cfile) started alongside"
@@ -1982,7 +2005,7 @@ run_coder() {
       timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
         --max-time "$AGENT_TIMEOUT" \
       < "$LOG_DIR/$id-a$attempt.prompt" \
-      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" \
+      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" 9>&- 200>&- \
       || { CODER_EVIDENCE="coder call failed: $(tail -3 "$LOG_DIR/$id-a$attempt.log" | tr '\n' ' ')"; write_state phase ""; return 1; }
   fi
   # Coder-evidence archive (Phase 6, D-115; P3-1): the flat log name above is a
@@ -3000,6 +3023,11 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
   echo "  -> $batch"
   echo "=========================================="
   FAULT_ROLE="tpm"
+  # D-288: the exit row names what was escalated and the first item's class.
+  DIE_MESSAGE="needs the supervisor: $(find "$ESC_DIR" -name bundle.md | sort | while read -r b; do
+    sed -n 's/^## Escalation: \(.*\) (spec v.*/\1;/p' "$b" | head -1; done | tr '\n' ' ')"
+  STOP_CLASS=$(find "$ESC_DIR" -name bundle.md | sort | while read -r b; do
+    sed -n 's/^\*\*Failure class:\*\* \([a-z]*\).*/\1/p' "$b" | head -1; done | grep -v unknown | head -1 || true)
   exit 2
 }
 
@@ -3655,7 +3683,8 @@ while :; do
       [ -f "$_lf" ] && echo "    $_lf"
     done
     FAULT_ROLE="coder"
-    die "task $id failed on first attempt — review the logs, fix the plan or spec, and re-run"
+    STOP_CLASS=$(python3 "$PLANE_DIR/scripts/failure_class.py" --category-only --evidence "$evidence" || true)
+    die "task $id failed on first attempt — review the logs, fix the plan or spec, and re-run. $evidence"
   fi
 
   # EM consult (only when MAX_TASK_STRIKES > 1)
@@ -4160,6 +4189,7 @@ if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt
   compute_active_delta_scope
   reset_active_delta_tasks
   echo "plan revised for drift — re-run scripts/orchestrate.sh to resume"
+  DIE_MESSAGE="plan revised for drift; re-run to resume" STOP_CLASS=specification
   exit 1
 fi
 # D-234: a drift caused by one task's brief is fixed in the plane: revise that
@@ -4171,6 +4201,7 @@ if [ -n "$drift_target" ] && [ "$(counter "$drift_target" revisions)" -lt "$MAX_
   revise_task_brief "$drift_target" "$(counter "$drift_target" revisions)"
   reopen_task "$drift_target"
   echo "drift traced to $drift_target's brief — brief revised and $drift_target reopened (D-234); re-run scripts/orchestrate.sh to resume"
+  DIE_MESSAGE="drift traced to $drift_target's brief, which was revised; re-run to resume" STOP_CLASS=specification
   exit 1
 fi
 package_escalation "spec-drift" "DRIFT" "$drift_evidence" "$DIAG_FILE"

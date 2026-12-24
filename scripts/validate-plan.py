@@ -3175,16 +3175,17 @@ def open_milestone_deltas(version=None):
 
 
 def warn_uncheckable_files(contracts, version):
-    """Name each active file no frozen test and no smoke check can accept, files
-    an earlier freeze of this milestone left unfinished included (D-288)."""
+    """Name each file an earlier freeze of this milestone left unfinished that no
+    pinned test and no smoke check can accept (D-288)."""
     paths = open_milestone_deltas(version)
     merged = active_contracts(contracts, paths)
     owners = synthesis_ownership(
         [load_json(path, "open milestone delta") for path in paths], merged,
         active_erd_delta_texts(paths), set(NODEIDS.read_text().splitlines()))
     for f in active_inventory_files(paths, merged):
-        if f not in merged.get("smoke_checks", {}) and f not in owners.values():
-            print(f"WARNING: {f} is part of this milestone and has no check of its own. Pin a "
+        if f not in contracts.get("files", []) and f not in merged.get("smoke_checks", {}) \
+                and f not in owners.values():
+            print(f"WARNING: {f} is unfinished from an earlier freeze and has no check of its own. Pin a "
                   "test to it or stage a smoke check, or planning may stop.", file=sys.stderr)
 
 

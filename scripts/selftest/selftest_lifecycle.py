@@ -3,6 +3,9 @@ import fcntl
 import json
 import os
 import shutil
+import signal
+import subprocess
+import sys
 
 import pytest
 
@@ -129,3 +132,118 @@ def test_a_correction_frozen_mid_build_is_built_with_the_unfinished_files(releas
     assert sorted(set(app.models.calls()) - {"em", "smoke"}) == sorted(SECOND), out
     assert app.subjects()[0].startswith("[success] spec v3")
     assert git(app.repo, "status", "--porcelain") == ""
+
+
+# --- What a run that did not finish leaves behind (D-288) --------------------
+
+STUCK = json.dumps({"verdict": "contract_or_test_wrong", "reason": "the smoke check asks for the wrong text"})
+
+
+def runs(app, *args):
+    out = subprocess.run([sys.executable, str(app.builder / "scripts/metrics-report.py"), "--root",
+                          str(app.repo), *args], capture_output=True, text=True, env=app.env)
+    return ok(out).stdout
+
+
+def stop_on_store(app):
+    """The coder fails twice on store.js and the EM blames the specification."""
+    app.models.coder = {PAGE: list(REPAIRED[PAGE]), STORE: [edit("return task;", "return [task];"),
+                                                            edit("return [task];", "return (task);")]}
+    app.models.em = [STUCK] * 4
+    stopped = app.build()
+    assert stopped.returncode == 2, stopped.stdout[-3000:] + stopped.stderr
+    return stopped
+
+
+def finish_repair(app, tests):
+    freeze_repair(app, tests)
+    app.models.em = []
+    app.models.coder = {f: list(r) for f, r in REPAIRED.items() if f != PAGE}
+    app.models.coder[STORE] = [edit("return (task);", "return { task }; // kept\n  // at Date.now()")]
+    return ok(app.build())
+
+
+def test_a_stopped_build_says_why_and_counts_toward_the_milestone(released):
+    app = released
+    tests = freeze_second(app)
+    stop_on_store(app)
+    assert "STOPPED [specification] needs the supervisor: spec-wrong T2;" in runs(app, "--runs", "--feature", "v2")
+    finish_repair(app, tests)
+    row = dict(zip(*(line.split("\t") for line in
+                     (app.repo / ".measurement/metrics.tsv").read_text().splitlines()[::2])))
+    assert (row["feature"], row["success_runs"], row["retry_runs"]) == ("v3", "1", "1")
+    found = json.loads((app.repo / ".measurement/assessment-v3.json").read_text())["runs"]
+    assert (found["total"], found["stopped"]) == (2, 1) and found["stops"][0]["class"] == "specification"
+
+
+def test_a_killed_build_is_counted_and_the_next_one_finishes_it(released):
+    app = released
+    freeze_second(app)
+    app.models.coder = {f: list(r) for f, r in {**REPAIRED, STORE: [edit(*SECOND[STORE])]}.items()}
+    app.models.block = STORE
+    process = app.start_build()
+    assert app.models.blocked.wait(60)
+    os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    app.models.block = None
+    app.models.coder[STORE] = [edit(*SECOND[STORE])]
+    before = app.models.calls().count(PAGE)
+    ok(app.build())
+    assert app.models.calls().count(PAGE) == before == 1      # finished work is kept
+    listed = runs(app, "--runs", "--feature", "v2")
+    assert "no end recorded" in listed and "2 run(s), 1 stopped" in listed
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
+def test_an_interrupted_build_is_not_a_success(released, sig):
+    """The exit trap saw status 0, so a closed terminal counted as a green run."""
+    app = released
+    freeze_second(app)
+    app.models.block = PAGE
+    process = app.start_build()
+    assert app.models.blocked.wait(60)
+    os.killpg(process.pid, sig)
+    process.wait(30)
+    app.models.block = None
+    app.models.coder = {f: list(r) for f, r in {**REPAIRED, STORE: [edit(*SECOND[STORE])]}.items()}
+    listed = runs(app, "--runs", "--feature", "v2")
+    assert "STOPPED [infrastructure] interrupted while running" in listed and process.returncode, listed
+    ok(app.build())
+
+
+# --- The same through the VM copy-in / copy-out -----------------------------
+
+def vm(app, *args):
+    env = {**app.env, "SWBP_VM_FAKE_HOME": str(app.root / "vm")}
+    (app.root / "vm").mkdir(exist_ok=True)
+    return subprocess.run([str(app.builder / "scripts/vm-sync"), args[0], str(app.repo), *args[1:]],
+                          capture_output=True, text=True, env=env)
+
+
+def vm_build(app, run):
+    ws = app.root / "vm/swbp-runs" / app.repo.name / run / "ws"
+    git(ws, "config", "user.email", "sim@example.invalid")
+    git(ws, "config", "user.name", "sim")
+    return vm(app, "exec", run, "--", str(app.builder / "scripts/swbp"), "orchestrate", "--app", str(ws))
+
+
+def test_a_discarded_run_still_counts_when_the_milestone_lands(released):
+    """v167: the only failed run stayed in the VM, and deleting it would have
+    left no trace that the milestone had ever stopped."""
+    app = released
+    freeze_second(app)
+    first = ok(vm(app, "start")).stdout.split()[-1]
+    app.models.coder = {PAGE: list(REPAIRED[PAGE]), STORE: [edit("return task;", "return [task];")] * 2}
+    app.models.em = [STUCK] * 4
+    assert vm_build(app, first).returncode == 2
+    assert "1 run(s), 1 stopped" in runs(app, "--runs", "--feature", "v2")     # home before any landing
+    ok(vm(app, "discard", first))
+    second = ok(vm(app, "start")).stdout.split()[-1]
+    app.models.em = []
+    app.models.coder = {f: list(r) for f, r in {**REPAIRED, STORE: [edit(*SECOND[STORE])]}.items()}
+    ok(vm_build(app, second))
+    ok(vm(app, "land", second))
+    assert app.subjects()[0].startswith("[success] spec v2")
+    assert "2 run(s), 1 stopped" in runs(app, "--runs", "--feature", "v2")
+    assert (app.repo / ".measurement/metrics.tsv").read_text().splitlines()[-1].split("\t")[9:11] == ["1", "1"]
+    assert json.loads((app.repo / ".measurement/assessment-v2.json").read_text())["runs"]["stopped"] == 1

@@ -217,6 +217,7 @@ def test_shape_flipped_pin_auto_placed_at_owner_task(tmp_path):
     contracts["test_mapping"] = {
         "tests/test_b.py::test_two[chromium]": "src/a.py",  # suffixed pin
     }
+    contracts["smoke_checks"] = {"src/b.py": "python3 -c 'import src.b'"}   # T2's own check (D-288)
     (repo / "scripts" / ".approved" / "contracts.json").write_text(
         json.dumps(contracts))
     plan = _good_plan()

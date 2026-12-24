@@ -67,6 +67,7 @@ class Models:
 
     def __init__(self):
         self.coder, self.em, self.log = {}, [], []
+        self.block, self.blocked, self.over = None, threading.Event(), threading.Event()  # a reply that never comes
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -89,6 +90,11 @@ class Models:
                 user = req["messages"][1]["content"]
                 target = re.search(r"Write EXACTLY one file: (\S+)", user)
                 if target:
+                    if target.group(1) == outer.block:
+                        outer.log.append((outer.block, user))
+                        outer.blocked.set()
+                        outer.over.wait()
+                        return
                     role, queue = target.group(1), outer.coder.get(target.group(1), [])
                     reply = queue.pop(0) if queue else "=== NO CHANGES ==="
                 elif user.strip() == "SMOKE_OK":
@@ -188,8 +194,15 @@ class App:
     def build(self, **env):
         return self.swbp("orchestrate", **env)
 
+    def start_build(self):
+        """The build in its own process group, as a terminal or an SSH session runs it."""
+        return subprocess.Popen([str(self.builder / "scripts/swbp"), "orchestrate", "--app", str(self.repo)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env,
+                                start_new_session=True)
+
     def subjects(self):
         return git(self.repo, "log", "--format=%s").splitlines()
 
     def close(self):
+        self.models.over.set()
         self.models.server.shutdown()
