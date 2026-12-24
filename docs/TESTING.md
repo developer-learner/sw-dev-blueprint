@@ -630,7 +630,7 @@ strong enough. Use critical mutations for the actual failure modes.
 The D-255 review advisory counts distinct changed test families, independent
 of parameter combinations, and never rejects a file on size alone.
 
-## Milestone speed trial (D-295, D-296)
+## Milestone speed trial (D-295 to D-297)
 
 Five Everything features, at least one large. Report only: nothing here can
 accept or stop a milestone. Run from the builder on the host.
@@ -648,7 +648,8 @@ accept or stop a milestone. Run from the builder on the host.
 4. When the CEO accepts the feature, not at `[success]`:
    `python3 scripts/feature_time.py accept --app <app> --name "<feature>"`.
    Use `--spec` when other work was built on the same branch meanwhile.
-5. `python3 scripts/feature_time.py report --app <app>` shows all features.
+5. `python3 scripts/feature_time.py report --app <app>` shows all features:
+   supervisor time, corrective work, pipeline time, and model usage per role.
 
 Both records are in the app's git folder (`swbp-speed/`), shared by its
 worktrees and never committed.

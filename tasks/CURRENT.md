@@ -19,11 +19,11 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-24, milestone speed trial.** Branch `feat/milestone-speed` holds D-293
-to D-296: warnings at the freeze for files no test covers, reuse of the recorded
+**2026-12-24, milestone speed trial.** PR #25 holds D-293
+to D-296, and branch `feat/trial-model-usage` adds model usage (D-297): warnings at the freeze for files no test covers, reuse of the recorded
 full test run, nine-worker comparisons beside finished milestones, and timing
 from request to acceptance. Pending: five Everything features with it, one of
-them large; none has started. The larger dev-vm is coordinated separately. Not
+them large; none has started. Comparisons run on the separate benchmark VM; dev-vm keeps its size for now. Not
 in scope: one command from freeze to landing, and overlapping the final tests
 with the coder.
 

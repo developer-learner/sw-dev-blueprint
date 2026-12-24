@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-297 — 2026-12-24 — Model usage is part of the trial's measurements
+
+The pipeline records tokens and time of every model call (D-282), but in the VM
+copy only, which a cleanup can remove. `vm-sync` now brings that record home with
+the other telemetry, known fields only, and `feature_time.py` reports it per role
+and model. The supervisor's tokens come from its Claude session, subagents
+included. No record shows as `not recorded`, never as zero.
+**Do not suggest:** adding the supervisor's cached input to its new input; it is
+the same conversation read again, and it is billed differently.
+
 ## D-296 — 2026-12-24 — A feature is timed from the request to its acceptance
 
 Milestone reports count one spec at a time, so a feature that needed two more

@@ -55,6 +55,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import authorship
@@ -133,6 +134,36 @@ def merge_runs(path: Path, incoming: Path) -> int:
     if new:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("\n".join(sorted(old + new, key=lambda row: row.split("\t")[0])) + "\n")
+    return len(new)
+
+
+CALL_TEXT = ("ts", "role", "requested_model", "model", "call_id", "outcome", "finish_reason")
+CALL_NUMBERS = ("latency_ms", "prompt_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")
+
+
+def call_rows(text: str) -> list[str]:
+    """The model calls in one llm-telemetry.jsonl (D-282), known fields only."""
+    rows = []
+    for line in text.splitlines():
+        try:
+            call = json.loads(line)
+            datetime.fromisoformat(call["ts"].replace("Z", "+00:00"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        kept = {k: call[k] for k in CALL_TEXT if isinstance(call.get(k), str) and len(call[k]) <= 200}
+        kept |= {k: call[k] for k in CALL_NUMBERS if type(call.get(k)) in (int, float) and call[k] >= 0}
+        if "role" in kept and "outcome" in kept:
+            rows.append(json.dumps(kept, sort_keys=True))
+    return rows
+
+
+def merge_calls(path: Path, incoming: Path) -> int:
+    """Add another copy's model calls to this app's record, once each."""
+    old = call_rows(path.read_text()) if path.is_file() else []
+    new = [row for row in dict.fromkeys(call_rows(incoming.read_text())) if row not in set(old)]
+    if new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(sorted(old + new, key=lambda row: json.loads(row)["ts"])) + "\n")
     return len(new)
 
 
@@ -1121,6 +1152,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="list every recorded run and why it stopped, and write nothing")
     parser.add_argument("--merge-runs", type=Path, metavar="COUNTERS",
                         help="add another copy's recorded runs to this app's record")
+    parser.add_argument("--merge-calls", type=Path, metavar="TELEMETRY",
+                        help="add another copy's recorded model calls to this app's record")
     parser.add_argument(
         "--import-vm", nargs=2, metavar=("FILE", "TIP"),
         help="validate and import a VM-generated assessment JSON bound to TIP",
@@ -1139,6 +1172,10 @@ def main(argv: list[str] | None = None) -> int:
     counters = args.root / ".measurement" / "counters"
     if args.merge_runs:
         print(f"runs: merged {merge_runs(counters, args.merge_runs)} new row(s)")
+        return 0
+    if args.merge_calls:
+        path = args.root / ".measurement" / "llm-telemetry.jsonl"
+        print(f"model calls: merged {merge_calls(path, args.merge_calls)} new row(s)")
         return 0
     if args.runs:
         feature = args.feature.lstrip("vV")
