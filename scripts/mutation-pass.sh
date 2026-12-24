@@ -72,6 +72,9 @@ git -C "$WORK" checkout --quiet --detach "$SOURCE_HEAD"
 
 echo "== source: $REPO_ROOT@$SOURCE_HEAD"
 echo "== baseline suite run (isolated exact-HEAD clone)"
+# A test that every listed fault still fits the code fails on any planted one, so
+# it would report them all as caught. It skips itself when this is set (D-291).
+export SWBP_MUTATION_PASS=1
 set +e
 (cd "$WORK" && PYTHONDONTWRITEBYTECODE=1 bash -c "$SUITE") > "$PASS_TMP/baseline.log" 2>&1
 BASE_RC=$?

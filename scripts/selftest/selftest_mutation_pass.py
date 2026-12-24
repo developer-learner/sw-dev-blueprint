@@ -97,6 +97,29 @@ def test_mutants_run_in_exact_head_clone_and_source_is_unchanged(
     )
 
 
+def test_the_suite_knows_that_faults_are_being_planted(child: Path, tmp_path: Path) -> None:
+    """A check that every listed fault still fits the code fails on any planted
+    one. Left on, it reported every fault as caught (D-291)."""
+    (child / "tests" / "test_list.py").write_text(
+        "import os, unittest\n\n"
+        "class ListTest(unittest.TestCase):\n"
+        "    @unittest.skipIf(os.environ.get('SWBP_MUTATION_PASS'), 'a fault is planted')\n"
+        "    def test_list_fits(self):\n"
+        "        self.assertIn('FLAG = True', open('src/unused.py').read())\n",
+        encoding="utf-8",
+    )
+    _git(child, "add", "-A")
+    _git(child, "-c", "user.name=Mutation Test", "-c", "user.email=mutation@example.invalid",
+         "commit", "-qm", "list check")
+    mutants = tmp_path / "mutants.tsv"
+    mutants.write_text("src/unused.py\tFLAG = True\tFLAG = False\tunused flag\n", encoding="utf-8")
+
+    result = _run(child, mutants, tmp_path / "report.md")
+
+    assert result.returncode == 0, result.stderr
+    assert "total=1 killed=0 survived=1" in result.stdout
+
+
 def test_dirty_green_checkout_cannot_mask_red_head(child: Path, tmp_path: Path) -> None:
     source = child / "src" / "calc.py"
     source.write_text(source.read_text().replace("left + right", "left - right"))
