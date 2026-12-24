@@ -426,8 +426,7 @@ def untested_js_files(contracts: dict, erd_text: str) -> list[str]:
     """Editable JavaScript files of this freeze that no test pins (advisory).
 
     everything v24..v28: `app.js`, the page's wiring file, was gated by a
-    grep smoke check alone, which cannot see a ReferenceError, a duplicate
-    import or a dropped event handler. A file counts as pinned when any
+    grep smoke check alone, which cannot see a dropped event handler. A file counts as pinned when any
     contracts.test_mapping value or ERD-DELTA mapping row names it."""
     no_edit = set(contracts.get("no_edit_files") or [])
     pinned = set((contracts.get("test_mapping") or {}).values())
@@ -451,9 +450,9 @@ def cmd_untested_js(argv: list[str]) -> int:
     erd = Path(argv[1]) if len(argv) > 1 else None
     erd_text = erd.read_text() if erd is not None and erd.is_file() else ""
     for f in untested_js_files(contracts, erd_text):
-        print(f"WARNING (advisory): editable {f} has no pinned test — a grep "
-              f"smoke check cannot catch a ReferenceError, a duplicate import "
-              f"or a dropped event handler; pin a test that loads the page "
+        print(f"WARNING (advisory): editable {f} has no pinned test — the build "
+              f"checks that it parses, imports and names real things (D-290), not "
+              f"that it does the right thing; pin a test that loads the page "
               f"(contracts.test_mapping or the ERD-DELTA mapping)")
     return 0
 

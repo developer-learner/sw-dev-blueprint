@@ -417,6 +417,7 @@ task_no_edit() { echo 0; }
 task_attempt_brief() { echo brief; }
 prefetch_launch() { :; }
 module_gate() { echo "GATE $1"; }
+js_pending_files() { :; }; js_gate() { echo "JS $1"; }
 verify_frozen_modules() { :; }
 finalize_batch() { [ -z "$(find "$ESC_DIR" -name bundle.md)" ] || { echo ESCALATED; exit 2; }; }
 fail_attempt() { set_counter "$1" strikes $(( $(counter "$1" strikes) + 1 )); set_counter "$1" attempts $(( $(counter "$1" attempts) + 1 )); }

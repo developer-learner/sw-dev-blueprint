@@ -83,6 +83,8 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "model", "model output failed schema validation"),
     (re.compile(r"module contract \(D-238\)", re.I),
      "coding", "generated code does not export what the architecture promises"),
+    (re.compile(r"JavaScript check \(D-290\)|module contract \(D-238\)", re.I),
+     "coding", "a generated file does not parse, link or export what it must"),
     # Coding / applier / static checks
     (re.compile(r"apply-edit-blocks|SEARCH/REPLACE|anchor (?:not found|matched \d+|mismatch)|edit[- ]block", re.I),
      "coding", "edit-block mismatch or applier rejection"),

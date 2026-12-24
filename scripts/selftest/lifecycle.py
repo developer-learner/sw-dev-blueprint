@@ -176,7 +176,7 @@ class App:
             body += [f"### T{i} — {path} (replaces)", brief, ""]
         (incoming / "ERD-DELTA.md").write_text("\n".join(body))
         staged = {"erd_version": version, "files": list(files), "changed_files": list(files),
-                  "entry_points": [], "test_mapping": dict(pins or {}), **contracts}
+                  "entry_points": [], **({"test_mapping": pins} if pins else {}), **contracts}
         (incoming / "contracts.json").write_text(json.dumps(staged, indent=2))
         for name, text in (tests or {}).items():
             (incoming / "tests" / name).write_text(text)

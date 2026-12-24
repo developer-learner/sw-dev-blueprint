@@ -1887,6 +1887,43 @@ if sys.argv[1] in modules:
   pass=0; task_catch="module-contract"
   evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
 }
+# js_gate <file>... — D-290: a JavaScript file must parse, import only what
+# exists and name only what is declared (pytest_plugins/swbp_js_check.py). Its
+# smoke check is usually a text search, which sees none of these.
+# A problem older than this milestone is not reported. JS_PENDING names the
+# files it still has to write.
+js_gate() {
+  local file base out rc=0
+  local -a pending=() older=()
+  base=$(git log -1 --format=%H -E --grep='^\[success\] spec v')
+  [ -n "$base" ] || base=$(git log --format=%H -E --grep='^\[refreeze v' | tail -1)
+  while IFS= read -r file; do
+    case "$file" in *.js|*.mjs|*.html|*.htm) older+=("$file") ;; esac
+  done < <([ -z "$base" ] || git ls-tree -r --name-only "$base" -- "${BUILD_DIRS[@]}")
+  rm -rf .cache/js-base; mkdir -p .cache/js-base
+  [ "${#older[@]}" -eq 0 ] || git archive "$base" -- "${older[@]}" | tar -x -C .cache/js-base
+  for file in ${JS_PENDING:-}; do pending+=(--pending "$file"); done
+  out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- python3 -m swbp_js_check --base .cache/js-base \
+    ${pending[@]+"${pending[@]}"} --roots "${BUILD_DIRS[@]}" -- "$@" 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    1) pass=0; task_catch="js-check"
+       evidence="JavaScript check (D-290): $(printf '%s' "$out" | tr '\n' ';' | head -c 900) — if another script provides a name on the page, say so in a /* global name */ comment" ;;
+    3) echo "WARNING (D-290): JavaScript not checked: $out" >&2 ;;
+    *) die "the JavaScript check tooling error: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)" ;;
+  esac
+}
+# plan_files — "<task id> <file>" for every task of the plan.
+plan_files() {
+  python3 -c 'import json; [print(t["id"], t["file"]) for t in json.load(open("tasks/plan.json"))["tasks"]]'
+}
+# js_pending_files <file> — the other files not accepted yet.
+js_pending_files() {
+  local task file
+  while read -r task file; do
+    [ "$(tstat "$task")" = done ] || [ "$file" = "$1" ] || echo "$file"
+  done < <(plan_files)
+}
 # Restored tasks skip the task loop. Recheck the frozen interfaces together
 # before the verdict, including modules whose dependencies changed later.
 verify_frozen_modules() {
@@ -1903,6 +1940,14 @@ print("\n".join(modules))
     module_gate "$file"
     [ "$pass" = "1" ] || die "Frozen module requires TPM review: $evidence"
   done <<< "$files"
+  # Every file is written now, so nothing an import names may be missing.
+  local -a scripts=()
+  while read -r _ file; do
+    case "$file" in *.js|*.mjs) [ ! -f "$file" ] || scripts+=("$file") ;; esac
+  done < <(plan_files)
+  [ "${#scripts[@]}" -gt 0 ] || return 0
+  js_gate "${scripts[@]}"
+  [ "$pass" = "1" ] || die "JavaScript files need TPM review: $evidence"
 }
 # END module gate
 
@@ -3567,6 +3612,8 @@ while :; do
             evidence="lint failed (D-74): $(printf '%s' "$LINT_OUT" | tr '\n' ' ' | head -c 600)"
           fi
           ;;
+        *.js|*.mjs)
+          JS_PENDING="$(js_pending_files "$file")" js_gate "$file" ;;
       esac
     fi
     # D-238: the module's frozen interface, before its tests (cheap, and a
@@ -3701,7 +3748,7 @@ while :; do
   if [ "$DIAG_VERDICT" = transient_or_environmental ] && [ "$previous_sig" = "$fail_sig" ] &&
      [ -n "$previous_evidence" ] && [ "$previous_evidence" = "$evidence" ]; then
     case "$task_catch:$evidence" in
-      lint-changed:*|mypy:*|test-verdict:*AssertionError*)
+      lint-changed:*|js-check:*|mypy:*|test-verdict:*AssertionError*)
         package_escalation "repeated-failure" "$id" "$evidence" "$DIAG_FILE"
         set_tstat "$id" escalated
         continue ;;

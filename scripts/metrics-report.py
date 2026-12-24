@@ -33,6 +33,11 @@ pipeline had already declared done ("" when there is no previous success).
 project's legacy pin does not list as known failures ("" when the project
 has no legacy pin, D-212).
 
+D-289 columns, from the committed prompts (authorship.py): files accepted on the
+first attempt / files written, apart for code the coder wrote on its own, code
+its brief partly gave, and code its brief supplied. Supplied code is no evidence
+of what the coder can write, so the three are never added up.
+
 Appends one TSV row per milestone to .measurement/metrics.tsv (idempotent: a
 milestone+feature already recorded is skipped). With --evidence it prints the
 same numbers WITHOUT writing anything — the measured-evidence block a D-115
@@ -52,10 +57,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+import authorship
+
 COLS = [
     "milestone", "date", "feature", "gate_hours", "selftest_count",
     "selftest_s", "em_calls", "em_waste", "flakes", "success_runs",
     "retry_runs", "human_edits", "post_success_fixes", "legacy_regressions",
+    "coded_independent", "coded_guided", "coded_supplied",
 ]
 PIPELINE_ROLES = {"em", "coder", "tpm", "pipeline"}
 METRICS_REL = Path(".measurement") / "metrics.tsv"
@@ -402,14 +410,15 @@ def _accepted_tasks_for_spec(
     return accepted, milestone_succeeded
 
 
-def first_attempt_coder_stats(
+def first_attempt_stats(
     root: Path,
     milestone: str,
     start: str,
     spec: int | None,
     accepted_tasks: set[str],
 ) -> dict[str, object]:
-    """Track first-attempt coder success, requiring positive acceptance evidence."""
+    """Tasks accepted on the first attempt, requiring positive acceptance evidence.
+    Not a measure of the coder: see coding_stats (D-289)."""
     attempts_by_task: dict[str, set[tuple[int, int]]] = {}
     archive = root / ".coder-archive"
     if archive.is_dir() and spec is not None:
@@ -447,6 +456,13 @@ def first_attempt_coder_stats(
         "first_attempt_passed": first_passed,
         "rate": rate,
     }
+
+
+def coding_stats(root: Path, milestone: str, accepted: set[str] | None = None) -> dict[str, object]:
+    """Who wrote each file since the previous success (D-289)."""
+    prev, start = milestone_window(root, milestone)
+    base = prev or start
+    return authorship.summary(authorship.files_written(root, f"{base}..{milestone}") if base else [], accepted)
 
 
 def em_intervention_stats(
@@ -840,7 +856,8 @@ def compute_assessment(
     prev, start = milestone_window(root, milestone)
 
     accepted_tasks, milestone_succeeded = _accepted_tasks_for_spec(root, milestone, start, spec)
-    coder = first_attempt_coder_stats(root, milestone, start, spec, accepted_tasks)
+    acceptance = first_attempt_stats(root, milestone, start, spec, accepted_tasks)
+    coding = coding_stats(root, milestone, None if milestone_succeeded else accepted_tasks)
     tpm = tpm_corrective_stats(root, milestone, prev)
     tpm_count = int(tpm["count"])  # type: ignore[arg-type]
     em = em_intervention_stats(archive, spec, accepted_tasks, milestone_succeeded, tpm_count)
@@ -867,7 +884,10 @@ def compute_assessment(
         "milestone_sha": full_sha,
         "date": date,
         "feature": f"v{feature}" if feature else "",
-        "first_attempt_coder_success": coder,
+        # Every accepted task, whoever wrote the code: how well the pipeline runs.
+        "first_attempt_acceptance": acceptance,
+        # What the coder itself can do is only in "independent" and "guided".
+        "coding": coding,
         "em_interventions": {
             "total": em["total"],
             "response_valid": em["response_valid"],
@@ -995,6 +1015,7 @@ def compute(root: Path, milestone: str, feature_override: str) -> dict[str, str]
     selftest_count, selftest_s = selftest_stats(timings_for_spec(meas_dir, spec))
     em_calls, em_waste = em_outcomes(archive, spec, prev_spec)
     human_edits, post_success_fixes = intervention_counts(root, milestone)
+    coding = coding_stats(root, milestone)
 
     return {
         "milestone": short,
@@ -1011,6 +1032,8 @@ def compute(root: Path, milestone: str, feature_override: str) -> dict[str, str]
         "human_edits": human_edits,
         "post_success_fixes": post_success_fixes,
         "legacy_regressions": legacy_regressions(meas_dir, feature),
+        **{f"coded_{kind}": f"{coding[kind]['first_attempt_accepted']}/{coding[kind]['files']}"
+           for kind in ("independent", "guided", "supplied")},
     }
 
 
@@ -1028,6 +1051,9 @@ def evidence_block(row: dict[str, str]) -> str:
         f"  human_edits={row['human_edits']}  "
         f"post_success_fixes={row['post_success_fixes'] or 'n/a'}  "
         f"legacy_regressions={row['legacy_regressions'] or 'n/a'}\n"
+        f"  accepted on the first attempt / files written: "
+        f"independent {row['coded_independent']}, guided {row['coded_guided']}, "
+        f"supplied by the brief {row['coded_supplied']} (not coder evidence)\n"
     )
 
 
