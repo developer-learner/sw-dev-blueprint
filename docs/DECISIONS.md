@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-295 — 2026-12-24 — Parallel test workers run beside finished milestones, for comparison only
+
+Nine workers ran Everything's suite about seven times faster, 122 of 122 cycles
+clean, on one app version. That is no proof for the next version. For five
+Everything milestones `scripts/parallel_compare.py run` repeats the suite after
+the milestone was accepted, with one worker and with nine, on clones in a VM. It
+agrees only when both ran exactly the tests the milestone ran, once each, with
+equal outcomes. No pipeline script calls it or reads it. It refuses to start
+beside a build and stops when one starts. Nine workers need 16 processors;
+enlarging dev-vm is a separate decision, and another VM can be named meanwhile.
+**Do not suggest:** using a comparison as readiness evidence, or accepting a
+milestone from the parallel run. Turning it on needs a CEO decision.
+
 ## D-294 — 2026-12-24 — The pipeline's full test run is reused, not repeated
 
 Readiness (D-247, D-279) already proves which commit the whole suite passed on,
