@@ -37,6 +37,21 @@ import sys
 from pathlib import Path
 
 
+# contracts.json rules that belong to one inventory file. A later freeze lists
+# other files, so each DELTA keeps its own copy (D-288).
+PER_FILE_RULES = ("smoke_checks", "no_edit_files", "prototype_refs", "modules")
+
+
+def file_rules(contracts: dict) -> dict[str, object]:
+    files = set(contracts.get("files", []))
+    rules: dict[str, object] = {}
+    for key in PER_FILE_RULES:
+        value = contracts.get(key) or {}
+        rules[key] = ([f for f in value if f in files] if isinstance(value, list)
+                      else {f: v for f, v in value.items() if f in files})
+    return rules
+
+
 def family_of(node_id: str) -> str:
     """The stable family of a test node-id: module-prefix + bare test name,
     parametrization stripped. Matches validate-plan.py's _id_family."""
@@ -502,9 +517,11 @@ def main(argv: list[str]) -> int:
         contracts = json.load(open("scripts/.approved/contracts.json"))
         declared_files = [f for f in contracts.get("changed_files", []) if f]
     inventory_files: list[str] = []
+    rules: dict[str, object] = {}
     if contracts_staged:
         contracts = json.load(open("scripts/.approved/contracts.json"))
         inventory_files = [f for f in contracts.get("files", []) if f]
+        rules = file_rules(contracts)
 
     delta = {
         "changed_contract_ids": _lines(".pipeline-state/refreeze-changed-contracts"),
@@ -515,6 +532,7 @@ def main(argv: list[str]) -> int:
         "changed_tests_granularity": "function",
         "changed_files": declared_files,
         "inventory_files": inventory_files,
+        "file_rules": rules,
     }
     with open(f"scripts/.approved/DELTA-v{new_v}.json", "w") as f:
         json.dump(delta, f, indent=2)

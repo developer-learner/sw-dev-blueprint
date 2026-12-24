@@ -404,6 +404,35 @@ def active_inventory_files(
     return ordered
 
 
+def active_contracts(contracts: dict, delta_paths: list[Path]) -> dict:
+    """The frozen contracts with every active file's own rules (D-288).
+
+    contracts.json holds per-file rules (refreeze_delta.PER_FILE_RULES) only for
+    the newest freeze's files. A correction frozen mid-build replaces that list,
+    so the unfinished files of the earlier freeze lost their smoke check, edit
+    lock, promised exports and prototype. Each DELTA keeps its own rules; a file
+    follows the newest active freeze that lists it, and contracts.json for its
+    own files."""
+    merged = dict(contracts)
+    seen = set(contracts.get("files", []))
+    for path in reversed(delta_paths):
+        delta = load_json(path, "active milestone delta")
+        earlier = [f for f in delta.get("inventory_files", []) if f not in seen]
+        seen.update(earlier)
+        for key, kept in delta.get("file_rules", {}).items():
+            if not any(f in kept for f in earlier):
+                continue
+            if isinstance(kept, list):
+                merged[key] = [*merged.get(key, []), *(f for f in earlier if f in kept)]
+            else:
+                merged[key] = {**merged.get(key, {}), **{f: kept[f] for f in earlier if f in kept}}
+    return merged
+
+
+def load_active_contracts() -> dict:
+    return active_contracts(load_json(CONTRACTS, "frozen contracts"), active_delta_paths())
+
+
 def _delta_version(path: Path) -> int | None:
     match = re.search(r"DELTA-v(\d+)\.json$", path.name)
     return int(match.group(1)) if match else None
@@ -783,6 +812,7 @@ def validate():
     errs.extend(_module_contract_errors(contracts))
     errs.extend(_boundary_errors(contracts, frozen_nodeids))
     errs.extend(_host_check_errors(contracts))
+    contracts = active_contracts(contracts, delta_paths)
     deltas = [load_json(path, "active milestone delta") for path in delta_paths]
     runnable = runnable_milestone_ids(deltas, contracts, set(frozen_nodeids))
     if not tasks:
@@ -3144,6 +3174,20 @@ def open_milestone_deltas(version=None):
     return [p for p in paths if p.is_file()]
 
 
+def warn_uncheckable_files(contracts, version):
+    """Name each active file no frozen test and no smoke check can accept, files
+    an earlier freeze of this milestone left unfinished included (D-288)."""
+    paths = open_milestone_deltas(version)
+    merged = active_contracts(contracts, paths)
+    owners = synthesis_ownership(
+        [load_json(path, "open milestone delta") for path in paths], merged,
+        active_erd_delta_texts(paths), set(NODEIDS.read_text().splitlines()))
+    for f in active_inventory_files(paths, merged):
+        if f not in merged.get("smoke_checks", {}) and f not in owners.values():
+            print(f"WARNING: {f} is part of this milestone and has no check of its own. Pin a "
+                  "test to it or stage a smoke check, or planning may stop.", file=sys.stderr)
+
+
 def preview_ownership(delta, contracts, current, version, body, runtime_only=False):
     paths = open_milestone_deltas(version)
     history = active_erd_delta_texts(paths) if paths else []
@@ -3464,7 +3508,7 @@ def cmd_subtree_scope(prior_path, delta_paths):
             contract_changed = True
     # A new predecessor can move an acceptance-only task into the affected
     # subtree. Resolve the frozen graph by path, never by its local T labels.
-    locked = set(contracts.get("no_edit_files", []))
+    locked = set(active_contracts(contracts, [Path(p) for p in delta_paths]).get("no_edit_files", []))
     new_owners = set(inventory) - prior_files
     if new_owners and locked & prior_files:
         for path in delta_paths:
@@ -4021,6 +4065,30 @@ def cmd_repair_contracts(plan_path=None):
             print(f"contract-repair: {tid} dropped {dropped}")
 
 
+def accept_plan():
+    """Judge the plan that will be built: the one with the gate's own test
+    placement applied (D-288). Placement can leave a task with no check, so a
+    plan judged before it passed, was committed as validated, and was refused by
+    every later reader. Returns the placement notes. A refused plan is left as
+    the EM wrote it."""
+    original = PLAN.read_text() if PLAN.exists() else ""
+    placed = []
+    plan, _ = validate()
+    try:
+        while AUTO_PLACED:
+            if len(placed) > len(plan["tasks"]) * 10:
+                fail(["the gate's test placement does not settle"])
+            placed += AUTO_PLACED
+            PLAN.write_text(json.dumps(plan, indent=2) + "\n")
+            plan, _ = validate()
+    except SystemExit:
+        PLAN.write_text(original)
+        print("PLAN GATE FAIL: the errors above are about the plan after the gate "
+              f"placed its tests: {'; '.join(placed)}", file=sys.stderr)
+        raise
+    return placed
+
+
 def main(argv):
     if argv == ["--check-boundaries"]:
         contracts = load_json(CONTRACTS, "contracts")
@@ -4038,12 +4106,16 @@ def main(argv):
         snapshot = APPROVED / f"ERD-DELTA-v{version}.md"
         preview_ownership(delta, contracts, set(NODEIDS.read_text().splitlines()),
                           version - 1, snapshot.read_text() if snapshot.exists() else "", True)
+        warn_uncheckable_files(contracts, version)
         return
     if argv[:1] == ["--preview-synthesis-pins"]:
         preview_synthesis_pins(*argv[1:])
         return
+    if argv == ["--active-contracts"]:
+        print(json.dumps(load_active_contracts(), indent=2))
+        return
     if not argv:
-        plan, _ = validate()
+        placed = accept_plan()
         print("plan ok")
         if AUTO_REGRESSION:
             print(
@@ -4051,12 +4123,11 @@ def main(argv):
                 f"node-id(s) auto-assigned to regression (final full-suite "
                 f"acceptance, D-57)", file=sys.stderr,
             )
-        if AUTO_PLACED:
-            PLAN.write_text(json.dumps(plan, indent=2) + "\n")
+        if placed:
             print(
                 "validate-plan: gate-owned placement (test_mapping/D-64/"
                 f"D-131) — node-ids moved to their acceptance task: "
-                f"{'; '.join(AUTO_PLACED)}",
+                f"{'; '.join(placed)}",
                 file=sys.stderr,
             )
         return
@@ -4086,8 +4157,7 @@ def main(argv):
         elif field in ("file", "brief"):
             print(task[field])
         elif field == "smoke_check":
-            c = load_json(CONTRACTS, "frozen contracts")
-            print(c.get("smoke_checks", {}).get(task["file"], ""))
+            print(load_active_contracts().get("smoke_checks", {}).get(task["file"], ""))
         else:
             fail([f"unknown field: {field}"])
         return

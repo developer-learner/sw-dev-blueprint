@@ -417,3 +417,82 @@ def test_a_one_file_repair_follows_a_new_dependency(app):
     r = vp(app, "--construct-one-file", ".pipeline-state/prior.json",
            ".pipeline-state/scope.json", *deltas(2, 3), versions=(2, 3))
     assert json.loads(r.stdout)["tasks"][0]["depends_on"] == ["T1", "T2"]
+
+
+# --- D-288: files an earlier freeze of the milestone left unfinished ---------
+
+RULES = {"smoke_checks": {PAGE: "grep -q old src/static/app.js", STORE: "grep -q keys src/static/sync-keystore.js"},
+         "no_edit_files": [SW], "prototype_refs": {STORE: "keys.html"},
+         "modules": {STORE: {"exports": ["readKeys"]}}}
+
+
+def correction(app):
+    """v2 leaves four files unfinished; v3 corrects PAGE only."""
+    delta = app / deltas(2)[0]
+    delta.write_text(json.dumps({**json.loads(delta.read_text()), "file_rules": RULES}))
+    contracts(app, files=[PAGE], smoke_checks={PAGE: "grep -q new src/static/app.js"})
+    freeze(app, 3, erd({PAGE: "Correct it."}, dag={}, pins={}), [PAGE], tests=[TESTS[PAGE]])
+    delta = app / deltas(3)[0]
+    delta.write_text(json.dumps({**json.loads(delta.read_text()), "inventory_files": [PAGE], "file_rules": {}}))
+
+
+def test_unfinished_files_keep_the_rules_they_were_frozen_with(app):
+    correction(app)
+    active = json.loads(vp(app, "--active-contracts", versions=(2, 3)).stdout)
+    assert active["smoke_checks"] == {PAGE: "grep -q new src/static/app.js", STORE: RULES["smoke_checks"][STORE]}
+    assert (active["no_edit_files"], active["prototype_refs"], active["modules"]) == (
+        [SW], RULES["prototype_refs"], RULES["modules"])
+    # Once v2 is finished, only the newest contracts count.
+    assert json.loads(vp(app, "--active-contracts", versions=(3,)).stdout)["smoke_checks"] == {
+        PAGE: "grep -q new src/static/app.js"}
+
+
+def test_the_task_and_the_lock_follow_the_active_rules(app):
+    correction(app)
+    set_plan(app, 3)
+    show = lambda task: vp(app, "--task", task, "--field", "smoke_check", versions=(2, 3)).stdout.strip()
+    assert (show("T1"), show("T2")) == ("grep -q new src/static/app.js", RULES["smoke_checks"][STORE])
+    # The lock on sw.js was frozen with v2 and still keeps it out of the rework.
+    set_plan(app, path=".pipeline-state/prior.json")
+    freeze(app, 3, erd({CLIENT: "Retry."}, dag={}, pins={}, labels=(CLIENT,)), [CLIENT])
+    delta = app / deltas(3)[0]
+    delta.write_text(json.dumps({**json.loads(delta.read_text()), "changed_tests": [],
+                                 "inventory_files": [CLIENT]}))
+    contracts(app, files=[CLIENT])
+    old = json.loads((app / deltas(2)[0]).read_text())
+    (app / deltas(2)[0]).write_text(json.dumps({**old, "changed_files": [], "changed_tests": []}))
+    assert SW not in [t["file"] for t in scope(app, 2, 3)["reemit"]]
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_an_accepted_plan_is_accepted_again(app, checked):
+    """The gate moves browser tests to the final task. The plan it calls ok is
+    the moved one; a plan the move leaves without a check is refused at once."""
+    freeze(app, 2, erd(pins={}), FILES)
+    contracts(app, smoke_checks={f: "true" for f in FILES[:3]} if checked else {})
+    set_plan(app)
+    plan = app / "tasks/plan.json"
+    before = plan.read_text()
+    first = vp(app, ok=False)
+    if checked:
+        assert first.returncode == 0 and "node-ids moved" in first.stderr
+        assert plan_of(app)[SW]["tests"] == sorted(TESTS.values()) and plan_of(app)[PAGE]["tests"] == []
+        settled = plan.read_text()
+        assert vp(app).stdout == "plan ok\n" and plan.read_text() == settled
+    else:
+        assert first.returncode == 1 and "plan ok" not in first.stdout
+        assert "no mapped tests and no smoke_check" in first.stderr and "after the gate placed" in first.stderr
+        assert plan.read_text() == before
+
+
+def test_the_freeze_names_unfinished_files_without_a_check(app):
+    correction(app)
+    (app / ".pipeline-completions.json").write_text('{"specs": {"1": {}}}')
+    warned = vp(app, "--preview-collected-pins", "3", versions=(2, 3)).stderr
+    assert f"{CLIENT} is part of this milestone and has no check" not in warned     # pinned in v2
+    freeze(app, 2, erd(pins={PAGE: TESTS[PAGE]}), FILES)
+    old = json.loads((app / deltas(2)[0]).read_text())
+    (app / deltas(2)[0]).write_text(json.dumps({**old, "file_rules": RULES}))
+    warned = vp(app, "--preview-collected-pins", "3", versions=(2, 3)).stderr
+    assert f"{CLIENT} is part of this milestone and has no check" in warned
+    assert STORE + " is part" not in warned and PAGE + " is part" not in warned

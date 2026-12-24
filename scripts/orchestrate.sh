@@ -1107,6 +1107,14 @@ if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
 fi
 export SWBP_ACTIVE_DELTA_FILES
 # END D-113 active-delta range
+# D-288: contracts.json keeps per-file rules only for the newest freeze's files.
+# Everything that judges or protects a file reads this view, which also holds the
+# rules of files an earlier freeze of this milestone left unfinished.
+if [ -f "$APPROVED/contracts.json" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --active-contracts > "$STATE_DIR/active-contracts.json" \
+    || die "could not assemble the active milestone's contracts"
+  export SWBP_ACTIVE_CONTRACTS="$STATE_DIR/active-contracts.json"
+fi
 
 # D-140/D-166: planning preserves every freeze's immutable instruction slice
 # in the active D-113 range, never only the newest ERD-DELTA.md. The validator
@@ -1141,7 +1149,7 @@ export SWBP_CONTRACT_FILES
 # inventory. DRIFT/SPEC-DEFECT consults still keep the full standing file.
 CONTRACTS_DELTA="$STATE_DIR/contracts-delta.json"
 if [ -f "$APPROVED/contracts.json" ] \
-  && python3 "$PLANE_DIR/scripts/contracts-delta.py" "$APPROVED/contracts.json" \
+  && python3 "$PLANE_DIR/scripts/contracts-delta.py" "${SWBP_ACTIVE_CONTRACTS:-$APPROVED/contracts.json}" \
        > "$CONTRACTS_DELTA" 2>/dev/null; then
   echo "  contracts context: generated active-milestone slice ($(wc -c < "$CONTRACTS_DELTA" | tr -d ' ') bytes, vs $(wc -c < "$APPROVED/contracts.json" | tr -d ' ') in contracts.json)"
 else
@@ -1376,7 +1384,7 @@ task_no_edit() {
   # lives in frozen contracts.no_edit_files (human-approved at refreeze), so
   # the skipped file's provenance is the spec, not luck. Acceptance
   # (mapped tests + smoke_check) still runs in full.
-  no_edit=$(python3 -c "import json,sys; c=json.load(open('scripts/.approved/contracts.json')); print(1 if sys.argv[1] in c.get('no_edit_files', []) else 0)" "$file")
+  no_edit=$(python3 -c "import json,sys; c=json.load(open(sys.argv[2])); print(1 if sys.argv[1] in c.get('no_edit_files', []) else 0)" "$file" "${SWBP_ACTIVE_CONTRACTS:-scripts/.approved/contracts.json}")
   if [ "$no_edit" = "1" ]; then
     printf '1 frozen contracts.no_edit_files'
     return 0
@@ -1657,12 +1665,12 @@ PYIFACE
 prototype_context() {
   local file="$1" approved="${APPROVED:-scripts/.approved}"
   [ -f "$approved/contracts.json" ] || return 0
-  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" <<'PYPROTO'
+  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" "${SWBP_ACTIVE_CONTRACTS:-$approved/contracts.json}" <<'PYPROTO'
 import json, sys
 from pathlib import Path
 file, approved, budget = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
 try:
-    refs = json.loads((approved / "contracts.json").read_text()).get("prototype_refs") or {}
+    refs = json.loads(Path(sys.argv[4]).read_text()).get("prototype_refs") or {}
 except (OSError, json.JSONDecodeError):
     sys.exit(0)
 for ref in refs.get(file, []):
@@ -1820,8 +1828,8 @@ smoke_gate() {
 module_gate() {
   local file="$1" contracted actual rc
   contracted=$(python3 -c '
-import json, sys
-modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+import json, os, sys
+modules = json.load(open(os.environ.get("SWBP_ACTIVE_CONTRACTS") or "scripts/.approved/contracts.json")).get("modules", {})
 if not isinstance(modules, dict):
     raise ValueError("invalid modules")
 if sys.argv[1] in modules:
@@ -1861,8 +1869,8 @@ if sys.argv[1] in modules:
 verify_frozen_modules() {
   local files file pass=1 evidence="" task_catch=""
   files=$(python3 -c '
-import json
-modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+import json, os
+modules = json.load(open(os.environ.get("SWBP_ACTIVE_CONTRACTS") or "scripts/.approved/contracts.json")).get("modules", {})
 if not isinstance(modules, dict):
     raise ValueError("invalid modules")
 print("\n".join(modules))
@@ -3099,7 +3107,7 @@ warn_undelivered_instructions() {
   local revised
   revised=$(revised_instruction_files) || return 1
   [ -n "$revised" ] || return 0
-  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "$APPROVED/contracts.json" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
+  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "${SWBP_ACTIVE_CONTRACTS:-$APPROVED/contracts.json}" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
 import json, os, sys
 contracts, plan, *revised = sys.argv[1:]
 affected = os.environ["AFFECTED_IDS"].split()
@@ -3387,7 +3395,7 @@ while :; do
   while IFS= read -r line; do
     [ -n "$line" ] && mapped+=("$line")
   done <<< "$mapped_out"
-  smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
+  smoke=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)
   strikes=$(counter "$id" strikes)
   recheck_stamp=""
   if [ -f "$TASK_STATE/$id.recheck" ]; then
