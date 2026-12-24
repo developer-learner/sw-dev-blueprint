@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-294 — 2026-12-24 — The pipeline's full test run is reused, not repeated
+
+Readiness (D-247, D-279) already proves which commit the whole suite passed on,
+and all seven Everything milestones v163 to v169 left such a record. `vm-sync
+land` now prints whether it still covers the landed commit, and the guides say
+to rely on it. Nothing about readiness changed: only `ready` allows reuse, and
+host checks, critical tests, device checks and CI stay required.
+**Do not suggest:** treating `stale` or `full-run-needed` as good enough because
+the change looks small.
+
 ## D-293 — 2026-12-24 — The freeze names files no test was ever pinned to
 
 The untested-JavaScript advisory warned at Everything v142 and was overlooked:

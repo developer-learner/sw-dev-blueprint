@@ -475,6 +475,16 @@ verdict replaces the previous receipt. A failed initial verdict stays visible
 even if triage accepts a flake. A missing or interrupted record, an unmatched
 success commit or a dirty working tree cannot yield ready.
 
+**Reuse the recorded full run (D-294).** `vm-sync land` prints whether the
+pipeline's full run covers the landed commit; the command above says the same at
+any time.
+- `ready`: do not run the whole suite again, before the next freeze or after a
+  landing. Before a freeze, run only the new tests and those of files you touch.
+- anything else: get a new full run through the pipeline (`--full-suite`), so
+  that the result is recorded. A bare `pytest` proves it to nobody.
+Reuse replaces a repeated suite only. Host checks, device checks, critical
+tests, the freeze's own red check and CI stay as they are.
+
 After a required host check actually runs, engineering records its result
 with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).
 Use the ID from the frozen `host_checks` list. This records a human report,

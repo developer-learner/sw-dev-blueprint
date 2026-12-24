@@ -220,6 +220,19 @@ PYSPEC
   rm -f "$tmp"
 }
 
+# D-294: say at the moment of landing whether the pipeline's own full test run
+# is still valid evidence, so nobody repeats the suite to find out. Report only.
+report_evidence() {
+  local line
+  [ -f "$PROJECT/.swbp" ] && [ -f "$PROJECT/.measurement/readiness.json" ] || return 0
+  line="$("$HERE/swbp" readiness --app "$PROJECT" 2>/dev/null | head -1)" || true
+  case "$line" in
+    "") echo "vm-sync: full-run evidence could not be read; see docs/TESTING.md" ;;
+    ready*) echo "vm-sync: full-run evidence: $line. It covers this commit: reuse it, do not run the full suite again (D-294)" ;;
+    *) echo "vm-sync: full-run evidence: $line" ;;
+  esac
+}
+
 valid_run() {
   case "$1" in ""|*[!A-Za-z0-9._-]*|.*) die "invalid run id: $1" ;; esac
   [ -f "$RECORDS/$1" ] || die "no host record of run $1 for $NAME"
@@ -321,6 +334,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     pull_readiness "$WS" "$tip" || echo "vm-sync: readiness unavailable" >&2
     pull_assessment "$WS" "$tip" || echo "vm-sync: assessment unavailable" >&2
     sed -i.bak "s/^state=.*/state=landed $tip/" "$RECORDS/$RUN" && rm -f "$RECORDS/$RUN.bak"
+    report_evidence
     ;;
 
   list)

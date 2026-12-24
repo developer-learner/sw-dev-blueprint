@@ -32,6 +32,7 @@ times a script has failed.
    engineering iterations. Record the command, result and tested revision.
 2. **Exit 0** — run `scripts/swbp readiness --app <app> -- --require-ready` (D-251, docs/TESTING.md). Stop handoff on any nonzero exit. Resolve missing evidence and offer acceptance only after a clean full run on the current
    candidate. A scoped pass or accepted flake alone is insufficient.
+   Once it says `ready`, reuse that run instead of repeating the suite (D-294).
    Have engineering investigate unreliable tests. Give the CEO the app
    link or launch steps and a short real-world task from the frozen PRD.
 3. **Exit 2** — preserve the briefing at
