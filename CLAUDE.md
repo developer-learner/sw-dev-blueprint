@@ -68,6 +68,8 @@ Testing:      pytest
 │   │                         # contract slicing/merging + shared artifact helpers
 │   ├── completion-ledger.py / flake-ledger.py / metrics-report.py
 │   │                         # durable cross-run bookkeeping (.measurement/, D-108/D-111/D-126)
+│   ├── feature_time.py / parallel_compare.py
+│   │                         # speed trial: request-to-acceptance time, parallel-test comparison (report only, D-295/D-296)
 │   ├── regen-manifest.sh / doc-consistency.sh
 │   │                         # builder manifest repair + doc guard (the fleet-sync scripts retired at stage F, D-218)
 │   ├── tpm-pack.sh / tpm-unpack.sh / tpm-view.sh / tpm-agent.sh (+ *-settings.json)

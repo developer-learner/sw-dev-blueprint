@@ -21,6 +21,57 @@
 
 ## Decisions
 
+## D-296 — 2026-12-24 — A feature is timed from the request to its acceptance
+
+Milestone reports count one spec at a time, so a feature that needed two more
+specs after its first `[success]` looked like three clean milestones (Everything
+v166 to v168). `scripts/feature_time.py` opens at the business request and closes
+at the CEO's acceptance; every spec between belongs to the feature. It splits
+that time into pipeline, supervisor, background and waiting, and reports rework
+and duplicate tests apart. Time no session covers is `not recorded`, never zero.
+Freezes after the first count as corrective unless they carry
+`Swbp-Refreeze-Kind: planned_progression` (`SWBP_REFREEZE_KIND=planned_progression`).
+Tests the supervisor starts through a script of another name count as its other
+commands, and changes not committed yet cannot be seen when judging a repeat.
+**Do not suggest:** comparing these minutes with the 16.6-minute average of
+2026-12-23. That average was per milestone and started at the last message.
+
+## D-295 — 2026-12-24 — Parallel test workers run beside finished milestones, for comparison only
+
+Nine workers ran Everything's suite about seven times faster, 122 of 122 cycles
+clean, on one app version. That is no proof for the next version. For five
+Everything milestones `scripts/parallel_compare.py run` repeats the suite after
+the milestone was accepted, with one worker and with nine, on clones in a VM. It
+agrees only when both ran exactly the tests the milestone ran, once each, with
+equal outcomes. No pipeline script calls it or reads it. It refuses to start
+beside a build and stops when one starts. Nine workers need 16 processors;
+enlarging dev-vm is a separate decision, and another VM can be named meanwhile.
+**Do not suggest:** using a comparison as readiness evidence, or accepting a
+milestone from the parallel run. Turning it on needs a CEO decision.
+
+## D-294 — 2026-12-24 — The pipeline's full test run is reused, not repeated
+
+Readiness (D-247, D-279) already proves which commit the whole suite passed on,
+and all seven Everything milestones v163 to v169 left such a record. `vm-sync
+land` now prints whether it still covers the landed commit, and the guides say
+to rely on it. Nothing about readiness changed: only `ready` allows reuse, and
+host checks, critical tests, device checks and CI stay required.
+**Do not suggest:** treating `stale` or `full-run-needed` as good enough because
+the change looks small.
+
+## D-293 — 2026-12-24 — The freeze names files no test was ever pinned to
+
+The untested-JavaScript advisory warned at Everything v142 and was overlooked:
+seven similar lines among the preflight output, three of them for files older
+tests cover. Four new modules had no test at all, 53 of 58 pinned tests sat on
+`sync-sheet.js`, and seven more freezes followed. The advisory now knows the
+owners of earlier freezes (D-273), covers Python too, names a file that holds
+most tests while another has none, and is repeated after the freeze. It stays
+advisory. Replayed on 146 Everything freezes it warns on 12: v24 to v26, v142 to
+v149 and v166, whose two named files v167 then had to correct. It does not find
+a brief that is wrong but tested, as at Vortex v62 to v66.
+**Do not suggest:** blocking a freeze on it without a CEO decision.
+
 ## D-292 — 2026-12-24 — The type-check cache follows the app's source folders
 
 A green type check is reused while nothing it read has changed (D-142), but only

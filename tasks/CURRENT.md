@@ -19,6 +19,14 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**2026-12-24, milestone speed trial.** Branch `feat/milestone-speed` holds D-293
+to D-296: warnings at the freeze for files no test covers, reuse of the recorded
+full test run, nine-worker comparisons beside finished milestones, and timing
+from request to acceptance. Pending: five Everything features with it, one of
+them large; none has started. The larger dev-vm is coordinated separately. Not
+in scope: one command from freeze to landing, and overlapping the final tests
+with the coder.
+
 **2026-12-24, audit corrections.** Merged in PR #23 (`7cfe5ca`). It holds D-288 to
 D-292: corrections frozen mid-build, a record of every run, authorship in the
 reports, a JavaScript check, and removal of the VM recovery tool, and a

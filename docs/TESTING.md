@@ -208,11 +208,16 @@ aliases under configured build roots. It checks all matching files if
 roots share an import name. Dynamic loading can still hide dependencies.
 Use `--full-suite` for broader regression coverage.
 
-At freeze time, `refreeze.sh` prints an advisory warning for every editable
-`.js` file in `changed_files` that no test pins (`contracts.test_mapping` or
-the ERD-DELTA mapping). A grep smoke check on a wiring file such as `app.js`
-cannot see a load-time `ReferenceError`, a duplicate import or a dropped
-event handler. The warning never blocks the freeze.
+At freeze time, `refreeze.sh` prints advisory warnings (D-293) for the `.js`,
+`.mjs` and `.py` files in `changed_files`, and repeats them after the freeze:
+- no test was ever pinned to the file, now or in an earlier freeze. A smoke check
+  or parse check cannot see that it does the wrong thing, so the fault shows up
+  in another file's tests or in review;
+- one file owns seven or more and most of the pinned tests while another has none;
+- only tests of earlier freezes cover a JavaScript file, so nothing new checks
+  this change. Often fine.
+They never block the freeze. Fix the first two before building: pin a test to
+each named file in `contracts.test_mapping` or the ERD-DELTA mapping.
 
 Acceptance runs load a read-only builder plugin, `swbp_page_errors`
 (D-232). For every test that uses Playwright's `page`, it records the
@@ -470,6 +475,16 @@ verdict replaces the previous receipt. A failed initial verdict stays visible
 even if triage accepts a flake. A missing or interrupted record, an unmatched
 success commit or a dirty working tree cannot yield ready.
 
+**Reuse the recorded full run (D-294).** `vm-sync land` prints whether the
+pipeline's full run covers the landed commit; the command above says the same at
+any time.
+- `ready`: do not run the whole suite again, before the next freeze or after a
+  landing. Before a freeze, run only the new tests and those of files you touch.
+- anything else: get a new full run through the pipeline (`--full-suite`), so
+  that the result is recorded. A bare `pytest` proves it to nobody.
+Reuse replaces a repeated suite only. Host checks, device checks, critical
+tests, the freeze's own red check and CI stay as they are.
+
 After a required host check actually runs, engineering records its result
 with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).
 Use the ID from the frozen `host_checks` list. This records a human report,
@@ -614,3 +629,26 @@ ownership. It cannot infer a missing requirement or prove an assertion is
 strong enough. Use critical mutations for the actual failure modes.
 The D-255 review advisory counts distinct changed test families, independent
 of parameter combinations, and never rejects a file on size alone.
+
+## Milestone speed trial (D-295, D-296)
+
+Five Everything features, at least one large. Report only: nothing here can
+accept or stop a milestone. Run from the builder on the host.
+
+1. When the CEO asks for the feature:
+   `python3 scripts/feature_time.py start --app <app> --name "<feature>" --at <time of the request>`.
+   Add `--large` for the large one. The current Claude session is noted; name
+   others with `--session`.
+2. Build as usual. A planned second part is frozen with
+   `SWBP_REFREEZE_KIND=planned_progression`; any other later freeze counts as corrective.
+3. After each landing, in the background (about four minutes, no model):
+   `python3 scripts/parallel_compare.py run --app <app> --vm <VM with 16 processors>`.
+   `summary` counts the milestones. A disagreement is a finding to explain, and
+   changes nothing about the milestone.
+4. When the CEO accepts the feature, not at `[success]`:
+   `python3 scripts/feature_time.py accept --app <app> --name "<feature>"`.
+   Use `--spec` when other work was built on the same branch meanwhile.
+5. `python3 scripts/feature_time.py report --app <app>` shows all features.
+
+Both records are in the app's git folder (`swbp-speed/`), shared by its
+worktrees and never committed.

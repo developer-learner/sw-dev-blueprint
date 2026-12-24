@@ -12075,44 +12075,85 @@ def test_pass_and_resets_drop_stale_failures():
 
 # --- advisory: editable JS with no pinned test (2026-12-06) -----------------
 
-def _untested_js(tmp_path, contracts, erd=""):
+def _test_gaps(tmp_path, contracts, erd="", history=None, tests=None):
+    """Run the advisory; `history` is an earlier freeze's mapping rows."""
     (tmp_path / "c.json").write_text(json.dumps(contracts))
     (tmp_path / "e.md").write_text(erd)
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / "refreeze_delta.py"), "untested-js",
-         str(tmp_path / "c.json"), str(tmp_path / "e.md")],
-        capture_output=True, text=True)
+    args = [str(tmp_path / "c.json"), str(tmp_path / "e.md")]
+    if history is not None:
+        approved = tmp_path / "approved"
+        approved.mkdir()
+        (approved / "ERD-DELTA-v1.md").write_text("## Test-to-file mapping\n\n" + history)
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "tests/test_old.py").write_text(tests or "")
+        args += [str(approved), str(tmp_path)]
+    return subprocess.run([sys.executable, str(SCRIPTS / "refreeze_delta.py"), "test-gaps", *args],
+                          capture_output=True, text=True)
 
 
-def test_untested_js_advisory_names_unpinned_editable_js(tmp_path):
+def test_gap_advisory_names_files_no_test_was_ever_pinned_to(tmp_path):
     """everything v24/v26: app.js was gated by a grep smoke check alone.
-    The freeze now warns, and never fails, for an editable .js file no
-    test pins."""
-    r = _untested_js(tmp_path, {
-        "changed_files": ["src/static/app.js", "src/static/sw.js",
-                          "src/static/hold.js", "src/main.py"],
+    The freeze warns, and never fails, for a code file nothing watches (D-293:
+    Python too)."""
+    r = _test_gaps(tmp_path, {
+        "changed_files": ["src/static/app.js", "src/static/sw.js", "src/static/hold.js",
+                          "src/main.py", "src/__init__.py", "src/static/ui.css"],
         "no_edit_files": ["src/static/hold.js"],
         "test_mapping": {"tests/test_sw.py::test_a": "src/static/sw.js"},
     })
     assert r.returncode == 0, r.stderr
-    assert "editable src/static/app.js has no pinned test" in r.stdout
-    for quiet in ("sw.js", "hold.js", "main.py"):
+    assert "no test has ever been pinned to 2 file(s)" in r.stdout
+    assert "src/main.py, src/static/app.js" in r.stdout
+    for quiet in ("sw.js", "hold.js", "__init__", "ui.css"):
         assert quiet not in r.stdout
 
 
-def test_untested_js_advisory_counts_erd_delta_pins(tmp_path):
-    r = _untested_js(
-        tmp_path, {"changed_files": ["src/static/app.js"]},
+def test_gap_advisory_counts_erd_delta_and_integration_pins(tmp_path):
+    r = _test_gaps(
+        tmp_path, {"changed_files": ["src/static/app.js", "src/join.py"],
+                   "integration_tests": {"src/join.py": {"both": ["tests/test_j.py::test_both"]}}},
         "## Test-to-file mapping\n\n"
         "* `tests/test_ui.py::test_load` -> `src/static/app.js`\n")
     assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
 
 
-def test_refreeze_runs_the_untested_js_advisory_without_blocking():
+def test_gap_advisory_knows_the_owners_of_earlier_freezes(tmp_path):
+    """Vortex v63 to v66 said "unchanged from v62". Only a living test counts."""
+    rows = ("* `tests/test_old.py::test_kept` -> `src/kept.py`\n"
+            "* `tests/test_old.py::test_page` -> `src/page.js`\n"
+            "* `tests/test_old.py::test_retired` -> `src/orphan.py`\n")
+    r = _test_gaps(tmp_path, {"changed_files": ["src/kept.py", "src/orphan.py", "src/page.js"]},
+                   history=rows, tests="def test_kept():\n    pass\n\ndef test_page():\n    pass\n")
+    first, second = r.stdout.splitlines()
+    assert "ever been pinned to 1 file(s) this freeze builds: src/orphan.py." in first
+    assert "pins no test to src/page.js." in second and "kept" not in r.stdout
+
+
+def test_gap_advisory_reports_one_file_holding_most_tests(tmp_path):
+    """everything v142: 53 of 58 tests on sync-sheet.js, none on sync-pairing.js."""
+    mapping = {f"tests/test_s.py::test_{i}[chromium]": "src/sheet.js" for i in range(8)}
+    built = {"changed_files": ["src/sheet.js", "src/pairing.js"], "test_mapping": mapping}
+    assert "src/sheet.js owns 8 of 8 pinned tests" in _test_gaps(tmp_path, built).stdout
+    # Not when every file has a test of its own, or when the tests are spread out.
+    owned = {**mapping, "tests/test_p.py::test_p": "src/pairing.js"}
+    assert _test_gaps(tmp_path, {**built, "test_mapping": owned}).stdout == ""
+    spread = {**mapping, **{f"tests/test_t.py::test_{i}": f"src/other{i}.js" for i in range(8)}}
+    assert "pinned tests while" not in _test_gaps(tmp_path, {**built, "test_mapping": spread}).stdout
+    few = dict(list(mapping.items())[:6])
+    assert "pinned tests while" not in _test_gaps(tmp_path, {**built, "test_mapping": few}).stdout
+
+
+def test_gap_advisory_survives_an_unreadable_history(tmp_path):
+    r = _test_gaps(tmp_path, {"changed_files": ["src/a.py"]},
+                   history="* `tests/test_old.py::test_a` -> `src/a.py`\n", tests="def broken(:\n")
+    assert r.returncode == 0 and "src/a.py" in r.stdout and "not read" in r.stderr
+
+
+def test_refreeze_runs_the_gap_advisory_without_blocking_and_repeats_it_last():
     source = (SCRIPTS / "refreeze.sh").read_text()
-    i = source.index("refreeze_delta.py\" untested-js")
-    call = source[i:source.index("\n\n", i)]
-    assert '|| echo "WARNING: could not finish the untested-JS advisory"' in call
+    i = source.index("refreeze_delta.py\" test-gaps")
+    assert '|| echo "WARNING: could not finish the test-gap advisory"' in source[i:source.index("\n\n", i)]
+    assert source.index("Before building:") > source.index("  Frozen as v$NEW")
 
 
 # --- D-233: re-plan prompts name the required milestone tests ---------------

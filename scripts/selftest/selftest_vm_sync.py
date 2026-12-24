@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -628,3 +629,39 @@ def test_vm_land_handles_interrupted_run_and_earlier_spec_history(env, monkeypat
     hist2 = [json.loads(line) for line in (host / ".measurement/readiness-history.jsonl").read_text().splitlines() if line.strip()]
     assert any(h["spec"] == "3" and h["verdict"] == 1 for h in hist2)
     assert any(h["spec"] == "4" and h["verdict"] == 0 and h["clean"] is True for h in hist2)
+
+
+# --- D-294: landing says whether the full run still counts -------------------
+@pytest.mark.parametrize("says, expected", [
+    ("ready — Ready for product review", "reuse it, do not run the full suite again"),
+    ("full-run-needed — Run the full frozen suite", "full-run evidence: full-run-needed"),
+    ("", "could not be read"),
+])
+def test_landing_reports_the_evidence_and_only_calls_a_ready_one_reusable(tmp_path, says, expected):
+    tools, app, vm = tmp_path / "scripts", tmp_path / "app", tmp_path / "vm"
+    shutil.copytree(SCRIPTS, tools, ignore=shutil.ignore_patterns("selftest", "__pycache__", ".approved"))
+    (tools / "swbp").write_text(f"#!/bin/sh\necho '{says}'\n")
+    app.mkdir()
+    vm.mkdir()
+    git(app, "init", "-qb", "main")
+    (app / ".gitignore").write_text(".measurement/\n")
+    (app / ".swbp").write_text("ref=x\n")
+    git(app, "add", "-A")
+    git(app, "commit", "-qm", "seed")
+    (app / ".measurement").mkdir()
+    (app / ".measurement/readiness.json").write_text("{}")
+    env = {**os.environ, "SWBP_VM_FAKE_HOME": str(vm), "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def sync(*args: str) -> str:
+        r = subprocess.run(["bash", str(tools / "vm-sync"), *args], capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return r.stdout
+
+    run = sync("start", str(app)).splitlines()[-1]
+    ws = vm / "swbp-runs/app" / run / "ws"
+    (ws / "a.py").write_text("x = 1\n")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "work")
+    out = sync("land", str(app), run)
+    assert expected in out
+    assert ("reuse it" in out) == says.startswith("ready")
