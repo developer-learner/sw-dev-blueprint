@@ -21,6 +21,13 @@
 
 ## Decisions
 
+## D-292 — 2026-12-24 — The type-check cache follows the app's source folders
+
+A green type check is reused while nothing it read has changed (D-142), but only
+files under `src/` were compared. An app with its own layout (D-213,
+rich-adoption: `rich/`) could reuse an old result after its code changed, and a
+type error there reached the coder without its text. Both now follow `build=`.
+
 ## D-291 — 2026-12-24 — The VM recovery tool is removed; planted faults must keep fitting
 
 `scripts/vm_recover.py` (D-286) reported a copy pinned to a different builder as

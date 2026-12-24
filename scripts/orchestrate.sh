@@ -2282,7 +2282,7 @@ PYSCOPE
     # The cache lives in ephemeral pipeline state and stores successes only:
     # unknown/failing checks always execute and any relevant edit selects a
     # new marker rather than trusting stale green state.
-    mypy_fingerprint=$(SWBP_FP_SANDBOX="$PLANE_DIR/scripts/sandbox-run.sh" \
+    mypy_fingerprint=$(SWBP_FP_SANDBOX="$PLANE_DIR/scripts/sandbox-run.sh" SWBP_BUILD_DIRS="${BUILD_DIRS[*]}" \
       python3 - "${mypy_targets[@]}" <<'PYMYPYHASH'
 import hashlib
 import os
@@ -2302,7 +2302,9 @@ def add(label: str, data: bytes) -> None:
 for target in sys.argv[1:]:
     add("target", target.encode())
 
-inputs = {path for path in Path("src").rglob("*.py") if path.is_file()}
+# D-292: the app's own source folders; an adopted app has no src/.
+inputs = {path for lane in os.environ["SWBP_BUILD_DIRS"].split() for path in Path(lane).rglob("*.py*")
+          if path.suffix in (".py", ".pyi") and path.is_file()}
 for name in (
     ".mypy.ini", "mypy.ini", "pyproject.toml", "setup.cfg", "tox.ini",
     "requirements.txt", "requirements-dev.txt", "requirements.lock",
@@ -2344,7 +2346,7 @@ PYMYPYHASH
   if [ "$MYPY_RC" -ne 0 ]; then
     mark "mypy gate FAILED (rc=$MYPY_RC)"
     FAILING="$mypy_label"
-    FAIL_DETAIL="$(printf '%s' "$MYPY_OUT" | grep -E '^(src|tests)/.*error|^error' | head -c 900 | tr '\n' ' ')" \
+    FAIL_DETAIL="$(printf '%s' "$MYPY_OUT" | grep -E '^[^ :]+:[0-9]+:.*error|^error' | head -c 900 | tr '\n' ' ')" \
       || true
     [ -n "$FAIL_DETAIL" ] || FAIL_DETAIL="mypy exited $MYPY_RC — see run output"
     TESTS_RC=1
