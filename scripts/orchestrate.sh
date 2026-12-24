@@ -1262,7 +1262,7 @@ em_smoke_probe() {
     ""|THINKING_MODEL)
       die "LM Studio drift: model returned empty content (likely in thinking mode). Open LM Studio → model settings → disable Reasoning toggle → save as default, then retry." ;;
   esac
-  if ! printf '%s' "$SMOKE_REPLY" | grep -q 'SMOKE_OK'; then
+  if ! grep -q 'SMOKE_OK' <<< "$SMOKE_REPLY"; then
     echo "  WARNING: smoke reply did not echo 'SMOKE_OK' — got '$(printf '%s' "$SMOKE_REPLY" | head -c 80)'. Model may be misconfigured (thinking mode, wrong model, stale instance config). Proceeding, but verify behavior."
   fi
 }
@@ -1879,7 +1879,7 @@ if sys.argv[1] in modules:
     echo "WARNING (D-238): $file exports names the architecture does not list: $extra" >&2
   fi
   [ -n "$missing" ] || return 0
-  if printf '%s\n' "$actual" | grep -qx '\*'; then
+  if grep -qx '\*' <<< "$actual"; then
     pass=0; task_catch="module-contract"
     evidence="module contract (D-238): cannot verify $missing in $file through export *; explicitly export the required names from their defining module"
     return 0

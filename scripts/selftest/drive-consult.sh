@@ -69,7 +69,7 @@ mark() { :; }
 extract() {
   local body
   body=$(sed -n "/^$1() {/,/^}/p" "$REPO/scripts/orchestrate.sh")
-  printf '%s\n' "$body" | grep -q '^}' \
+  grep -q '^}' <<< "$body" \
     || { echo "drive-consult: could not extract $1() from orchestrate.sh" >&2; exit 65; }
   printf '%s\n' "$body"
 }
