@@ -134,6 +134,9 @@ This is what moved up the ladder and why the role exists at frontier tier:
   Within a declared module boundary, use `baseline_tests` to preserve these
   checks. Each named behavior needs its own producer test and owner pin.
   See docs/TESTING.md for the contract and the limits of the check.
+  The freeze lists files no test was ever pinned to (D-293). Pin at least one
+  test to each before building: a new module without one hides its faults until
+  the last task.
 - **Repeated repairs (D-254).** The TPM handles a repair-strategy escalation.
   Reduce the failing case using public interfaces, keep the original assertion,
   compare a working neighbor and isolate the owning module. Add a focused

@@ -422,38 +422,88 @@ def pin_gate_violations(
     return sorted(unpinned)
 
 
-def untested_js_files(contracts: dict, erd_text: str) -> list[str]:
-    """Editable JavaScript files of this freeze that no test pins (advisory).
+CODE_SUFFIXES = (".js", ".mjs", ".py")
+CONCENTRATED = 7          # D-255's number: tests one file owns before it is worth a look
 
-    everything v24..v28: `app.js`, the page's wiring file, was gated by a
-    grep smoke check alone, which cannot see a dropped event handler. A file counts as pinned when any
-    contracts.test_mapping value or ERD-DELTA mapping row names it."""
+
+def integration_pins(contracts: dict) -> dict[str, str]:
+    """{test: owner file} for the tests declared in contracts.integration_tests (D-249)."""
+    pins: dict[str, str] = {}
+    for owner, cases in (contracts.get("integration_tests") or {}).items():
+        for entry in cases.values():
+            tests = entry.get("tests", []) if isinstance(entry, dict) else entry
+            if isinstance(tests, list):
+                for family in tests:
+                    pins.setdefault(family, owner)
+    return pins
+
+
+def test_gaps(contracts: dict, erd_text: str, history: dict[str, str] | None = None,
+              living: set[str] | None = None) -> tuple[list[str], list[str], tuple[str, int, int] | None]:
+    """Where this freeze's tests leave a file it builds unwatched (D-293, advisory).
+
+    Returns (never, older, crowded). `never`: code files that no living test
+    has ever been pinned to. `older`: JavaScript files that only tests of
+    earlier freezes are pinned to, so nothing new checks this change. `crowded`:
+    (file, its tests, all pinned tests) when one file owns most of the tests
+    while another has none, so a fault in one surfaces in the tests of the other.
+
+    `history` is owner_history(): a corrective freeze often says "unchanged from
+    vN" instead of repeating its pins. `living` limits it to tests that still exist."""
+    now = {family_of(k): v for k, v in integration_pins(contracts).items()}
+    now.update({family_of(k): v for k, v in (contracts.get("test_mapping") or {}).items() if v})
+    now.update({family_of(k): v for k, v in _erd_pins(erd_text).items()})
+    ever = {owner for family, owner in (history or {}).items()
+            if living is None or family in living} | set(now.values())
     no_edit = set(contracts.get("no_edit_files") or [])
-    pinned = set((contracts.get("test_mapping") or {}).values())
-    pinned |= set(_erd_pins(erd_text).values())
-    return sorted(
-        f for f in contracts.get("changed_files") or []
-        if isinstance(f, str) and f.endswith((".js", ".mjs"))
-        and f not in no_edit and f not in pinned
-    )
+    built = sorted({f for f in contracts.get("changed_files") or []
+                    if isinstance(f, str) and f.endswith(CODE_SUFFIXES)
+                    and not f.endswith("__init__.py") and f not in no_edit})
+    never = [f for f in built if f not in ever]
+    older = [f for f in built if f in ever and f not in now.values() and not f.endswith(".py")]
+    counts: dict[str, int] = {}
+    for owner in now.values():
+        counts[owner] = counts.get(owner, 0) + 1
+    crowded = None
+    if never and counts:
+        owner = max(sorted(counts), key=lambda f: counts[f])
+        if counts[owner] >= CONCENTRATED and counts[owner] * 2 > len(now):
+            crowded = (owner, counts[owner], len(now))
+    return never, older, crowded
 
 
-def cmd_untested_js(argv: list[str]) -> int:
-    """untested-js <contracts.json> [ERD-DELTA.md]: print one advisory
-    warning per editable JS file with no pinned test. Exit 0; 1 only when
-    the contracts cannot be read."""
+def cmd_test_gaps(argv: list[str]) -> int:
+    """test-gaps <contracts.json> [ERD-DELTA.md [approved-dir [tests-root]]]:
+    print the advisory lines of test_gaps(). Exit 0; 1 only when the contracts
+    cannot be read. An unreadable history only makes the warning broader."""
     try:
         contracts = json.loads(Path(argv[0]).read_text())
     except (IndexError, OSError, json.JSONDecodeError) as exc:
-        print(f"untested-js: cannot read contracts: {exc}", file=sys.stderr)
+        print(f"test-gaps: cannot read contracts: {exc}", file=sys.stderr)
         return 1
     erd = Path(argv[1]) if len(argv) > 1 else None
     erd_text = erd.read_text() if erd is not None and erd.is_file() else ""
-    for f in untested_js_files(contracts, erd_text):
-        print(f"WARNING (advisory): editable {f} has no pinned test — the build "
-              f"checks that it parses, imports and names real things (D-290), not "
-              f"that it does the right thing; pin a test that loads the page "
-              f"(contracts.test_mapping or the ERD-DELTA mapping)")
+    history, living = None, None
+    if len(argv) > 3:
+        try:
+            history = owner_history(Path(argv[2]))
+            living = {family_of(n) for n in static_nodeids(Path(argv[3]))}
+        except (OSError, ValueError, SyntaxError) as exc:
+            history = None
+            print(f"test-gaps: earlier test owners not read: {exc}", file=sys.stderr)
+    never, older, crowded = test_gaps(contracts, erd_text, history, living)
+    if never:
+        print(f"WARNING (advisory): no test has ever been pinned to {len(never)} file(s) this "
+              f"freeze builds: {', '.join(never)}. A fault there passes its own task and shows up "
+              "later, in another file's tests or in review. Pin at least one test to each "
+              "(contracts.test_mapping or the ERD-DELTA mapping).")
+    if crowded:
+        owner, count, total = crowded
+        print(f"WARNING (advisory): {owner} owns {count} of {total} pinned tests while the file(s) "
+              "above have none. Move each test to the file it really checks.")
+    if older:
+        print(f"WARNING (advisory): this freeze pins no test to {', '.join(older)}. Tests of "
+              "earlier freezes cover them, and nothing new checks this change.")
     return 0
 
 
@@ -464,8 +514,8 @@ def _lines(p: str) -> list[str]:
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "pin-gate":
         return cmd_pin_gate(argv[2:])
-    if len(argv) > 1 and argv[1] == "untested-js":
-        return cmd_untested_js(argv[2:])
+    if len(argv) > 1 and argv[1] == "test-gaps":
+        return cmd_test_gaps(argv[2:])
     if argv[1] == "static-nodeids":
         print("\n".join(sorted(static_nodeids(Path(".")))))
         return 0
@@ -605,12 +655,8 @@ def cmd_pin_gate(argv: list[str]) -> int:
             test_mapping = dict(mapping)
         # D-249 declarations pin changed tests even before the full
         # boundary validator checks the collected node IDs.
-        for owner, cases in c.get("integration_tests", {}).items():
-            for entry in cases.values():
-                tests = entry.get("tests", []) if isinstance(entry, dict) else entry
-                if isinstance(tests, list):
-                    for family in tests:
-                        test_mapping.setdefault(family, owner)
+        for family, owner in integration_pins(c).items():
+            test_mapping.setdefault(family, owner)
     erd = ""
     if args.erd_delta and Path(args.erd_delta).is_file():
         erd = Path(args.erd_delta).read_text()

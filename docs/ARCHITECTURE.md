@@ -188,6 +188,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-293**: The freeze names files no test was ever pinned to, and tests crowded on one file; advisory
 - **D-287**: The dashboard reads the newest milestone event; an old failure or escalation is history, and the TPM is not "a person"
 - **D-286**: Recovery of a VM copy that `vm-sync` did not create; spec staging from outside the repository
 - **D-285**: A minimal contracts delta example, named in the merge errors

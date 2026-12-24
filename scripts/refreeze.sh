@@ -703,11 +703,12 @@ if [ "$V" -eq 0 ] && [ ! -f "$SYNTH_ERD" ]; then SYNTH_ERD="$IN/ERD.md"; fi
 python3 "$PLANE_DIR/scripts/validate-plan.py" --preview-synthesis-pins \
   "$PREVIEW" "$INV4_CONTRACTS" "$SYNTH_ERD" $CHANGED_TEST_FILES \
   || echo "WARNING: could not finish the synthesis ownership preview" >&2
-# Advisory (never blocks): an editable JS wiring file with no pinned test is
-# gated only by its smoke check, which cannot see a load-time crash.
-python3 "$PLANE_DIR/scripts/refreeze_delta.py" untested-js \
-  "$INV4_CONTRACTS" "$SYNTH_ERD" \
-  || echo "WARNING: could not finish the untested-JS advisory" >&2
+# D-293, advisory (never blocks): files this freeze builds that no test watches.
+# Repeated after the freeze, because among the preflight output it was overlooked.
+TEST_GAPS=$(python3 "$PLANE_DIR/scripts/refreeze_delta.py" test-gaps \
+  "$INV4_CONTRACTS" "$SYNTH_ERD" "$APPROVED" "$PREVIEW") \
+  || echo "WARNING: could not finish the test-gap advisory" >&2
+[ -z "$TEST_GAPS" ] || printf '%s\n' "$TEST_GAPS"
 
 DIFF_FILE=".pipeline-state/refreeze-pending.diff"
 mkdir -p .pipeline-state
@@ -1245,3 +1246,8 @@ echo "  Frozen as v$NEW"
 echo "  Next: run scripts/orchestrate.sh — only the"
 echo "  affected subtree is reset and re-run."
 echo "=============================================="
+if [ -n "$TEST_GAPS" ]; then
+  echo ""
+  echo "Before building:"
+  printf '%s\n' "$TEST_GAPS"
+fi

@@ -208,11 +208,16 @@ aliases under configured build roots. It checks all matching files if
 roots share an import name. Dynamic loading can still hide dependencies.
 Use `--full-suite` for broader regression coverage.
 
-At freeze time, `refreeze.sh` prints an advisory warning for every editable
-`.js` file in `changed_files` that no test pins (`contracts.test_mapping` or
-the ERD-DELTA mapping). A grep smoke check on a wiring file such as `app.js`
-cannot see a load-time `ReferenceError`, a duplicate import or a dropped
-event handler. The warning never blocks the freeze.
+At freeze time, `refreeze.sh` prints advisory warnings (D-293) for the `.js`,
+`.mjs` and `.py` files in `changed_files`, and repeats them after the freeze:
+- no test was ever pinned to the file, now or in an earlier freeze. A smoke check
+  or parse check cannot see that it does the wrong thing, so the fault shows up
+  in another file's tests or in review;
+- one file owns seven or more and most of the pinned tests while another has none;
+- only tests of earlier freezes cover a JavaScript file, so nothing new checks
+  this change. Often fine.
+They never block the freeze. Fix the first two before building: pin a test to
+each named file in `contracts.test_mapping` or the ERD-DELTA mapping.
 
 Acceptance runs load a read-only builder plugin, `swbp_page_errors`
 (D-232). For every test that uses Playwright's `page`, it records the

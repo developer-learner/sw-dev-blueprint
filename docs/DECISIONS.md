@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-293 — 2026-12-24 — The freeze names files no test was ever pinned to
+
+The untested-JavaScript advisory warned at Everything v142 and was overlooked:
+seven similar lines among the preflight output, three of them for files older
+tests cover. Four new modules had no test at all, 53 of 58 pinned tests sat on
+`sync-sheet.js`, and seven more freezes followed. The advisory now knows the
+owners of earlier freezes (D-273), covers Python too, names a file that holds
+most tests while another has none, and is repeated after the freeze. It stays
+advisory. Replayed on 146 Everything freezes it warns on 12: v24 to v26, v142 to
+v149 and v166, whose two named files v167 then had to correct. It does not find
+a brief that is wrong but tested, as at Vortex v62 to v66.
+**Do not suggest:** blocking a freeze on it without a CEO decision.
+
 ## D-292 — 2026-12-24 — The type-check cache follows the app's source folders
 
 A green type check is reused while nothing it read has changed (D-142), but only
