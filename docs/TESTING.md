@@ -448,6 +448,8 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
   run-time gate's tests catch a planted defect. Re-run one with
   `scripts/mutation-pass.sh --repo . --mutants docs/mutation/<gate>.tsv --suite "<pytest command>"`.
   Each entry must match the code exactly once, which a self-test checks (D-291).
+  Planting a fault by hand? Set `SWBP_MUTATION_PASS=1`, or that self-test fails on
+  every fault and looks like a catch.
 
 
 ## Checking a candidate for product review (D-247)

@@ -42,7 +42,9 @@ the checks worked, but nothing would have shown it if they stopped. Seven now
 fail a test. The eighth was in the removed tool. Faults that D-288 to D-290
 added are planted too (`docs/mutation/build-guards.tsv`). Four older entries no
 longer matched the code, so they proved nothing. They are repaired, and a
-self-test fails when any entry stops matching exactly once.
+self-test fails when any entry stops matching exactly once. That self-test also
+fails on any planted fault, so `mutation-pass.sh` turns it off while it plants;
+left on, it would report every fault as caught.
 `scripts/selftest/lifecycle.py` runs whole milestones through the shipped
 launcher on an app set up like Everything. `e2e-sim.sh` repeats them in the dev
 VM in the real container, with this checkout's builder instead of the shared one.

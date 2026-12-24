@@ -4,6 +4,7 @@ Every planted fault in docs/mutation/build-guards.tsv must turn a test red.
 Eight of them did not: the checks worked, and nothing would have noticed if
 they had stopped working.
 """
+import os
 import re
 import subprocess
 
@@ -157,6 +158,7 @@ def test_every_stop_message_has_a_class(message):
     assert failure_class.classify(evidence=message, stop=True)["category"] != "unknown"
 
 
+@pytest.mark.skipif(bool(os.environ.get("SWBP_MUTATION_PASS")), reason="mutation-pass.sh has planted a fault")
 def test_every_planted_fault_still_fits_the_code():
     """A list whose text no longer matches proves nothing, silently."""
     faults = [(path.name, number, line.split("\t")) for path in sorted(MUTATIONS.glob("*.tsv"))
