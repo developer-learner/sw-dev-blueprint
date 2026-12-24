@@ -402,6 +402,8 @@ done
 # for free). Either path makes a second concurrent run halt with a clear
 # message instead of corrupting the in-flight run's counter files.
 if command -v flock >/dev/null 2>&1; then
+  # Model calls close this descriptor and swbp's (9): a call left behind by a
+  # killed run reads only its prompt, and kept the next run out (D-288).
   exec 200> "$STATE_DIR/.lock"
   flock -n 200 \
     || die "another scripts/orchestrate.sh is already running (holds $STATE_DIR/.lock) — wait for it to finish or kill it, then retry"
@@ -660,7 +662,9 @@ record_measurement() {  # record_measurement <rc> <phase> <task>
   if [ -d "$MEAS_DIR" ]; then
     [ -f "$LOG_DIR/timings.tsv" ] \
       && cp "$LOG_DIR/timings.tsv" "$MEAS_DIR/timings-$(date -u +%FT%TZ).tsv" 2>/dev/null || true
-    meas "exit rc=$rc phase=${phase:-<none>} task=${task:-<none>} spec=${FROZEN_V:-unknown} plane=${SWBP_PLANE_SHA:-unpinned} revisions=$(plan_revisions_used) fault_role=${FAULT_ROLE:-pipeline} elapsed=$(run_elapsed)s"
+    local spec="${FROZEN_V:-$(cat "$APPROVED/VERSION" 2>/dev/null || echo unknown)}" stop=""
+    [ "$rc" = 0 ] || stop=" class=${FAILURE_CLASS:-unknown} reason=${STOP_REASON:-}"
+    meas "exit rc=$rc phase=${phase:-<none>} task=${task:-<none>} spec=$spec plane=${SWBP_PLANE_SHA:-unpinned} revisions=$(plan_revisions_used) fault_role=${FAULT_ROLE:-pipeline} elapsed=$(run_elapsed)s run=${RUN_STAMP:-none}$stop"
   fi
 }
 
@@ -671,8 +675,8 @@ record_measurement() {  # record_measurement <rc> <phase> <task>
 # invariant is only: after this trap runs, the next feature-summary can
 # distinguish "died silently" from "halted cleanly", and can bound the
 # unaccounted wall-clock window.
-record_exit() {
-  local rc=$?
+record_exit() {  # record_exit [the command running when the shell left]
+  local rc=$? last_command="${1:-}"
   prefetch_reap 2>/dev/null || true  # no parallel coder call outlives the run
   local phase task last_ts
   phase=$( [ -f "$STATE_DIR/phase" ] && cat "$STATE_DIR/phase" 2>/dev/null || echo "" )
@@ -684,8 +688,20 @@ record_exit() {
   # Recreate the dir so every exit (success included) is still recorded, and
   # guard the write so it can never itself fail the run.
   mkdir -p "$LOG_DIR" 2>/dev/null || true
-  local failure_class=""
-  if [ "$rc" -ne 0 ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
+  # D-288: why it stopped, in one line. An exit nothing announced is a crash
+  # (the ERR trap saw it) or a signal. A signal leaves here the status of some
+  # older command, often 0, and was recorded as a success.
+  STOP_REASON=""
+  local code="$rc"
+  if [ "${SUCCESS_RECORDED:-0}" != 1 ] && [ -z "${DIE_MESSAGE:-}${CRASHED:-}" ]; then
+    rc=130 DIE_MESSAGE="interrupted while running: $last_command" STOP_CLASS=infrastructure
+  fi
+  if [ "$rc" -ne 0 ]; then
+    STOP_REASON="${DIE_MESSAGE:-crashed (exit $rc) while running: ${CRASHED:-}}"
+    STOP_REASON=$(printf '%s' "$STOP_REASON" | LC_ALL=C tr -cs '[:print:]' ' ' | cut -c1-400)
+  fi
+  local failure_class="${STOP_CLASS:-}"
+  if [ "$rc" -ne 0 ] && [ -z "$failure_class" ] && [ -f "${PLANE_DIR:-.}/scripts/failure_class.py" ]; then
     # The reason this run stopped, never an older run's: die's own message, and
     # the call's log when a model call was in progress.
     local last_err="${DIE_MESSAGE:-}" stop_kind="$phase"
@@ -693,23 +709,30 @@ record_exit() {
 $(tail -c 2000 "$LOG_DIR/em-last.err" 2>/dev/null || true)"
     [ "${FAULT_ROLE:-}" != environment ] || stop_kind=transient_or_environmental
     failure_class=$(python3 "${PLANE_DIR:-.}/scripts/failure_class.py" \
-      --category-only --kind "$stop_kind" --evidence "$last_err" 2>/dev/null || echo "unknown")
+      --stop --category-only --kind "$stop_kind" --evidence "$last_err" 2>/dev/null || echo "unknown")
   fi
   if [ -d "$LOG_DIR" ]; then
-    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\n' \
+    printf '%s\trc=%s\tphase=%s\ttask=%s\telapsed=%ss\tfailure_class=%s\tlast_mark=%s\treason=%s\n' \
       "$(date -u +%FT%TZ)" "$rc" "${phase:-<none>}" "${task:-<none>}" \
-      "$(run_elapsed)" "${failure_class:-none}" "${last_ts:-<none>}" \
+      "$(run_elapsed)" "${failure_class:-none}" "${last_ts:-<none>}" "$STOP_REASON" \
       >> "$LOG_DIR/run-exit.log"
   fi
+  FAILURE_CLASS="$failure_class"
   # Success has already persisted the same terminal event before deleting its
   # timing source. Do not append a duplicate rc=0 row from this EXIT trap.
   if [ "${SUCCESS_RECORDED:-0}" != "1" ]; then
     record_measurement "$rc" "$phase" "$task"
   fi
   dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc
-  return $rc
+  return $code
 }
-trap 'record_exit' EXIT
+trap 'record_exit "$BASH_COMMAND"' EXIT
+set -E
+trap 'CRASHED="$BASH_COMMAND"' ERR
+# D-288: a run killed outright writes no exit row. Its start row stays open, so
+# the report still counts it.
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+meas "start run=$RUN_STAMP spec=$(cat "$APPROVED/VERSION" 2>/dev/null || echo unknown) plane=${SWBP_PLANE_SHA:-unpinned}"
 
 # D-268: this green verdict stands on its own, but an earlier run at this spec
 # had tests that failed only under load. Count them toward the D-111 threshold.
@@ -1107,6 +1130,14 @@ if [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
 fi
 export SWBP_ACTIVE_DELTA_FILES
 # END D-113 active-delta range
+# D-288: contracts.json keeps per-file rules only for the newest freeze's files.
+# Everything that judges or protects a file reads this view, which also holds the
+# rules of files an earlier freeze of this milestone left unfinished.
+if [ -f "$APPROVED/contracts.json" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --active-contracts > "$STATE_DIR/active-contracts.json" \
+    || die "could not assemble the active milestone's contracts"
+  export SWBP_ACTIVE_CONTRACTS="$STATE_DIR/active-contracts.json"
+fi
 
 # D-140/D-166: planning preserves every freeze's immutable instruction slice
 # in the active D-113 range, never only the newest ERD-DELTA.md. The validator
@@ -1141,7 +1172,7 @@ export SWBP_CONTRACT_FILES
 # inventory. DRIFT/SPEC-DEFECT consults still keep the full standing file.
 CONTRACTS_DELTA="$STATE_DIR/contracts-delta.json"
 if [ -f "$APPROVED/contracts.json" ] \
-  && python3 "$PLANE_DIR/scripts/contracts-delta.py" "$APPROVED/contracts.json" \
+  && python3 "$PLANE_DIR/scripts/contracts-delta.py" "${SWBP_ACTIVE_CONTRACTS:-$APPROVED/contracts.json}" \
        > "$CONTRACTS_DELTA" 2>/dev/null; then
   echo "  contracts context: generated active-milestone slice ($(wc -c < "$CONTRACTS_DELTA" | tr -d ' ') bytes, vs $(wc -c < "$APPROVED/contracts.json" | tr -d ' ') in contracts.json)"
 else
@@ -1212,7 +1243,7 @@ em_smoke_probe() {
   _url="http://$SANDBOX_LLM_HOST:$SANDBOX_LLM_PORT/v1/chat/completions"
   # An unresolvable mapping is llm-call's own hard halt (D-52); no flag then.
   [ -n "$_em_model" ] && echo "  EM seat: expect model '$_em_model' at $_url"
-  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err"); then
+  if ! SMOKE_REPLY=$(printf 'SMOKE_OK' | "$PLANE_DIR/scripts/llm-call.sh" em "$_smoke_sys" --max-time "$SMOKE_MAX_TIME" ${_em_model:+--expect-model "$_em_model"} 2>"$_smoke_err" 9>&- 200>&-); then
     rm -f "$_smoke_sys"
     tail -n 5 "$_smoke_err" >&2
     rm -f "$_smoke_err"
@@ -1231,7 +1262,7 @@ em_smoke_probe() {
     ""|THINKING_MODEL)
       die "LM Studio drift: model returned empty content (likely in thinking mode). Open LM Studio → model settings → disable Reasoning toggle → save as default, then retry." ;;
   esac
-  if ! printf '%s' "$SMOKE_REPLY" | grep -q 'SMOKE_OK'; then
+  if ! grep -q 'SMOKE_OK' <<< "$SMOKE_REPLY"; then
     echo "  WARNING: smoke reply did not echo 'SMOKE_OK' — got '$(printf '%s' "$SMOKE_REPLY" | head -c 80)'. Model may be misconfigured (thinking mode, wrong model, stale instance config). Proceeding, but verify behavior."
   fi
 }
@@ -1290,7 +1321,7 @@ em_call() {
   timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" em "$sys_prompt" \
         --schema "$schema" --max-time "$AGENT_TIMEOUT" \
     < "$LOG_DIR/em-last.prompt" \
-    > "$LOG_DIR/em-last.raw" 2>> "$LOG_DIR/em-last.err" \
+    > "$LOG_DIR/em-last.raw" 2>> "$LOG_DIR/em-last.err" 9>&- 200>&- \
     || { cat "$LOG_DIR/em-last.err" >&2
          # Archive the failed call too (outcome=call_failed): the prompt in
          # em-last.prompt dies with .pipeline-state/ on the next success, and
@@ -1376,7 +1407,7 @@ task_no_edit() {
   # lives in frozen contracts.no_edit_files (human-approved at refreeze), so
   # the skipped file's provenance is the spec, not luck. Acceptance
   # (mapped tests + smoke_check) still runs in full.
-  no_edit=$(python3 -c "import json,sys; c=json.load(open('scripts/.approved/contracts.json')); print(1 if sys.argv[1] in c.get('no_edit_files', []) else 0)" "$file")
+  no_edit=$(python3 -c "import json,sys; c=json.load(open(sys.argv[2])); print(1 if sys.argv[1] in c.get('no_edit_files', []) else 0)" "$file" "${SWBP_ACTIVE_CONTRACTS:-scripts/.approved/contracts.json}")
   if [ "$no_edit" = "1" ]; then
     printf '1 frozen contracts.no_edit_files'
     return 0
@@ -1498,7 +1529,7 @@ prefetch_launch() {
         timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
           --max-time "$AGENT_TIMEOUT" < "$d/prompt" > "$d/raw" 2> "$d/log" || rc=$?
       printf '%s\n' "$rc" > "$d/rc"
-    ) &
+    ) 9>&- 200>&- &
     printf '%s\n' "$!" > "$d/pid"
     mark "coder $cand prefetch start ($cfile)"
     echo "  parallel: coder call for $cand ($cfile) started alongside"
@@ -1657,12 +1688,12 @@ PYIFACE
 prototype_context() {
   local file="$1" approved="${APPROVED:-scripts/.approved}"
   [ -f "$approved/contracts.json" ] || return 0
-  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" <<'PYPROTO'
+  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" "${SWBP_ACTIVE_CONTRACTS:-$approved/contracts.json}" <<'PYPROTO'
 import json, sys
 from pathlib import Path
 file, approved, budget = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
 try:
-    refs = json.loads((approved / "contracts.json").read_text()).get("prototype_refs") or {}
+    refs = json.loads(Path(sys.argv[4]).read_text()).get("prototype_refs") or {}
 except (OSError, json.JSONDecodeError):
     sys.exit(0)
 for ref in refs.get(file, []):
@@ -1820,8 +1851,8 @@ smoke_gate() {
 module_gate() {
   local file="$1" contracted actual rc
   contracted=$(python3 -c '
-import json, sys
-modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+import json, os, sys
+modules = json.load(open(os.environ.get("SWBP_ACTIVE_CONTRACTS") or "scripts/.approved/contracts.json")).get("modules", {})
 if not isinstance(modules, dict):
     raise ValueError("invalid modules")
 if sys.argv[1] in modules:
@@ -1848,7 +1879,7 @@ if sys.argv[1] in modules:
     echo "WARNING (D-238): $file exports names the architecture does not list: $extra" >&2
   fi
   [ -n "$missing" ] || return 0
-  if printf '%s\n' "$actual" | grep -qx '\*'; then
+  if grep -qx '\*' <<< "$actual"; then
     pass=0; task_catch="module-contract"
     evidence="module contract (D-238): cannot verify $missing in $file through export *; explicitly export the required names from their defining module"
     return 0
@@ -1856,13 +1887,49 @@ if sys.argv[1] in modules:
   pass=0; task_catch="module-contract"
   evidence="module contract (D-238): $file does not export $missing, which the architecture (contracts.modules) promises"
 }
+# js_gate <file> — D-290: a JavaScript file must parse, import only what
+# exists and name only what is declared (pytest_plugins/swbp_js_check.py). Its
+# smoke check is usually a text search, which sees none of these.
+# A problem older than this milestone is not reported. JS_PENDING names the
+# files it still has to write.
+js_gate() {
+  local file base out rc=0
+  local -a pending=() older=()
+  base=$(git log -1 --format=%H -E --grep='^\[success\] spec v')
+  [ -n "$base" ] || base=$(git log --format=%H -E --grep='^\[refreeze v' | tail -1)
+  while IFS= read -r file; do
+    case "$file" in *.js|*.mjs|*.html|*.htm) older+=("$file") ;; esac
+  done < <([ -z "$base" ] || git ls-tree -r --name-only "$base" -- "${BUILD_DIRS[@]}")
+  rm -rf .cache/js-base; mkdir -p .cache/js-base
+  [ "${#older[@]}" -eq 0 ] || git archive "$base" -- "${older[@]}" | tar -x -C .cache/js-base
+  for file in ${JS_PENDING:-}; do pending+=(--pending "$file"); done
+  out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- python3 -m swbp_js_check --base .cache/js-base \
+    ${pending[@]+"${pending[@]}"} --roots "${BUILD_DIRS[@]}" -- "$1" 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    1) pass=0; task_catch="js-check"
+       evidence="JavaScript check (D-290): $(printf '%s' "$out" | tr '\n' ';' | head -c 900) — if another script provides a name on the page, say so in a /* global name */ comment" ;;
+    3) echo "WARNING (D-290): JavaScript not checked: $out" >&2 ;;
+    *) die "the JavaScript check tooling error: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)" ;;
+  esac
+}
+# js_pending_files <file> — the other files a coder still has to write. What
+# they lack is reported at their own task, which also checks who imports them.
+js_pending_files() {
+  local task file no_edit
+  while read -r task file; do
+    [ "$file" != "$1" ] && [ "$(tstat "$task")" != done ] || continue
+    no_edit=$(task_no_edit "$task" "$file")
+    [ "${no_edit%% *}" = 1 ] || echo "$file"
+  done < <(python3 -c 'import json; [print(t["id"], t["file"]) for t in json.load(open("tasks/plan.json"))["tasks"]]')
+}
 # Restored tasks skip the task loop. Recheck the frozen interfaces together
 # before the verdict, including modules whose dependencies changed later.
 verify_frozen_modules() {
   local files file pass=1 evidence="" task_catch=""
   files=$(python3 -c '
-import json
-modules = json.load(open("scripts/.approved/contracts.json")).get("modules", {})
+import json, os
+modules = json.load(open(os.environ.get("SWBP_ACTIVE_CONTRACTS") or "scripts/.approved/contracts.json")).get("modules", {})
 if not isinstance(modules, dict):
     raise ValueError("invalid modules")
 print("\n".join(modules))
@@ -1974,7 +2041,7 @@ run_coder() {
       timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
         --max-time "$AGENT_TIMEOUT" \
       < "$LOG_DIR/$id-a$attempt.prompt" \
-      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" \
+      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" 9>&- 200>&- \
       || { CODER_EVIDENCE="coder call failed: $(tail -3 "$LOG_DIR/$id-a$attempt.log" | tr '\n' ' ')"; write_state phase ""; return 1; }
   fi
   # Coder-evidence archive (Phase 6, D-115; P3-1): the flat log name above is a
@@ -2215,7 +2282,7 @@ PYSCOPE
     # The cache lives in ephemeral pipeline state and stores successes only:
     # unknown/failing checks always execute and any relevant edit selects a
     # new marker rather than trusting stale green state.
-    mypy_fingerprint=$(SWBP_FP_SANDBOX="$PLANE_DIR/scripts/sandbox-run.sh" \
+    mypy_fingerprint=$(SWBP_FP_SANDBOX="$PLANE_DIR/scripts/sandbox-run.sh" SWBP_BUILD_DIRS="${BUILD_DIRS[*]}" \
       python3 - "${mypy_targets[@]}" <<'PYMYPYHASH'
 import hashlib
 import os
@@ -2235,7 +2302,9 @@ def add(label: str, data: bytes) -> None:
 for target in sys.argv[1:]:
     add("target", target.encode())
 
-inputs = {path for path in Path("src").rglob("*.py") if path.is_file()}
+# D-292: the app's own source folders; an adopted app has no src/.
+inputs = {path for lane in os.environ["SWBP_BUILD_DIRS"].split() for path in Path(lane).rglob("*.py*")
+          if path.suffix in (".py", ".pyi") and path.is_file()}
 for name in (
     ".mypy.ini", "mypy.ini", "pyproject.toml", "setup.cfg", "tox.ini",
     "requirements.txt", "requirements-dev.txt", "requirements.lock",
@@ -2277,7 +2346,7 @@ PYMYPYHASH
   if [ "$MYPY_RC" -ne 0 ]; then
     mark "mypy gate FAILED (rc=$MYPY_RC)"
     FAILING="$mypy_label"
-    FAIL_DETAIL="$(printf '%s' "$MYPY_OUT" | grep -E '^(src|tests)/.*error|^error' | head -c 900 | tr '\n' ' ')" \
+    FAIL_DETAIL="$(printf '%s' "$MYPY_OUT" | grep -E '^[^ :]+:[0-9]+:.*error|^error' | head -c 900 | tr '\n' ' ')" \
       || true
     [ -n "$FAIL_DETAIL" ] || FAIL_DETAIL="mypy exited $MYPY_RC — see run output"
     TESTS_RC=1
@@ -2992,6 +3061,11 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
   echo "  -> $batch"
   echo "=========================================="
   FAULT_ROLE="tpm"
+  # D-288: the exit row names what was escalated and the first item's class.
+  DIE_MESSAGE="needs the supervisor: $(find "$ESC_DIR" -name bundle.md | sort | while read -r b; do
+    sed -n 's/^## Escalation: \(.*\) (spec v.*/\1;/p' "$b" | head -1; done | tr '\n' ' ')"
+  STOP_CLASS=$(find "$ESC_DIR" -name bundle.md | sort | while read -r b; do
+    sed -n 's/^\*\*Failure class:\*\* \([a-z]*\).*/\1/p' "$b" | head -1; done | grep -v unknown | head -1 || true)
   exit 2
 }
 
@@ -3099,7 +3173,7 @@ warn_undelivered_instructions() {
   local revised
   revised=$(revised_instruction_files) || return 1
   [ -n "$revised" ] || return 0
-  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "$APPROVED/contracts.json" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
+  AFFECTED_IDS="${AFFECTED_IDS:-}" python3 - "${SWBP_ACTIVE_CONTRACTS:-$APPROVED/contracts.json}" "$STATE_DIR/plan-validated.json" $revised <<'PYWARN'
 import json, os, sys
 contracts, plan, *revised = sys.argv[1:]
 affected = os.environ["AFFECTED_IDS"].split()
@@ -3387,7 +3461,7 @@ while :; do
   while IFS= read -r line; do
     [ -n "$line" ] && mapped+=("$line")
   done <<< "$mapped_out"
-  smoke=$(python3 -c "import json,sys; cs=json.load(open('scripts/.approved/contracts.json')).get('smoke_checks',{}); print(cs.get(sys.argv[1],''))" "$file")
+  smoke=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)
   strikes=$(counter "$id" strikes)
   recheck_stamp=""
   if [ -f "$TASK_STATE/$id.recheck" ]; then
@@ -3531,6 +3605,8 @@ while :; do
             evidence="lint failed (D-74): $(printf '%s' "$LINT_OUT" | tr '\n' ' ' | head -c 600)"
           fi
           ;;
+        *.js|*.mjs)
+          JS_PENDING="$(js_pending_files "$file")" js_gate "$file" ;;
       esac
     fi
     # D-238: the module's frozen interface, before its tests (cheap, and a
@@ -3647,7 +3723,8 @@ while :; do
       [ -f "$_lf" ] && echo "    $_lf"
     done
     FAULT_ROLE="coder"
-    die "task $id failed on first attempt — review the logs, fix the plan or spec, and re-run"
+    STOP_CLASS=$(python3 "$PLANE_DIR/scripts/failure_class.py" --category-only --evidence "$evidence" || true)
+    die "task $id failed on first attempt — review the logs, fix the plan or spec, and re-run. $evidence"
   fi
 
   # EM consult (only when MAX_TASK_STRIKES > 1)
@@ -3664,7 +3741,7 @@ while :; do
   if [ "$DIAG_VERDICT" = transient_or_environmental ] && [ "$previous_sig" = "$fail_sig" ] &&
      [ -n "$previous_evidence" ] && [ "$previous_evidence" = "$evidence" ]; then
     case "$task_catch:$evidence" in
-      lint-changed:*|mypy:*|test-verdict:*AssertionError*)
+      lint-changed:*|js-check:*|mypy:*|test-verdict:*AssertionError*)
         package_escalation "repeated-failure" "$id" "$evidence" "$DIAG_FILE"
         set_tstat "$id" escalated
         continue ;;
@@ -4152,6 +4229,7 @@ if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt
   compute_active_delta_scope
   reset_active_delta_tasks
   echo "plan revised for drift — re-run scripts/orchestrate.sh to resume"
+  DIE_MESSAGE="plan revised for drift; re-run to resume" STOP_CLASS=specification
   exit 1
 fi
 # D-234: a drift caused by one task's brief is fixed in the plane: revise that
@@ -4163,6 +4241,7 @@ if [ -n "$drift_target" ] && [ "$(counter "$drift_target" revisions)" -lt "$MAX_
   revise_task_brief "$drift_target" "$(counter "$drift_target" revisions)"
   reopen_task "$drift_target"
   echo "drift traced to $drift_target's brief — brief revised and $drift_target reopened (D-234); re-run scripts/orchestrate.sh to resume"
+  DIE_MESSAGE="drift traced to $drift_target's brief, which was revised; re-run to resume" STOP_CLASS=specification
   exit 1
 fi
 package_escalation "spec-drift" "DRIFT" "$drift_evidence" "$DIAG_FILE"

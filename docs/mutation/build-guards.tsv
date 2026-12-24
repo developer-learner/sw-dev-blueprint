@@ -1,0 +1,35 @@
+# The checks around a build and its records (D-291). Lines 1-24 of the list are the
+# December 2026 audit's planted faults; the rest guard what its fixes added.
+# Suite: python3 -m pytest -q -x -n 6 scripts/selftest/selftest_build_guards.py scripts/selftest/selftest_js_check.py scripts/selftest/selftest_authorship.py scripts/selftest/selftest_build_correctness.py scripts/selftest/selftest_vm_sync.py scripts/selftest/selftest_readiness.py scripts/selftest/selftest_efficiency.py scripts/selftest/selftest_modules.py scripts/selftest/selftest_flake_real_runs.py scripts/selftest/selftest_acceptance_boundaries.py scripts/selftest/selftest_plane_snapshot.py scripts/selftest/selftest_first_freeze_rollback.py scripts/selftest/selftest_dependent_verdict.py
+scripts/vm_land.py	if current != base:	if False:	the app moved during a run and nobody notices
+scripts/vm_land.py	            if dirty:	            if False:	unsaved work on the Mac is overwritten
+scripts/vm_land.py	if out(repo, "rev-list", "--min-parents=2", f"{base}..{tip}"):	if False:	merge commits land
+scripts/vm-sync	[ "$(record_get "$RUN" state)" = "open" ] || die "run $RUN is $(record_get "$RUN" state), not open"	:	a landed run lands again
+scripts/orchestrate.sh	[ -z "$(git status --porcelain)" ] \	true \	a build starts on unsaved work
+scripts/orchestrate.sh	if [ -d scripts/.approved/incoming ] && [ -n	if false && [ -n	a specification not applied is ignored
+scripts/orchestrate.sh	bash "$PLANE_DIR/scripts/phase-gate.sh" manifest HEAD	:	an altered specification is not noticed at the start
+scripts/orchestrate.sh	         die "task lane/integrity gate failed ($file) — hard halt (D-15/D-22)"; }	         true; }	a coder writing outside its file is accepted
+scripts/orchestrate.sh	            task_catch="lint-changed"	            pass=1	a lint fault is accepted
+scripts/orchestrate.sh	[ "$pass" = "1" ] && module_gate "$file"	:	a missing export is accepted
+scripts/orchestrate.sh	      [ "$TESTS_RC" -eq 0 ] || { pass=0; }	      :	failing tests accept the file
+scripts/orchestrate.sh	[ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"	:	a file that changed while tested is accepted
+scripts/orchestrate.sh	      if [ "$TESTS_RC" -eq 0 ]; then iso_pass=$((iso_pass + 1))	      if true; then iso_pass=$((iso_pass + 1))	a test failing alone counts as a flake
+scripts/orchestrate.sh	FAILING="$saved_failing"; FAIL_DETAIL="$saved_detail"; TESTS_RC=1	FAILING="$saved_failing"; FAIL_DETAIL="$saved_detail"; TESTS_RC=0	a red verdict turns green after triage
+scripts/orchestrate.sh	bash "$PLANE_DIR/scripts/phase-gate.sh" em "$phase_start" || die "EM lane/integrity gate failed"	:	a planner that writes files is accepted
+scripts/readiness.py	    if data["scope"] == "scoped":	    if False:	a partial run is called ready
+scripts/readiness.py	    if (data["flake"] or data["attempts"] != 1 or data["failed"] or data["skipped"]):	    if False:	retried or skipped tests are called ready
+scripts/readiness.py	    if results != ["detected"] * len(mutations):	    if False:	undetected planted faults are called ready
+scripts/readiness.py	        data["host"] = {}	        pass	checks the VM claims for the Mac are kept
+scripts/readiness.py	        data.pop("review", None)	        pass	a review written in the VM is kept
+scripts/milestone_plane.py	raise ValueError(f"mid-milestone plane adoption forbidden (D-168): resume {active}")	pass	the builder changes in the middle of a build
+scripts/milestone_plane.py	raise ValueError("preserve or commit local edits before cancellation")	pass	cancelling ignores unsaved work
+scripts/refreeze.sh	[ "$REJECTED" -eq 0 ] || die "$REJECTED check(s) rejected the applied freeze	: || die "$REJECTED check(s) rejected the applied freeze	a rejected freeze is kept
+scripts/validate-plan.py	        errs.append(f"required milestone tests missing from the plan: {missing}")	        pass	a plan leaves out required tests
+scripts/orchestrate.sh	    1) pass=0; task_catch="js-check"	    1) task_catch="js-check"	a broken JavaScript file is accepted
+scripts/orchestrate.sh	    [ "${no_edit%% *}" = 1 ] || echo "$file"	    echo "$file"	a name nobody will write is waited for
+scripts/orchestrate.sh	  for file in ${JS_PENDING:-}; do pending+=(--pending "$file"); done	  :	a file still to be written counts as missing
+scripts/pytest_plugins/swbp_js_check.cjs	  if (error) { report.add(`${file}: does not parse: ${error}`); continue; }	  if (error) continue;	a syntax error is not reported
+scripts/pytest_plugins/swbp_js_check.cjs	      if (missing.length) problems.push(	      if (false) problems.push(	an import of a missing name is not reported
+scripts/pytest_plugins/swbp_js_check.cjs	    return [...free].filter(([name]) => 	    return [...free].filter(([name]) => false && 	an unknown name is not reported
+scripts/validate-plan.py	        for key, kept in delta.get("file_rules", {}).items():	        for key, kept in ():	rules of unfinished files are lost
+scripts/authorship.py	SHORTEST_LINE = 0.1, 0.8, 8	SHORTEST_LINE = 0.1, 9, 8	supplied code counts as the coder's own

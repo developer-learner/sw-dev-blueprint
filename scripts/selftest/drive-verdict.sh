@@ -43,7 +43,7 @@ cd "$WORK"
 # were renamed (the block moved and the harness never noticed).
 BLOCK=$(sed -n '/^# BEGIN D-112 verdict scope/,/^# END D-112 verdict scope/p' \
         "$REPO/scripts/orchestrate.sh" | sed '1d;$d')
-printf '%s' "$BLOCK" | grep -q '^check_budget "feature verdict"' \
+grep -q '^check_budget "feature verdict"' <<< "$BLOCK" \
   || { echo "drive-verdict: could not extract verdict block from orchestrate.sh — did the BEGIN/END markers move?" >&2; exit 65; }
 
 # --- Env inputs (env → shell vars with defaults) ---

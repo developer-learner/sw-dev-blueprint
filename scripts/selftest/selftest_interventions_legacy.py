@@ -120,9 +120,9 @@ def test_old_metrics_table_gets_new_columns_without_losing_rows(history):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     lines = tsv.read_text().splitlines()
-    assert lines[0].endswith("retry_runs\thuman_edits\tpost_success_fixes\tlegacy_regressions")
+    assert lines[0].endswith("retry_runs\thuman_edits\tpost_success_fixes\tlegacy_regressions\tcoded_independent\tcoded_guided\tcoded_supplied")
     assert lines[1].startswith("old1\t") and lines[1].count("\t") == lines[0].count("\t")
-    assert lines[2].split("\t")[11:] == ["1", "1", ""]
+    assert lines[2].split("\t")[11:14] == ["1", "1", ""]
 
 
 # --- D-212: legacy-regression.py -----------------------------------------
@@ -386,7 +386,7 @@ def test_milestone_effectiveness_assessment_tracks_all_seven_metrics(history):
 
     assert data["feature"] == "v4"
     assert data["milestone_sha"] == tip_sha
-    assert data["first_attempt_coder_success"] == {
+    assert data["first_attempt_acceptance"] == {
         "tasks_total": 3,
         "accepted_tasks": 2,
         "unaccepted_tasks": 1,
@@ -457,7 +457,7 @@ def test_assessment_coder_success_requires_acceptance_evidence(tmp_path):
     )
     assert r.returncode == 0, r.stderr
     data = json.loads(r.stdout)
-    assert data["first_attempt_coder_success"] == {
+    assert data["first_attempt_acceptance"] == {
         "tasks_total": 1,
         "accepted_tasks": 0,
         "unaccepted_tasks": 1,

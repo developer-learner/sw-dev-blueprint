@@ -8,8 +8,5 @@ scripts/orchestrate.sh	die() { DIE_MESSAGE="$*"; 	die() { 	the reason a run stop
 scripts/orchestrate.sh	    [ "$phase" != em ] || last_err="$last_err	    true || last_err="$last_err	a model failure is not named
 scripts/orchestrate.sh	    [ "$phase" != em ] || last_err="$last_err	    false || last_err="$last_err	an older model failure is blamed
 scripts/orchestrate.sh	    [ "${FAULT_ROLE:-}" != environment ] || stop_kind	    true || stop_kind	an environment stop is not named
-scripts/vm_recover.py	"--no-renames", "--untracked-files=all",	"--no-renames",	a file in a new folder is missed
-scripts/vm_recover.py	    return _uncommitted(host, touched) if touched else []	    return []	a collision with unsaved work is missed
-scripts/vm_recover.py	        "workspace_uncommitted": _uncommitted(workspace),	        "workspace_uncommitted": [],	unsaved work left behind is not named
 scripts/orchestrate.sh	    if [ "${SWBP_STRICT_CONTEXT_BUDGET:-0}" = "1" ]; then	    if [ "${SWBP_STRICT_CONTEXT_BUDGET:-1}" = "1" ]; then	an oversized request stops a build by default
 scripts/orchestrate.sh	    if [ "${SWBP_STRICT_CONTEXT_BUDGET:-0}" = "1" ]; then	    if false; then	the opt-in stop does nothing

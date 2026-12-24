@@ -109,7 +109,7 @@ extract() {
     *\}) printf '%s\n' "$first"; return 0 ;;
   esac
   body=$(sed -n "/^$1() {/,/^}/p" "$REPO/scripts/orchestrate.sh")
-  printf '%s\n' "$body" | grep -q '^}' \
+  grep -q '^}' <<< "$body" \
     || { echo "drive-plan-live: could not extract $1()" >&2; exit 77; }
   printf '%s\n' "$body"
 }

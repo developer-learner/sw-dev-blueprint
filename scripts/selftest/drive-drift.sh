@@ -72,7 +72,7 @@ cd "$WORK"
 # markers were renamed (the block moved and the harness never noticed).
 BLOCK=$(sed -n '/^# BEGIN D-77 flake triage/,/^# END D-77 flake triage/p' \
         "$REPO/scripts/orchestrate.sh" | sed '1d;$d')
-printf '%s' "$BLOCK" | grep -q '^FLAKE_NOTE=""' \
+grep -q '^FLAKE_NOTE=""' <<< "$BLOCK" \
   || { echo "drive-drift: could not extract flake block from orchestrate.sh — did the BEGIN/END markers move?" >&2; exit 65; }
 
 # --- Env inputs (env → shell vars with defaults) ---

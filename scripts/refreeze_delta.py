@@ -37,6 +37,21 @@ import sys
 from pathlib import Path
 
 
+# contracts.json rules that belong to one inventory file. A later freeze lists
+# other files, so each DELTA keeps its own copy (D-288).
+PER_FILE_RULES = ("smoke_checks", "no_edit_files", "prototype_refs", "modules")
+
+
+def file_rules(contracts: dict) -> dict[str, object]:
+    files = set(contracts.get("files", []))
+    rules: dict[str, object] = {}
+    for key in PER_FILE_RULES:
+        value = contracts.get(key) or {}
+        rules[key] = ([f for f in value if f in files] if isinstance(value, list)
+                      else {f: v for f, v in value.items() if f in files})
+    return rules
+
+
 def family_of(node_id: str) -> str:
     """The stable family of a test node-id: module-prefix + bare test name,
     parametrization stripped. Matches validate-plan.py's _id_family."""
@@ -411,8 +426,7 @@ def untested_js_files(contracts: dict, erd_text: str) -> list[str]:
     """Editable JavaScript files of this freeze that no test pins (advisory).
 
     everything v24..v28: `app.js`, the page's wiring file, was gated by a
-    grep smoke check alone, which cannot see a ReferenceError, a duplicate
-    import or a dropped event handler. A file counts as pinned when any
+    grep smoke check alone, which cannot see a dropped event handler. A file counts as pinned when any
     contracts.test_mapping value or ERD-DELTA mapping row names it."""
     no_edit = set(contracts.get("no_edit_files") or [])
     pinned = set((contracts.get("test_mapping") or {}).values())
@@ -436,9 +450,9 @@ def cmd_untested_js(argv: list[str]) -> int:
     erd = Path(argv[1]) if len(argv) > 1 else None
     erd_text = erd.read_text() if erd is not None and erd.is_file() else ""
     for f in untested_js_files(contracts, erd_text):
-        print(f"WARNING (advisory): editable {f} has no pinned test — a grep "
-              f"smoke check cannot catch a ReferenceError, a duplicate import "
-              f"or a dropped event handler; pin a test that loads the page "
+        print(f"WARNING (advisory): editable {f} has no pinned test — the build "
+              f"checks that it parses, imports and names real things (D-290), not "
+              f"that it does the right thing; pin a test that loads the page "
               f"(contracts.test_mapping or the ERD-DELTA mapping)")
     return 0
 
@@ -502,9 +516,11 @@ def main(argv: list[str]) -> int:
         contracts = json.load(open("scripts/.approved/contracts.json"))
         declared_files = [f for f in contracts.get("changed_files", []) if f]
     inventory_files: list[str] = []
+    rules: dict[str, object] = {}
     if contracts_staged:
         contracts = json.load(open("scripts/.approved/contracts.json"))
         inventory_files = [f for f in contracts.get("files", []) if f]
+        rules = file_rules(contracts)
 
     delta = {
         "changed_contract_ids": _lines(".pipeline-state/refreeze-changed-contracts"),
@@ -515,6 +531,7 @@ def main(argv: list[str]) -> int:
         "changed_tests_granularity": "function",
         "changed_files": declared_files,
         "inventory_files": inventory_files,
+        "file_rules": rules,
     }
     with open(f"scripts/.approved/DELTA-v{new_v}.json", "w") as f:
         json.dump(delta, f, indent=2)

@@ -1,1 +1,2 @@
 scripts/orchestrate.sh	  if [ "$MYPY_RC" -ne 0 ]; then	  if false; then	type errors ignored
+scripts/orchestrate.sh	for lane in os.environ["SWBP_BUILD_DIRS"].split()	for lane in ("src",)	code outside src/ reuses an old result

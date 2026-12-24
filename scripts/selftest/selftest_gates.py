@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -899,6 +900,7 @@ def test_d131_overmapped_pinned_nodeid_left_to_mapping(repo):
     freed there by the M35 relocation, not by the DAG vote)."""
     contracts = dict(CONTRACTS)
     contracts["test_mapping"] = {"tests/test_b.py::test_two": "src/a.py"}
+    contracts["smoke_checks"] = {"src/b.py": "python3 -c 'import src.b'"}   # T2's own check (D-288)
     (repo / "scripts" / ".approved" / "contracts.json").write_text(
         json.dumps(contracts))
     plan = good_plan()
@@ -2955,7 +2957,7 @@ def test_run_exit_trap_records_every_termination_path(tmp_path):
     fn = re.search(r"^record_exit\(\) \{.*?^\}$", source, re.M | re.S)
     assert fn, "record_exit not found — extractor drift"
     fn_body = measurement_fn.group(0) + "\n\n" + fn.group(0)
-    trap_line = re.search(r"^trap 'record_exit' EXIT$", source, re.M)
+    trap_line = re.search(r"^trap 'record_exit \"\$BASH_COMMAND\"' EXIT\nset -E\ntrap .* ERR$", source, re.M)
     assert trap_line, "EXIT trap not installed"
 
     state = tmp_path / ".pipeline-state"
@@ -2980,7 +2982,7 @@ FROZEN_V=77
 
 {fn_body}
 
-trap 'record_exit' EXIT
+{trap_line.group(0)}
 {scenario}
 """
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
@@ -2989,7 +2991,7 @@ trap 'record_exit' EXIT
 
     # 1) clean exit: rc=0 recorded
     (state / "logs" / "run-exit.log").unlink(missing_ok=True)
-    rc, log = run("exit 0")
+    rc, log = run("SUCCESS_RECORDED=1; record_measurement 0 '' ''; exit 0")
     assert rc == 0 and "rc=0" in log and "phase=task-T2" in log
     assert "task=src/api/threads.py" in log
     assert "coder T1 attempt 1 start" in log
@@ -3000,14 +3002,20 @@ trap 'record_exit' EXIT
     (state / "logs" / "run-exit.log").unlink(missing_ok=True)
     rc, log = run("false  # simulate unbounded-variable-style abort")
     assert rc == 1 and "rc=1" in log and "phase=task-T2" in log
+    assert "reason=crashed (exit 1) while running: false" in log
     assert not (state / "escalations").exists(), \
         "trap must not fabricate an escalation on unexpected exit"
 
     # 3) explicit die-style: rc=1 recorded even with a wildly divergent phase
     (state / "phase").write_text("plan\n")
     (state / "logs" / "run-exit.log").unlink(missing_ok=True)
-    rc, log = run("echo halted >&2; exit 3")
-    assert rc == 3 and "rc=3" in log and "phase=plan" in log
+    rc, log = run("DIE_MESSAGE=halted; exit 3")
+    assert rc == 3 and "rc=3" in log and "phase=plan" in log and "reason=halted" in log
+
+    # 4) a signal: the status is an older command's, here a success
+    (state / "logs" / "run-exit.log").unlink(missing_ok=True)
+    rc, log = run("true; kill -TERM $$; sleep 1")
+    assert rc == -signal.SIGTERM and "rc=130" in log and "failure_class=infrastructure" in log
 
 
 def test_success_metrics_are_persisted_before_teardown_and_report(tmp_path):
@@ -3197,7 +3205,7 @@ def test_plan_revisions_helper_precedes_early_exit_trap():
     """
     source = (SCRIPTS / "orchestrate.sh").read_text()
     helper = source.index("plan_revisions_used() {")
-    exit_trap = source.index("trap 'record_exit' EXIT")
+    exit_trap = source.index("trap 'record_exit ")
     plan_phase = source.index("# --- Plan phase:")
     assert helper < exit_trap < plan_phase
     assert source.count("plan_revisions_used() {") == 1
@@ -10844,6 +10852,7 @@ def test_metrics_report_records_row_and_is_idempotent(tmp_path):
         "milestone", "date", "feature", "gate_hours", "selftest_count",
         "selftest_s", "em_calls", "em_waste", "flakes", "success_runs",
         "retry_runs", "human_edits", "post_success_fixes", "legacy_regressions",
+        "coded_independent", "coded_guided", "coded_supplied",
     ])
     assert len(lines) == 2
     row = lines[1].split("\t")

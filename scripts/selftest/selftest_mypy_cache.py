@@ -12,7 +12,7 @@ ORCHESTRATE = SCRIPTS / "orchestrate.sh"
 SANDBOX_STUB = """#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SANDBOX_ARG_LOG"
 case " $* " in
-  *" -- mypy "*) exit "${SANDBOX_MYPY_RC:-0}" ;;
+  *" -- mypy "*) echo "${SANDBOX_MYPY_OUT:-}"; exit "${SANDBOX_MYPY_RC:-0}" ;;
 esac
 cp "$SANDBOX_REPORT_SOURCE" .cache/test-report.json
 exit 0
@@ -31,6 +31,7 @@ __BETWEEN__
 run_tests __SECOND_ARGS__
 echo "FINAL_TESTS_RC=$TESTS_RC"
 echo "FINAL_FAILING=$FAILING"
+echo "FINAL_DETAIL=${FAIL_DETAIL:-}"
 """
 
 
@@ -44,7 +45,7 @@ def _run_twice(
     first_prefix: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the extracted acceptance funnel twice over one pipeline state."""
-    (tmp_path / "src").mkdir()
+    (tmp_path / "src").mkdir(parents=True)
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/test-verdict.py").write_bytes((SCRIPTS / "test-verdict.py").read_bytes())
     (tmp_path / ".cache").mkdir()
@@ -100,6 +101,18 @@ def _run_twice(
     )
     calls = arg_log.read_text().splitlines() if arg_log.exists() else []
     return result, calls
+
+
+def test_an_app_with_its_own_source_folder(tmp_path: Path, monkeypatch):
+    """rich-adoption keeps its code in rich/ (D-292): a changed file there was
+    judged by the old result, and a type error reached the coder without its text."""
+    monkeypatch.setenv("SANDBOX_MYPY_OUT", "rich/a.py:3: error: Incompatible return value")
+    prefix = "mkdir rich; echo 'x = 1' > rich/a.py; echo 'y = 1' > rich/b.py; BUILD_DIRS=(rich/); "
+    result, calls = _run_twice(tmp_path, first_prefix=prefix, changed_files=["rich/a.py"],
+                               between="echo 'y = 2' > rich/b.py")
+    assert result.returncode == 0 and len(_mypy_calls(calls)) == 2, (calls, result.stderr)
+    failed, _ = _run_twice(tmp_path / "failed", first_prefix=prefix, changed_files=["rich/a.py"], mypy_rc=1)
+    assert "FINAL_DETAIL=rich/a.py:3: error: Incompatible return value" in failed.stdout, failed.stderr
 
 
 def _mypy_calls(calls: list[str]) -> list[str]:

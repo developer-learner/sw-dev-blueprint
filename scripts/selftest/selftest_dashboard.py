@@ -271,7 +271,7 @@ def test_the_batch_heading_the_dashboard_reads_is_the_one_the_build_writes():
 def test_the_page_refreshes_itself_and_is_wired_into_the_pipeline():
     raw_orch = (SCRIPTS / "orchestrate.sh").read_text()
     assert "  dashboard_refresh\n}" in raw_orch                       # in mark()
-    assert '  dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc\n  return $rc\n}' in raw_orch
+    assert '  dashboard_refresh 2>/dev/null || true   # the exit trap must never change rc\n  return $code\n}' in raw_orch
     assert 'scripts/dashboard.py" . >/dev/null 2>&1 || true' in (SCRIPTS / "refreeze.sh").read_text()
     assert (SCRIPTS / "dashboard.sh").is_file()
     assert '<meta http-equiv="refresh"' in (SCRIPTS / "dashboard.py").read_text()
