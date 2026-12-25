@@ -19,7 +19,7 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-25, two build safeguards.** Branch `fix/build-safeguards`, not merged.
+**2026-12-25, two build safeguards.** Merged in PR #27.
 A red CI is now asked about on the Mac, before a VM run and before each build
 (D-298). A model server or container fault stops the build instead of costing a
 coder attempt (D-299). Verified by the selftests and simulated milestones, not
