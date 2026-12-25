@@ -28,6 +28,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 while [ "$#" -gt 0 ]; do
   case "$1" in --rw) mkdir -p "$2"; shift 2 ;; --image) echo sim; exit 0 ;; --) shift; break ;; *) break ;; esac
 done
+[ ! -e "$SIM_PODMAN_DOWN" ] || { echo "sandbox-run: podman is not running" >&2; exit 125; }
 export PYTHONPATH="$PWD:$here/pytest_plugins" PYTHONDONTWRITEBYTECODE=1 SWBP_TEST_TIMEOUT=60
 [ "$1" != mypy ] || exit "${SIM_MYPY_RC:-0}"
 if [ "$1" = pytest ]; then shift; set -- "$SIM_PYTHON" -m pytest "$@"; fi
@@ -68,7 +69,8 @@ def make_builder(root: Path, source: Path = REPO) -> Path:
 
 class Models:
     """The coder's replies per file, and the planner's, in order. A reply may be
-    a function: what it does happens while that model is working."""
+    a function: what it does happens while that model is working. A number is an
+    HTTP error, and None a connection the server drops."""
 
     def __init__(self):
         self.coder, self.em, self.log = {}, [], []
@@ -108,6 +110,10 @@ class Models:
                     role, reply = "em", outer.em.pop(0) if outer.em else "{}"
                 outer.log.append((role, user))
                 reply = reply() if callable(reply) else reply
+                if reply is None:
+                    return
+                if isinstance(reply, int):
+                    return self.send_error(reply)
                 self.send({"id": "sim", "model": req.get("model", ""), "object": "chat.completion",
                            "choices": [{"index": 0, "finish_reason": "stop",
                                         "message": {"role": "assistant", "content": reply}}],
@@ -143,6 +149,12 @@ class App:
                     "SIM_PYTHON": sys.executable, "SANDBOX_LLM_HOST": "127.0.0.1",
                     "SANDBOX_LLM_PORT": str(self.models.port), "SWBP_EM_MODEL": "sim-em",
                     "SWBP_CODER_MODEL": "sim-coder", "SWBP_DASHBOARD": "0"}
+        self.podman_down = root / "podman-down"      # while it exists, no container runs
+        self.env["SIM_PODMAN_DOWN"] = str(self.podman_down)
+        if REAL:
+            (shim / "podman").write_text(f'#!/bin/sh\n[ ! -e "{self.podman_down}" ] || exit 125\n'
+                                         f'exec {shutil.which("podman")} "$@"\n')
+            (shim / "podman").chmod(0o755)
         if REAL:        # Podman keeps its images under the real home, also when a test sets another
             self.env.update(HOME=os.environ["HOME"], XDG_DATA_HOME=f"{os.environ['HOME']}/.local/share")
         for name in [k for k in self.env if k.startswith("GIT_")]:

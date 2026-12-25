@@ -27,7 +27,11 @@
 # .pipeline-state/ (run counters). Container pids are capped (SANDBOX_PIDS_LIMIT,
 # default 1024) so generated code cannot fork-bomb the VM.
 # No --rw flags = fully read-only repo (test runs, smoke checks).
+# Exit status: the command's own. 125 means the container never ran it (Podman
+# is down, the image cannot be built, or podman's own failure, which is 125 too),
+# so nobody may read it as a verdict on the code (D-299). 2 = refused arguments.
 set -euo pipefail
+trap 'exit 125' ERR
 
 # The immutable-plane caller executes this helper from the CHILD project while
 # the helper's own bytes live in the plane snapshot.  `$0` therefore identifies
@@ -53,7 +57,7 @@ else
   RECIPE_MODE=canonical
   RECIPE="$PLANE_DIR/Containerfile"
   [ -f "$RECIPE" ] \
-    || { echo "sandbox-run: no Containerfile in the app and none in the builder at $PLANE_DIR" >&2; exit 1; }
+    || { echo "sandbox-run: no Containerfile in the app and none in the builder at $PLANE_DIR" >&2; exit 125; }
 fi
 # Image tag = content hash of what defines it (D-50): the recipe actually used,
 # which mode used it, and requirements.txt. A change to any of them yields a
@@ -120,7 +124,7 @@ while [ $# -gt 0 ]; do
 done
 
 podman info >/dev/null 2>&1 \
-  || { echo "sandbox-run: podman is not running — start it (podman machine start). The sandbox is mandatory (D-30); there is no unsandboxed fallback." >&2; exit 1; }
+  || { echo "sandbox-run: podman is not running — start it (podman machine start). The sandbox is mandatory (D-30); there is no unsandboxed fallback." >&2; exit 125; }
 podman image exists "$IMAGE" || {
   echo "sandbox-run: building sandbox image $IMAGE ($RECIPE_MODE recipe; first run or stack changed)..." >&2
   if [ "$RECIPE_MODE" = override ]; then
@@ -144,6 +148,7 @@ PLUGIN_MOUNT=()
 [ -d "$PLANE_DIR/scripts/pytest_plugins" ] \
   && PLUGIN_MOUNT=(-v "$PLANE_DIR/scripts/pytest_plugins:/swbp-plugins:ro,z")
 
+trap - ERR      # from here the status is the command's own
 # HOME on a tmpfs: pip/pytest need a writable home for cache/session data,
 # and it must not be the (read-only) repo. Ephemeral by design.
 podman run --rm --timeout "$TIMEOUT" \

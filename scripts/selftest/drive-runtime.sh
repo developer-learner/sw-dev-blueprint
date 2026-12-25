@@ -46,7 +46,8 @@ exit "${SANDBOX_STUB_RC:-125}"
 STUB
     chmod +x scripts/sandbox-run.sh
     mark() { :; }
-    eval "$(extract run_tests)"
+    write_state() { :; }
+    for fn in machine_stop keep_marks container_stop run_tests; do eval "$(extract "$fn")"; done
     shift 2
     run_tests "$@"
     echo "FINAL_TESTS_RC=$TESTS_RC"

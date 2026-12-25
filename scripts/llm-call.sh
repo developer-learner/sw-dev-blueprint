@@ -15,6 +15,11 @@
 #     structured output); best-effort — if the server rejects the schema,
 #     the call retries unconstrained and the downstream gate still validates.
 #
+# Exit status (D-299): 0 a usable reply; 65 a reply arrived but is unusable
+# (empty, reasoning only), which is the model's fault; anything else means there
+# was no reply to judge (server down, dropped, timed out, HTTP error, no model
+# mapped), which is not.
+#
 # Model mapping (D-41, unchanged in spirit): never recorded in this repo.
 # The CEO maps roles to models in ~/.config/sw-dev-blueprint/models.env:
 #     SWBP_EM_MODEL=<id as served by the local endpoint>
@@ -76,6 +81,7 @@ SWBP_LLM_USER_FILE="$USER_FILE" SWBP_LLM_PROFILES="$PROFILES" \
 SWBP_LLM_EXPECT_MODEL="$EXPECT_MODEL" \
 python3 - <<'PYEOF'
 from __future__ import annotations
+import http.client
 import json
 import os
 import re
@@ -84,6 +90,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from typing import NoReturn
 
 url = os.environ["SWBP_LLM_URL"]
 model = os.environ["SWBP_LLM_MODEL"]
@@ -206,8 +213,31 @@ def call(body: dict) -> dict:
     req = urllib.request.Request(
         url, json.dumps(body).encode(), {"Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=max_time) as r:
-        return json.load(r)
+    # Just inside the caller's own limit, so that a slow call is recorded here
+    # and not cut off without a trace.
+    with urllib.request.urlopen(req, timeout=max(1, max_time - 5)) as r:
+        reply = json.load(r)
+    if not isinstance(reply, dict):
+        raise ValueError("the reply is not a JSON object")
+    return reply
+
+
+def error_text(e: urllib.error.HTTPError) -> str:
+    """One line: an error page must not push the fault's name out of the log's end."""
+    return " ".join(e.read()[:500].decode(errors="replace").split())
+
+
+def no_reply(outcome: str, why: str) -> NoReturn:
+    """The server gave nothing to judge: record it and say which fault it was."""
+    write_telemetry(outcome)
+    sys.exit(f"llm-call FAIL: {why}")
+
+
+def unusable(outcome: str, why: str) -> NoReturn:
+    """A reply arrived, and the model's part of it cannot be used."""
+    write_telemetry(outcome, resp, finish_reason)
+    print(f"llm-call FAIL: {why}", file=sys.stderr)
+    sys.exit(65)
 
 body = {
     "model": model,
@@ -243,31 +273,42 @@ if schema_path:
     }
 
 try:
-    resp = call(body)
-except urllib.error.HTTPError as e:
-    err_body = e.read()[:500].decode(errors='replace')
-    if schema_path:
-        print(f"llm-call: schema-constrained request rejected by server "
-              f"({e.code}: {err_body}); retrying unconstrained — downstream "
-              f"gate still validates", file=sys.stderr)
-        body.pop("response_format", None)
-        try:
-            resp = call(body)
-        except urllib.error.HTTPError as e2:
-            write_telemetry("http_error")
-            sys.exit(f"llm-call FAIL: unconstrained retry also rejected — "
-                     f"HTTP {e2.code} from {url}: "
-                     f"{e2.read()[:500].decode(errors='replace')}")
-    else:
-        write_telemetry("http_error")
-        sys.exit(f"llm-call FAIL: HTTP {e.code} from {url}: {err_body}")
-except urllib.error.URLError as e:
-    write_telemetry("unreachable")
-    sys.exit(f"llm-call FAIL: cannot reach {url} ({e.reason}) — is the local "
-             f"LLM server running? Halting, not proceeding (Hard Rule 4).")
+    try:
+        resp = call(body)
+    except urllib.error.HTTPError as e:
+        err_body = error_text(e)
+        if schema_path:
+            print(f"llm-call: schema-constrained request rejected by server "
+                  f"({e.code}: {err_body}); retrying unconstrained — downstream "
+                  f"gate still validates", file=sys.stderr)
+            body.pop("response_format", None)
+            try:
+                resp = call(body)
+            except urllib.error.HTTPError as e2:
+                no_reply("http_error", f"unconstrained retry also rejected — HTTP {e2.code} from {url}: {error_text(e2)}")
+        else:
+            no_reply("http_error", f"HTTP {e.code} from {url}: {err_body}")
+except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+    reason = getattr(e, "reason", None) or e
+    if isinstance(reason, TimeoutError):
+        no_reply("timeout", f"no answer from {url} within {max_time}s — the model server is hung, overloaded, "
+                 f"or still loading the model.")
+    if isinstance(e, urllib.error.URLError):
+        no_reply("unreachable", f"cannot reach {url} ({reason}) — is the local "
+                 f"LLM server running? Halting, not proceeding (Hard Rule 4).")
+    no_reply("dropped", f"the model server dropped the connection during the call "
+             f"({type(e).__name__}: {e}) — did it crash or unload the model? ({url})")
+except ValueError as e:
+    no_reply("bad_response", f"the server at {url} did not answer with a chat completion ({e}).")
 
-msg = resp["choices"][0]["message"]
-finish_reason = resp['choices'][0].get('finish_reason', 'unknown')
+try:
+    msg = resp["choices"][0]["message"]
+    finish_reason = resp["choices"][0].get("finish_reason", "unknown")
+    if not isinstance(msg.get("content") or "", str):
+        raise TypeError("content is not text")
+except (KeyError, IndexError, TypeError, AttributeError):
+    no_reply("bad_response", f"the server at {url} did not answer with a chat completion: "
+             f"{json.dumps(resp)[:300]}")
 # Surface WHY generation ended on stderr (lands in the caller's log file):
 # 'stop' = the model finished naturally, 'length' = cut off by the token
 # budget. Downstream parsers use this to distinguish "complete reply that
@@ -275,15 +316,13 @@ finish_reason = resp['choices'][0].get('finish_reason', 'unknown')
 print(f"llm-call: finish_reason={finish_reason}",
       file=sys.stderr)
 content = (msg.get("content") or "").strip()
-reasoning = (msg.get("reasoning_content") or "").strip()
+reasoning = str(msg.get("reasoning_content") or "").strip()
 if not content and reasoning:
-    write_telemetry("reasoning_only", resp, finish_reason)
-    sys.exit(f"llm-call FAIL: model '{model}' for role '{role}' returned "
+    unusable("reasoning_only", f"model '{model}' for role '{role}' returned "
              f"reasoning but no content — this model/backend fails Hard Rule 1 (a seat must "
              f"return its artifact as content); fix its profile or run scripts/seat-check.sh.")
 if not content:
-    write_telemetry("empty_content", resp, finish_reason)
-    sys.exit(f"llm-call FAIL: empty content from model '{model}'.")
+    unusable("empty_content", f"empty content from model '{model}'.")
 
 # Seat verification (--expect-model): when the caller names the model the
 # seat must answer with, the server's own "model" field is the claim to
@@ -313,8 +352,7 @@ if profile.get("strip_think_tags", True):
     # think-handling were eaten mid-anchor).
     content = re.sub(r"\A\s*<think>.*?</think>\s*", "", content, flags=re.DOTALL).strip()
     if not content:
-        write_telemetry("think_only", resp, finish_reason)
-        sys.exit(f"llm-call FAIL: content was only a <think> block from model '{model}'.")
+        unusable("think_only", f"content was only a <think> block from model '{model}'.")
 
 # Strip a single wrapping markdown fence if present (local models add them).
 # Anchored ^...$ matching missed replies wrapped in prose ("Here is the

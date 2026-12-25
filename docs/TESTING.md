@@ -441,7 +441,7 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
 - `scripts/selftest/lifecycle.py` runs whole milestones on one machine through
   the shipped launcher: only the container and the models are stood in for. Use
   it to test a normal, corrected, stopped, killed, interrupted, cancelled or
-  discarded build (D-291).
+  discarded build (D-291), or one whose model server or container fails (D-299).
 - `scripts/selftest/e2e-sim.sh` runs one full milestone through the real
   pipeline in the dev VM with scripted models (`e2e_fake_llm.py`) and checks
   that the gates fire, the catch ledger comes home, and a coder spec report

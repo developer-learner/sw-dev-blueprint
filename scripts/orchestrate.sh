@@ -840,96 +840,16 @@ check_budget() {  # check_budget <checkpoint> — between-phase gate, fail-close
   die "run over budget at '$1' — state persists; a re-run resumes from completed tasks. Healthy-but-slow (cold model load, big suite): raise SWBP_RUN_BUDGET or set 0. Otherwise the timing table names the phase that ate the clock — fix that, don't raise the budget."
 }
 
-# check_ci_health — D-85: a red CI stops the line.
-#
-# CI is the one check that runs OUTSIDE this pipeline's own gates, so it is
-# the only thing that catches what the gates structurally cannot (type errors,
-# lint, a stale lockfile, anything the frozen suite does not assert). Nothing
-# consumed its verdict until now: testchat ran RED for 7 days and 46 runs on a
-# single mypy error, and shipped `[success] spec v56` during the blackout —
-# every internal gate green and correct, the external one shouting into a void
-# (2026-07-24). The 2026-07-14 correction-log rule already said to verify CI
-# before trusting any quality claim; it had no teeth, so it decayed.
-#
-# Fail-closed on a RED verdict; explicitly INCONCLUSIVE (warn, proceed) when
-# the answer cannot be obtained. A check that did not run must say so rather
-# than imply green — Rule 4, and the D-75 precedent for advisory reporting.
-# The escape hatch is deliberate and named: running the pipeline is often
-# exactly how a red CI gets fixed, and a gate with no override in that
-# situation is a deadlock, not a safeguard.
+# check_ci_health — D-85: a red CI stops the line. The rules, and why, are in
+# ci_health.py, which vm-sync also asks on the Mac: a run's copy in the VM has
+# no remote, so this one cannot answer there (D-298).
 check_ci_health() {
-  if [ "${SWBP_SKIP_CI_CHECK:-0}" = "1" ]; then
-    echo "  CI health: SKIPPED (SWBP_SKIP_CI_CHECK=1)"
-    return 0
-  fi
-  local remote branch runs_json verdict state detail
-  remote=$(git remote get-url origin 2>/dev/null || true)
-  if [ -z "$remote" ]; then
-    echo "  CI health: no 'origin' remote — skipped (CI cannot exist yet; the 2026-07-14 meta-rule)"
-    return 0
-  fi
-  if ! command -v gh >/dev/null 2>&1; then
-    echo "  WARNING: CI health INCONCLUSIVE — 'gh' not installed, cannot read CI status. Proceeding."
-    return 0
-  fi
-  if ! timeout 10 gh auth status >/dev/null 2>&1; then
-    echo "  WARNING: CI health INCONCLUSIVE — 'gh' not authenticated ('gh auth status' fails); CI verdict unknown. Proceeding."
-    return 0
-  fi
-  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
-  [ -n "$branch" ] && [ "$branch" != "HEAD" ] || {
-    echo "  WARNING: CI health INCONCLUSIVE — detached HEAD, no branch to query. Proceeding."
-    return 0
-  }
-  # One network call, bounded; python3 (already a hard requirement) parses it,
-  # so this adds no jq dependency.
-  runs_json=$(timeout 20 gh run list --branch "$branch" --limit 20 \
-      --json conclusion,status,workflowName 2>/dev/null || true)
-  if [ -z "$runs_json" ]; then
-    echo "  WARNING: CI health INCONCLUSIVE — 'gh run list' returned nothing (not authenticated, no runs, or network). Proceeding."
-    return 0
-  fi
-  verdict=$(printf '%s' "$runs_json" | python3 -c '
-import json, sys
-try:
-    runs = json.load(sys.stdin)
-except Exception:
-    print("INCONCLUSIVE|gh output was not valid JSON"); sys.exit(0)
-if not runs:
-    print("NONE|no CI runs on this branch yet"); sys.exit(0)
-# gh returns newest first; keep the newest run of EACH workflow. Checking only
-# the single newest run would let a green sibling workflow (swbp-guard) mask a
-# red CI, which is exactly the blackout this decision exists to prevent.
-latest = {}
-for r in runs:
-    latest.setdefault(r.get("workflowName") or "?", r)
-red = sorted(n for n, r in latest.items()
-             if r.get("status") == "completed" and r.get("conclusion") == "failure")
-pending = sorted(n for n, r in latest.items() if r.get("status") != "completed")
-if red:
-    print("RED|" + ", ".join(red))
-elif pending:
-    print("PENDING|" + ", ".join(pending))
-else:
-    print("GREEN|" + ", ".join(sorted(latest)))
-' 2>/dev/null || true)
-  state="${verdict%%|*}"; detail="${verdict#*|}"
-  case "$state" in
-    GREEN)   echo "  CI health: green on '$branch' ($detail)" ;;
-    PENDING) echo "  CI health: run(s) still in flight on '$branch' ($detail) — not a failure; proceeding" ;;
-    NONE)    echo "  CI health: $detail — proceeding" ;;
-    RED)
-      die "CI is RED on branch '$branch' — failing workflow(s): $detail.
-  The pipeline would build on a codebase whose external checks are failing.
-  CI catches what these gates structurally cannot (types, lint, packaging);
-  testchat shipped a [success] during a 7-day CI blackout because nothing
-  consumed this verdict (2026-07-24). That is what this check exists to stop.
-    see it:     gh run list --branch $branch --limit 5
-    diagnose:   gh run view --log-failed
-  If the failure is unrelated to this run — or you are running the pipeline
-  precisely in order to fix it — re-run with the override:
-    SWBP_SKIP_CI_CHECK=1 scripts/orchestrate.sh" ;;
-    *)       echo "  WARNING: CI health INCONCLUSIVE — ${detail:-unrecognized verdict}. Proceeding." ;;
+  local said rc=0
+  said=$(python3 "$PLANE_DIR/scripts/ci_health.py") || rc=$?
+  case "$rc" in
+    0) printf '%s\n' "$said" ;;
+    3) die "CI is RED ${said#CI is RED }" ;;
+    *) echo "  WARNING: CI health INCONCLUSIVE — the check itself failed (exit $rc). Proceeding." ;;
   esac
 }
 
@@ -1496,7 +1416,7 @@ prefetch_launch() {
     [ "$slots" -gt 0 ] || break
     [ "$cand" = "$next" ] && continue
     [ "$(tstat "$cand")" = "pending" ] || continue
-    [ ! -f "$TASK_STATE/$cand.recheck" ] || continue
+    [ ! -f "$TASK_STATE/$cand.recheck" ] && [ ! -f "$TASK_STATE/$cand.untested" ] || continue
     [ "$(counter "$cand" strikes)" = "0" ] || continue
     [ -d "$PREFETCH_DIR/$cand" ] && continue
     deps_ok=1
@@ -1825,16 +1745,49 @@ PYPROGRESS
   printf '%s\n' "$cur_hash" > "$TASK_STATE/$id.lasthash"
 }
 
+# BEGIN D-299 machine faults (selftests extract this block)
+# A fault of the machine says nothing about the coder's work. The build stops
+# and names it; no attempt, strike or repair budget is spent.
+machine_stop() {  # $1 model|infrastructure  $2 what happened
+  FAULT_ROLE="environment"
+  STOP_CLASS="$1"
+  write_state phase ""
+  die "$2 — a machine fault, not counted as a coder attempt. Fix it and run the build again; it goes on from here"
+}
+# untested_stamp <id> <file> — what must be unchanged for a file whose checks a
+# container fault cut off to be tested in the next run, not written again.
+untested_stamp() {
+  printf '%s %s %s %s\n' "$FROZEN_V" "$(counter "$1" revisions)" \
+    "$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$1" --field fingerprint)" \
+    "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$2")"
+}
+# keep_marks — the file being checked got no verdict; say so for the next look
+# at its task. NEXT (the task), under_test (its file, once written) and
+# recheck_stamp are the task loop's; a gate's own `file` may be another one.
+keep_marks() {
+  if [ -n "${recheck_stamp:-}" ]; then
+    printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$NEXT.recheck"
+  elif [ -n "${under_test:-}" ]; then
+    { untested_stamp "$NEXT" "$under_test"; printf '%s\n' "${CODER_RECEIPT:-}"; } > "$TASK_STATE/$NEXT.untested"
+  fi
+}
+# container_stop <what> <output> — sandbox-run.sh said 125: nothing ran.
+container_stop() {
+  keep_marks
+  machine_stop infrastructure "the test container could not run $1: $(printf '%s' "$2" | tail -n 3 | tr '\n' ' ' | head -c 500)"
+}
+# END D-299 machine faults
+
 # smoke_gate <smoke-cmd> — the TPM-authored smoke_check for a task, run in
 # the sandbox after the mapped tests pass. On failure it sets the task loop's
 # pass/evidence/task_catch (D-207 catch label). A function so the gate can be
 # tested on its own (D-208 mutation pass: inline in the loop it was untested).
 smoke_gate() {
   [ -n "$1" ] || return 0
-  local out=""
-  if out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1); then
-    return 0
-  fi
+  local out="" rc=0
+  out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1) || rc=$?
+  [ "$rc" != 0 ] || return 0
+  [ "$rc" != 125 ] || container_stop "the smoke check" "$out"
   local detail
   detail=$(printf '%s' "$out" | tr '\n' ' ' | head -c 900)
   pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"
@@ -1910,6 +1863,7 @@ js_gate() {
     1) pass=0; task_catch="js-check"
        evidence="JavaScript check (D-290): $(printf '%s' "$out" | tr '\n' ';' | head -c 900) — if another script provides a name on the page, say so in a /* global name */ comment" ;;
     3) echo "WARNING (D-290): JavaScript not checked: $out" >&2 ;;
+    125) container_stop "the JavaScript check" "$out" ;;
     *) die "the JavaScript check tooling error: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)" ;;
   esac
 }
@@ -2036,13 +1990,23 @@ run_coder() {
     mark "coder $id attempt $attempt: prefetched reply reused (identical prompt)"
     echo "  coder reply for $id arrived from a parallel prefetch (identical prompt)"
   else
+    local call_rc=0
     SWBP_MAX_OUTPUT="$out_budget" SWBP_LLM_META_OUT="$LOG_DIR/$id-a$attempt.meta" \
       SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
       timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
         --max-time "$AGENT_TIMEOUT" \
       < "$LOG_DIR/$id-a$attempt.prompt" \
-      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" 9>&- 200>&- \
-      || { CODER_EVIDENCE="coder call failed: $(tail -3 "$LOG_DIR/$id-a$attempt.log" | tr '\n' ' ')"; write_state phase ""; return 1; }
+      > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" 9>&- 200>&- || call_rc=$?
+    if [ "$call_rc" != 0 ]; then
+      CODER_EVIDENCE="coder call failed: $(tail -3 "$LOG_DIR/$id-a$attempt.log" | tr '\n' ' ')"
+      if [ "$call_rc" != 65 ]; then      # D-299: 65 = a reply came, and is unusable
+        set_counter "$id" attempts $((attempt - 1))
+        [ "$call_rc" != 124 ] || CODER_EVIDENCE="coder call failed: no reply within ${AGENT_TIMEOUT}s"
+        machine_stop model "$CODER_EVIDENCE"
+      fi
+      write_state phase ""
+      return 1
+    fi
   fi
   # Coder-evidence archive (Phase 6, D-115; P3-1): the flat log name above is a
   # per-run scratchpad — a brief_wrong revision resets the strike counter, so
@@ -2343,6 +2307,12 @@ PYMYPYHASH
         --cache-dir=/tmp/mypy-cache "${mypy_targets[@]}" 2>&1) || MYPY_RC=$?
     fi
   fi
+  # D-299: mypy itself exits 0 to 2. From 125 up it never ran, or was cut off.
+  # A types-only check returns red instead: it runs beside a verdict that must
+  # not be lost.
+  if [ "$MYPY_RC" -ge 125 ] && [ "${RUN_TESTS_TYPES_ONLY:-0}" != 1 ]; then
+    container_stop "the type check (exit $MYPY_RC)" "$MYPY_OUT"
+  fi
   if [ "$MYPY_RC" -ne 0 ]; then
     mark "mypy gate FAILED (rc=$MYPY_RC)"
     FAILING="$mypy_label"
@@ -2371,9 +2341,13 @@ PYMYPYHASH
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
   # D-278: -p swbp_hung_test stops the run at a hung test and names it.
-  "$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
-    --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" >/dev/null 2>&1 || pytest_rc=$?
+  local pytest_err=""
+  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
+    --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" 2>&1 >/dev/null) || pytest_rc=$?
   LAST_PYTEST_RC=$pytest_rc
+  # D-299: pytest itself exits 0 to 5; these three mean it never started. 137
+  # (killed: time or memory) may be the generated code, so it stays "no verdict".
+  case "$pytest_rc" in 125|126|127) container_stop "the tests (exit $pytest_rc)" "$pytest_err" ;; esac
   local out
   if out=$(SWBP_MAXFAIL="$maxfail" python3 "$PLANE_DIR/scripts/test-verdict.py" "$pytest_rc" "${test_args[@]}"); then
     TESTS_RC=0; FAILING=""; FAIL_DETAIL=""
@@ -3449,6 +3423,7 @@ while :; do
     [ "$(tstat "$id")" = "blocked" ] && continue
     [ "$deps_ok" = "1" ] && { NEXT="$id"; break; }
   done
+  under_test=""; recheck_stamp=""; untested_receipt=""   # D-299: of the task being checked
   [ -n "$NEXT" ] || break
 
   id="$NEXT"
@@ -3463,7 +3438,17 @@ while :; do
   done <<< "$mapped_out"
   smoke=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)
   strikes=$(counter "$id" strikes)
-  recheck_stamp=""
+  if [ -f "$TASK_STATE/$id.untested" ]; then   # D-299: written, but never tested
+    if [ "$recheck" = 0 ] && [ -f "$file" ] &&
+       [ "$(head -n 1 "$TASK_STATE/$id.untested")" = "$(untested_stamp "$id" "$file")" ]; then
+      echo "  $file was written before the test container failed — testing it now"
+      recheck=1
+      under_test="$file"
+      untested_receipt=$(tail -n +2 "$TASK_STATE/$id.untested")
+      CODER_RECEIPT="$untested_receipt"
+    fi
+    rm -f "$TASK_STATE/$id.untested"
+  fi
   if [ -f "$TASK_STATE/$id.recheck" ]; then
     fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
     if { [ "$fp_now" = "$(cat "$TASK_STATE/$id.recheck")" ] ||
@@ -3492,7 +3477,7 @@ while :; do
   if [ -n "$recheck_stamp" ] && recheck_can_wait; then
     wait_for_group=1
   elif ! settle_deferred; then
-    [ -z "$recheck_stamp" ] || printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+    keep_marks
     continue
   fi
   if [ "$recheck" = 1 ]; then
@@ -3532,7 +3517,7 @@ while :; do
   CODER_EVIDENCE=""
   CODER_CATCH=""
   CODER_SPEC_REPORT=0
-  CODER_RECEIPT=""
+  CODER_RECEIPT="$untested_receipt"
   CODER_BLOCK=""
   task_catch=""   # D-207: the gate that rejected this attempt, if any
   if [ "$recheck" = 1 ]; then
@@ -3552,6 +3537,7 @@ while :; do
   if [ "$coder_ok" = "1" ]; then
     checked_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
       || die "cannot fingerprint task output $file"
+    [ "$recheck" = 1 ] || [ "$no_edit" = 1 ] || under_test="$file"
     if [ "$recheck" = 1 ]; then
       :  # No model output to commit.
     elif [ -z "$(git status --porcelain -- "$file" 2>/dev/null)" ]; then

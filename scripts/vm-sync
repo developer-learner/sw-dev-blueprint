@@ -29,6 +29,10 @@
 # Inside the VM a run lives at ~/swbp-runs/<project>/<run>/ws on branch
 # swbp-run. Agents in the VM work there (e.g. `swbp orchestrate --app <ws>`).
 #
+# start, and an exec that builds, first ask GitHub from here whether the branch's
+# CI is red, and stop if it is (D-85, D-298): the VM cannot ask. A run started
+# with SWBP_SKIP_CI_CHECK=1 stays exempt, because it may be the fix.
+#
 # Environment: SWBP_VM_NAME (default dev-vm). SWBP_VM_FAKE_HOME runs the "VM"
 # side locally under that directory instead of through limactl (selftests).
 set -euo pipefail
@@ -61,6 +65,12 @@ vm_get() {  # vm_get <absolute VM path> <host file>
   else limactl copy "$VM:$1" "$2"; fi
 }
 q() { printf '%q' "$1"; }
+ci_health() {  # ci_health <branch> <commit> — stops on a red CI, and only then
+  local rc=0
+  (cd "$PROJECT" && python3 "$HERE/ci_health.py" --branch "$1" --commit "$2") >&2 || rc=$?
+  [ "$rc" != 3 ] || die "stopped before anything ran, because CI is red (see above)"
+  [ "$rc" = 0 ] || echo "vm-sync: warning — CI health unknown, the check itself failed" >&2
+}
 
 # --- arguments ---------------------------------------------------------------
 [ $# -ge 2 ] || usage
@@ -265,6 +275,7 @@ case "$CMD" in
     if [ -n "$(git -C "$PROJECT" status --porcelain)" ]; then
       echo "vm-sync: note — uncommitted host changes are NOT in the snapshot (committed HEAD only)" >&2
     fi
+    ci_health "$BRANCH" "$BASE"
     RUN="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
     TMP="$(mktemp -d "${TMPDIR:-/tmp}/vm-sync.XXXXXX")"
     trap 'rm -rf "$TMP"' EXIT
@@ -291,6 +302,7 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     mkdir -p "$RECORDS"
     printf 'base=%s\nbranch=%s\nvm_path=%s\ncreated=%s\nstate=open\n' \
       "$BASE" "$BRANCH" "$RDIR/ws" "$(date -u +%FT%TZ)" > "$RECORDS/$RUN"
+    [ "${SWBP_SKIP_CI_CHECK:-0}" != 1 ] || echo "skip_ci=1" >> "$RECORDS/$RUN"
     echo "run $RUN started: $NAME@$BRANCH ${BASE:0:12} -> VM $RDIR/ws"
     echo "$RUN"
     ;;
@@ -302,6 +314,9 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     [ "${1:-}" = "--" ] && shift
     [ $# -ge 1 ] || usage
     WS="$(record_get "$RUN" vm_path)"
+    case " $* " in *orchestrate*)
+      [ "$(record_get "$RUN" skip_ci)" = 1 ] || ci_health "$(record_get "$RUN" branch)" "$(record_get "$RUN" base)" ;;
+    esac
     cmd=""
     for a in "$@"; do cmd="$cmd $(q "$a")"; done
     rc=0

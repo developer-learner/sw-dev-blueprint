@@ -21,6 +21,43 @@
 
 ## Decisions
 
+## D-299 — 2026-12-25 — A fault of the machine stops the build and is not a coder attempt
+
+A model server that went away, or a test container that never ran, was recorded
+as a failed coder attempt. It cost a strike and one of the six attempts a file
+has per milestone (D-260), and a type check that never started was reported as a
+type error. Most failed calls also ended in a traceback with no usage record.
+Now the scripts say which it was. `llm-call.sh` exits 65 only when a reply
+arrived and is unusable (empty or reasoning only), which stays the coder's
+failure; any other nonzero exit means there was no reply. It records timeouts,
+dropped connections and answers that are no chat completion as it does the rest.
+`sandbox-run.sh` exits 125 when the container never ran. The build then stops,
+names the fault, and spends no strike and no attempt. A file already written
+when the container failed is tested by the next build, not written again; its
+attempt counts if it fails then. A new spec or a revised brief sends it to the
+coder as usual.
+Kept as before: a container killed while tests run (137) gives no verdict,
+because the generated code may be the cause. A type check beside a finished
+verdict fails without ending the run. The freeze's own checks are unchanged.
+**Do not suggest:** retrying the call or the container automatically (Cardinal
+Rule: find the cause first), or treating an empty reply as a machine fault.
+
+## D-298 — 2026-12-25 — CI is asked on the Mac, before the VM copy and before each build
+
+D-85 stops a build on a red CI. Since D-205 a build runs in the VM, on a copy
+with no remote and no `gh`, so the check skipped itself every time and said CI
+could not exist yet. `scripts/ci_health.py` now holds the one check. `vm-sync`
+runs it on the Mac at `start` and before an `exec` that builds;
+`orchestrate.sh` still runs it for a checkout that has a remote. A branch CI
+never ran on answers for the default branch's commits it contains.
+`timed_out` and `startup_failure` count as red, and a cancelled run no longer
+hides the one before it. An answer that cannot be had is still INCONCLUSIVE and
+the build proceeds. `SWBP_SKIP_CI_CHECK=1` still overrides; given at `start`, it
+holds for that whole run, because such a run is usually the repair.
+A build started by hand inside the VM is covered by the check at `start` only.
+**Do not suggest:** giving the VM a remote or GitHub credentials so that it can
+ask for itself; D-205 keeps both out.
+
 ## D-297 — 2026-12-24 — Model usage is part of the trial's measurements
 
 The pipeline records tokens and time of every model call (D-282), but in the VM

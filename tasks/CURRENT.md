@@ -19,8 +19,14 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
-**2026-12-24, milestone speed trial.** PR #25 holds D-293
-to D-296, and branch `feat/trial-model-usage` adds model usage (D-297): warnings at the freeze for files no test covers, reuse of the recorded
+**2026-12-25, two build safeguards.** Merged in PR #27.
+A red CI is now asked about on the Mac, before a VM run and before each build
+(D-298). A model server or container fault stops the build instead of costing a
+coder attempt (D-299). Verified by the selftests and simulated milestones, not
+by a live app milestone.
+
+**2026-12-24, milestone speed trial.** Merged in PR #25 (D-293 to D-296) and PR
+#26 (D-297, model usage): warnings at the freeze for files no test covers, reuse of the recorded
 full test run, nine-worker comparisons beside finished milestones, and timing
 from request to acceptance. Pending: five Everything features with it, one of
 them large; none has started. Comparisons run on the separate benchmark VM; dev-vm keeps its size for now. Not

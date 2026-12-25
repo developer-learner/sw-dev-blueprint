@@ -188,6 +188,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-299**: A model server or container fault stops the build and names itself; it spends no strike or repair attempt, and a file already written is tested by the next build
 - **D-297**: The trial reports tokens per role and model; `vm-sync` brings the pipeline's model call record home
 - **D-296**: A feature is timed from the business request to the CEO's acceptance, later corrections included; unrecorded time is unknown, not zero
 - **D-295**: Nine parallel test workers run beside finished milestones for comparison; nothing in the pipeline reads the result
@@ -227,6 +228,7 @@ DELETE /api/v1/[resource]/:id       delete
 
 - **D-19**: `docs/.pm-last-review` — PM-owned ref marker
 - **D-85**: A red CI stops the line — pre-flight consumes the external verdict, INCONCLUSIVE when it cannot, `SWBP_SKIP_CI_CHECK=1` to override
+- **D-298**: ...and it is asked on the Mac, by `vm-sync`, before a run starts and before each build; the VM cannot ask
 - **D-25**: INV-3 — decision-traceability gate (retired 2026-07-22, see D-25 amendment; keeping this section current is now a PM-review discipline)
 - **D-33**: Fleet drift — birth-SHA identity, ownership-split manifests
 - **D-34/D-35**: Fleet propagation — copied children used `update-template.sh`; linked children delegated to `link-template.sh` (both retired at stage F, D-218: apps pin `.swbp` and run from the builder)

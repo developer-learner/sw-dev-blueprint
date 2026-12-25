@@ -5518,9 +5518,9 @@ def _runtime_git_commit(repo, subject):
 
 
 def test_run_tests_rejects_stale_green_report_when_sandbox_fails(tmp_path):
-    """A failed sandbox launch must not replay the previous invocation's
-    green JSON report. The runner deletes the report before launch, so the
-    existing NO_REPORT path produces an inconclusive verdict."""
+    """A failed run must not replay the previous invocation's green JSON
+    report. The runner deletes the report before launch: a container that never
+    ran stops the build (D-299), and one that was killed leaves NO_REPORT."""
     cache = tmp_path / ".cache"
     cache.mkdir()
     (cache / "test-report.json").write_text(json.dumps({
@@ -5529,13 +5529,32 @@ def test_run_tests_rejects_stale_green_report_when_sandbox_fails(tmp_path):
                    "outcome": "passed"}],
         "collectors": [],
     }))
+    for rc in ("125", "126", "127"):
+        r = subprocess.run(
+            ["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)],
+            capture_output=True, text=True, env={**os.environ, "SANDBOX_STUB_RC": rc},
+        )
+        assert r.returncode == 1 and "FINAL_" not in r.stdout, (r.stdout, r.stderr)
+        assert f"the test container could not run the tests (exit {rc})" in r.stderr
     r = subprocess.run(
         ["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, env={**os.environ, "SANDBOX_STUB_RC": "137"},
     )
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "FINAL_TESTS_RC=3" in r.stdout
     assert "FINAL_FAILING=NO_REPORT" in r.stdout
+
+
+@pytest.mark.parametrize("rc,types_only,stops", [("125", "0", True), ("137", "0", True), ("2", "0", False),
+                                                 ("125", "1", False)])
+def test_run_tests_a_type_check_that_never_ran_is_not_a_type_error(tmp_path, rc, types_only, stops):
+    """D-299: it was charged to the coder as a mypy failure. Beside a verdict
+    (types only) it is red, but does not end the run."""
+    (tmp_path / ".cache").mkdir()
+    r = subprocess.run(["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)], capture_output=True, text=True,
+                       env={**os.environ, "SANDBOX_MYPY_RC": rc, "RUN_TESTS_TYPES_ONLY": types_only})
+    assert ("FINAL_FAILING=mypy:src" in r.stdout) != stops, (r.stdout, r.stderr)
+    assert ("could not run the type check" in r.stderr) == stops == (r.returncode == 1)
 
 
 def test_run_tests_mypy_gate_fails_closed(tmp_path):
@@ -7030,6 +7049,38 @@ def test_ci_gh_failure_is_inconclusive_not_green(tmp_path):
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "INCONCLUSIVE" in r.stdout
     assert "green" not in r.stdout
+
+
+@pytest.mark.parametrize("conclusion", ["timed_out", "startup_failure"])
+def test_ci_that_did_not_finish_its_checks_is_red(tmp_path, conclusion):
+    r = run_drive_ci(tmp_path, runs=[_run("CI", conclusion)])
+    assert r.returncode != 0 and "CI is RED" in r.stderr, (r.stdout, r.stderr)
+
+
+def test_ci_a_cancelled_run_does_not_hide_the_red_one_before_it(tmp_path):
+    r = run_drive_ci(tmp_path, runs=[_run("CI", "cancelled"), _run("CI", "failure")])
+    assert r.returncode != 0 and "CI is RED" in r.stderr, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("contained,rc", [(True, 1), (False, 0)])
+def test_ci_new_branch_answers_for_the_default_branch_it_contains(tmp_path, contained, rc):
+    """D-298: CI never ran on a new branch, so its red base went unnoticed. A
+    red commit the branch does not contain is not its problem."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path,
+                              check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("checkout", "-q", "-b", "elsewhere")
+    git("commit", "-q", "--allow-empty", "-m", "not in the new branch")
+    red = git("rev-parse", "main" if contained else "elsewhere")
+    git("update-ref", "refs/remotes/origin/main", red)
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git("checkout", "-q", "-b", "feature", "main")
+    (tmp_path / "gh-output-feature").write_text("[]")
+    r = run_drive_ci(tmp_path, runs=[{**_run("CI", "failure"), "headSha": red}])
+    assert r.returncode == rc, (r.stdout, r.stderr)
+    assert ("CI is RED on branch 'main'" in r.stderr) == contained
 
 
 def test_ci_override_skips_even_a_red_build(tmp_path):

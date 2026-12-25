@@ -159,7 +159,8 @@ SMOKE_HARNESS = EXTRACT + r'''
 set -euo pipefail
 PLANE_DIR="$PWD"; mkdir -p scripts
 printf '#!/bin/sh\nexit %s\n' "$SANDBOX_RC" > scripts/sandbox-run.sh; chmod +x scripts/sandbox-run.sh
-eval "$(extract smoke_gate)"
+for fn in machine_stop keep_marks container_stop smoke_gate; do eval "$(extract "$fn")"; done
+die() { echo "FAIL: $*"; exit 1; }; write_state() { :; }
 pass=1; evidence=""; task_catch=""
 [ "$pass" = "1" ] && smoke_gate "$SMOKE"
 echo "PASS=$pass CATCH=${task_catch:--} EVIDENCE=${evidence:--}"
@@ -176,6 +177,13 @@ def test_passing_or_absent_smoke_check_leaves_the_task_green(tmp_path):
     for rc, smoke in (("0", "true"), ("1", "")):
         r = _shell(SMOKE_HARNESS, tmp_path, ORCH=str(ORCHESTRATE), SANDBOX_RC=rc, SMOKE=smoke)
         assert "PASS=1 CATCH=-" in r.stdout, (rc, smoke, r.stdout, r.stderr)
+
+
+def test_a_smoke_check_that_never_ran_stops_the_build(tmp_path):
+    """D-299: 125 says the container did not run; that is no smoke failure."""
+    r = _shell(SMOKE_HARNESS, tmp_path, ORCH=str(ORCHESTRATE), SANDBOX_RC="125", SMOKE="true")
+    assert r.returncode == 1 and "PASS=" not in r.stdout, (r.stdout, r.stderr)
+    assert "the test container could not run the smoke check" in r.stdout
 
 
 def test_every_runtime_catch_label_is_in_the_gate_inventory():

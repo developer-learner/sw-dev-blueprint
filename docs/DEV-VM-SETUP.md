@@ -57,6 +57,9 @@ everything in it, then replay those commits in an ordinary run (D-291):
 - `start` clones the current branch's **committed** HEAD onto the VM's disk.
   Uncommitted and ignored host files (`.env`, drafts) do not go across unless
   named with `--copy-file`, and a copied file never comes back.
+- `start`, and an `exec` that builds, first ask GitHub whether the branch's CI is
+  red, and stop if it is (D-298). If this run is the repair, start it with
+  `SWBP_SKIP_CI_CHECK=1 scripts/vm-sync start ...`; its builds are then exempt.
 - Inside the VM the run is an ordinary checkout on branch `swbp-run`; run the
   pipeline there as before (`swbp orchestrate --app <that path>`). An
   interrupted run stays on the VM's disk and can simply continue.
