@@ -113,8 +113,10 @@ def check(tmp_path, monkeypatch):
     (tmp_path / "tests/test_a.py").write_text("def test_offline():\n    pass\n")
     (tmp_path / "uichecks").mkdir()
 
-    def go(rc, extra=(), dirty=""):
-        seen = types.SimpleNamespace(command=None, recorded=None)
+    def go(rc, extra=(), dirty="", failed=(), alone=()):
+        """`failed`: tests the run reports; `alone`: exit codes of their repeats, in order."""
+        seen = types.SimpleNamespace(command=None, recorded=None, repeats=0)
+        codes = iter(alone)
 
         def fake(command, **_):
             command = [str(c) for c in command]
@@ -123,7 +125,12 @@ def check(tmp_path, monkeypatch):
             if "--host" in command:
                 seen.recorded = command[-2:]
                 return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+            if seen.command:
+                seen.repeats += 1
+                assert "-n 0" in " ".join(command)
+                return types.SimpleNamespace(returncode=next(codes))
             seen.command = command
+            module.FAILED.write_text("".join(f"{t}\n" for t in failed))
             return types.SimpleNamespace(returncode=rc)
         monkeypatch.setattr(module.subprocess, "run", fake)
         seen.rc = module.main(list(extra))
@@ -146,6 +153,18 @@ def test_the_run_is_an_iphone_in_webkit_and_its_verdict_is_recorded(check):
 def test_a_run_without_a_verdict_is_never_a_pass(check, rc):
     seen = check.go(rc)
     assert seen.rc == 2 and seen.recorded is None
+
+
+def test_a_failure_counts_unless_it_passes_alone_every_time(check, capsys):
+    one = ["tests/test_a.py::test_x[webkit]"]
+    flaky = check.go(1, failed=one, alone=[0, 0, 0])
+    assert flaky.rc == 0 and flaky.recorded == ["iphone-safari", "pass"]
+    assert "FLAKY: tests/test_a.py::test_x[webkit]" in capsys.readouterr().out
+    real = check.go(1, failed=one, alone=[0, 0, 1])
+    assert real.rc == 1 and real.recorded == ["iphone-safari", "fail"]
+    many = check.go(1, failed=[f"tests/test_a.py::test_{i}" for i in range(4)])
+    assert many.rc == 1 and many.repeats == 0
+    assert check.go(1).rc == 1                      # failed without naming a test
 
 
 def test_a_partial_or_uncommitted_run_is_not_recorded(check):

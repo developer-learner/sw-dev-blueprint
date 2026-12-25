@@ -12,3 +12,5 @@ scripts/iphone_check.py	        if not reason.strip():	        if False:	a froze
 scripts/iphone_check.py	        if gone := missing(skips):	        if gone := []:	a renamed test stays skipped unseen
 scripts/readiness.py	    if Path("uichecks").is_dir() and IPHONE not in checks:	    if False:	a build is ready without its iPhone run
 scripts/pytest_plugins/swbp_iphone.py	    if not _needs_worker:	    if False:	the service worker hides the stand-in server
+scripts/iphone_check.py	    if not failed or len(failed) > REPEATS:	    if not failed:	many failures at once are written off as flaky
+scripts/iphone_check.py	                return []	                pass	a test that still fails alone is written off as flaky

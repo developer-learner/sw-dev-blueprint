@@ -11,6 +11,7 @@ test whose own code (or a module string it uses) names `serviceWorker`, or that
 is marked `@pytest.mark.service_worker`.
 """
 import inspect
+import os
 
 import pytest
 from playwright.sync_api import Browser
@@ -50,7 +51,22 @@ def needs_worker(function, module) -> bool:
         if isinstance(value, str) and "serviceWorker" in value)
 
 
+class FailedTests:
+    """Name the failed tests for iphone_check.py, one node id per line."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            with open(self.path, "a", encoding="utf-8") as out:
+                out.write(report.nodeid + "\n")
+
+
 def pytest_configure(config):
+    path = os.environ.get("SWBP_IPHONE_FAILED")
+    if path and not hasattr(config, "workerinput"):     # xdist workers report to the main process
+        config.pluginmanager.register(FailedTests(path), "swbp-iphone-failed")
     config.addinivalue_line("markers", "service_worker: runs with the app's service worker (D-300)")
 
 

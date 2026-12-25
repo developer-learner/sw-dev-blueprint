@@ -38,6 +38,9 @@ asked to try basic flows on a phone.
 A failure there is the app's until shown otherwise. The first run had 51, all
 from the test engine: 13px text instead of 17px, and a service worker hiding
 requests from the stand-in server. `swbp_iphone` corrects both.
+Up to three failed tests are repeated alone. One that passes three times is
+printed as FLAKY and does not fail the run: on a busy Mac a swipe test measured a
+row while the list redrew, once in 84 runs. Four or more failures always fail it.
 Not covered: Vortex, whose page sits in a Python string and whose UI the CEO calls
 nearly frozen (CEO choice, 2026-12-25); and a real iPhone, which WebKit is not.
 **Do not suggest:** a manual trial as the check of a flow; a second frozen suite for

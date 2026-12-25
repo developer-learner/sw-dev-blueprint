@@ -15,6 +15,8 @@ reason, or naming a test that is gone, fails the run.
 An app with a `uichecks/` folder is not ready for product review until this
 passes on its commit (readiness, D-247). The result is recorded as the host check
 `iphone-safari` beside the finalized full run. With pytest args nothing is recorded.
+Up to three failed tests are repeated alone: if each then passes three times it is
+reported as FLAKY and does not fail the run.
 WebKit is Safari's engine, not Safari: a real iPhone can still differ.
 Exit: 0 all passed, 1 a test failed or the list is wrong, 2 could not run.
 """
@@ -29,6 +31,8 @@ HERE = Path(__file__).resolve().parent
 CHECK = "iphone-safari"
 DEVICE = "iPhone 15"
 CHECKS = Path("uichecks")
+FAILED = Path(".cache/iphone-failed")
+REPEATS = 3
 SKIPS = CHECKS / "not-on-iphone.txt"
 
 
@@ -63,9 +67,9 @@ def environment():
     return python
 
 
-def command(python, skips, extra):
+def command(python, skips, extra, workers=None):
     paths = ["tests"] + ([str(CHECKS)] if any(CHECKS.glob("test_*.py")) else [])
-    workers = str(max(1, min(6, (os.cpu_count() or 2) // 2)))
+    workers = str(max(1, min(6, (os.cpu_count() or 2) // 2)) if workers is None else workers)
     return [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "swbp_iphone",
             "-p", "swbp_hung_test", "-n", workers, "--browser", "webkit", "--device", DEVICE, "-k", "webkit",
             *(f"--deselect={test}" for test in skips), *(extra or paths)]
@@ -79,6 +83,19 @@ def missing(skips):
         if not name or not Path(file).is_file() or f"def {name.split('[')[0]}(" not in Path(file).read_text():
             gone.append(test)
     return gone
+
+
+def only_flaky(python, env):
+    """The failed tests, if each passes alone REPEATS times in a row; else []."""
+    failed = sorted(set(FAILED.read_text().splitlines())) if FAILED.is_file() else []
+    if not failed or len(failed) > REPEATS:         # many at once is no timing accident
+        return []
+    alone = {k: v for k, v in env.items() if k != "SWBP_IPHONE_FAILED"}
+    for test in failed:
+        for _ in range(REPEATS):
+            if subprocess.run(command(python, {}, [test], workers=0), env=alone).returncode:
+                return []
+    return failed
 
 
 def record(outcome):
@@ -107,8 +124,14 @@ def main(extra):
     head = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout
     path = os.pathsep.join(filter(None, [str(HERE / "pytest_plugins"), os.environ.get("PYTHONPATH")]))
     Path(".cache").mkdir(exist_ok=True)         # the hung-test guard (D-278) writes there
-    env = {"SWBP_TEST_TIMEOUT": "90", **os.environ, "PYTHONPATH": path}
+    FAILED.unlink(missing_ok=True)
+    env = {"SWBP_TEST_TIMEOUT": "90", **os.environ, "PYTHONPATH": path,
+           "SWBP_IPHONE_FAILED": str(FAILED.resolve())}
     ran = subprocess.run(command(python, skips, extra), env=env).returncode
+    if ran == 1 and (flaky := only_flaky(python, env)):
+        ran = 0
+        for test in flaky:
+            print(f"FLAKY: {test} failed once, then passed alone {REPEATS} times. Fix it if it returns.")
     for test, reason in skips.items():
         print(f"not run as an iPhone: {test}: {reason}")
     if ran not in (0, 1):               # 5 = nothing collected: silence is not a pass
