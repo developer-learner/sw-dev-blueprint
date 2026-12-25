@@ -172,7 +172,7 @@ if [ "$MILESTONES" = 1 ]; then
     python3 -m venv ../venv && ../venv/bin/pip install -q pytest==8.4.2 pytest-json-report==1.5.0 pytest-xdist
     export PATH=\"\$PWD/../venv/bin:\$PATH\" PYTHONDONTWRITEBYTECODE=1 SWBP_LIFECYCLE_SANDBOX=real
     python -m pytest -q -p no:cacheprovider -n 3 --basetemp=../milestones scripts/selftest/selftest_lifecycle.py \
-      scripts/selftest/selftest_build_guards.py scripts/selftest/selftest_js_check.py scripts/selftest/selftest_authorship.py
+      scripts/selftest/selftest_build_guards.py scripts/selftest/selftest_js_check.py scripts/selftest/selftest_authorship.py scripts/selftest/selftest_machine_faults.py
   " || fail "a milestone failed in the real container"
   ok "every milestone passed in the real container"
 fi

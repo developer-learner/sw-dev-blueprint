@@ -21,6 +21,27 @@
 
 ## Decisions
 
+## D-299 — 2026-12-25 — A fault of the machine stops the build and is not a coder attempt
+
+A model server that went away, or a test container that never ran, was recorded
+as a failed coder attempt. It cost a strike and one of the six attempts a file
+has per milestone (D-260), and a type check that never started was reported as a
+type error. Most failed calls also ended in a traceback with no usage record.
+Now the scripts say which it was. `llm-call.sh` exits 65 only when a reply
+arrived and is unusable (empty or reasoning only), which stays the coder's
+failure; any other nonzero exit means there was no reply. It records timeouts,
+dropped connections and answers that are no chat completion as it does the rest.
+`sandbox-run.sh` exits 125 when the container never ran. The build then stops,
+names the fault, and spends no strike and no attempt. A file already written
+when the container failed is tested by the next build, not written again; its
+attempt counts if it fails then. A new spec or a revised brief sends it to the
+coder as usual.
+Kept as before: a container killed while tests run (137) gives no verdict,
+because the generated code may be the cause. A type check beside a finished
+verdict fails without ending the run. The freeze's own checks are unchanged.
+**Do not suggest:** retrying the call or the container automatically (Cardinal
+Rule: find the cause first), or treating an empty reply as a machine fault.
+
 ## D-298 — 2026-12-25 — CI is asked on the Mac, before the VM copy and before each build
 
 D-85 stops a build on a red CI. Since D-205 a build runs in the VM, on a copy

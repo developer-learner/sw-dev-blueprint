@@ -399,7 +399,8 @@ def test_a_scope_with_every_frozen_test_runs_as_the_full_suite(tmp_path):
 
 # --- D-280: rechecks of accepted files --------------------------------------
 
-LOOP = SOURCE[SOURCE.index("# BEGIN D-280 shared rechecks"):SOURCE.index("# END D-280 shared rechecks")] + \
+LOOP = SOURCE[SOURCE.index("# BEGIN D-299 machine faults"):SOURCE.index("# END D-299 machine faults")] + \
+    SOURCE[SOURCE.index("# BEGIN D-280 shared rechecks"):SOURCE.index("# END D-280 shared rechecks")] + \
     SOURCE[SOURCE.index('RED_VERDICT_HEAD=""\nwhile :; do'):SOURCE.index("# --- D-77: flake triage")]
 HARNESS = r'''
 set -euo pipefail

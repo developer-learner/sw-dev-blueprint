@@ -5518,9 +5518,9 @@ def _runtime_git_commit(repo, subject):
 
 
 def test_run_tests_rejects_stale_green_report_when_sandbox_fails(tmp_path):
-    """A failed sandbox launch must not replay the previous invocation's
-    green JSON report. The runner deletes the report before launch, so the
-    existing NO_REPORT path produces an inconclusive verdict."""
+    """A failed run must not replay the previous invocation's green JSON
+    report. The runner deletes the report before launch: a container that never
+    ran stops the build (D-299), and one that was killed leaves NO_REPORT."""
     cache = tmp_path / ".cache"
     cache.mkdir()
     (cache / "test-report.json").write_text(json.dumps({
@@ -5529,13 +5529,32 @@ def test_run_tests_rejects_stale_green_report_when_sandbox_fails(tmp_path):
                    "outcome": "passed"}],
         "collectors": [],
     }))
+    for rc in ("125", "126", "127"):
+        r = subprocess.run(
+            ["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)],
+            capture_output=True, text=True, env={**os.environ, "SANDBOX_STUB_RC": rc},
+        )
+        assert r.returncode == 1 and "FINAL_" not in r.stdout, (r.stdout, r.stderr)
+        assert f"the test container could not run the tests (exit {rc})" in r.stderr
     r = subprocess.run(
         ["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)],
-        capture_output=True, text=True,
+        capture_output=True, text=True, env={**os.environ, "SANDBOX_STUB_RC": "137"},
     )
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert "FINAL_TESTS_RC=3" in r.stdout
     assert "FINAL_FAILING=NO_REPORT" in r.stdout
+
+
+@pytest.mark.parametrize("rc,types_only,stops", [("125", "0", True), ("137", "0", True), ("2", "0", False),
+                                                 ("125", "1", False)])
+def test_run_tests_a_type_check_that_never_ran_is_not_a_type_error(tmp_path, rc, types_only, stops):
+    """D-299: it was charged to the coder as a mypy failure. Beside a verdict
+    (types only) it is red, but does not end the run."""
+    (tmp_path / ".cache").mkdir()
+    r = subprocess.run(["bash", str(DRIVE_RUNTIME), "tests", str(tmp_path)], capture_output=True, text=True,
+                       env={**os.environ, "SANDBOX_MYPY_RC": rc, "RUN_TESTS_TYPES_ONLY": types_only})
+    assert ("FINAL_FAILING=mypy:src" in r.stdout) != stops, (r.stdout, r.stderr)
+    assert ("could not run the type check" in r.stderr) == stops == (r.returncode == 1)
 
 
 def test_run_tests_mypy_gate_fails_closed(tmp_path):

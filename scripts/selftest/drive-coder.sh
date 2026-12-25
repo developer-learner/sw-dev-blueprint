@@ -110,6 +110,7 @@ eval "$(extract coder_conventions)"
 eval "$(extract coder_prompt)"
 eval "$(extract coder_instr)"
 eval "$(extract prefetch_take)"
+eval "$(extract machine_stop)"
 eval "$(extract run_coder)"
 
 # The call site, shaped like orchestrate.sh's: run_coder as an if-condition

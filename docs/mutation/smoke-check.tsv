@@ -1,2 +1,2 @@
 scripts/orchestrate.sh	  pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"	  :	smoke failure ignored
-scripts/orchestrate.sh	  if out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1); then	  if true; then	smoke never run
+scripts/orchestrate.sh	  out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1) || rc=$?	  :	smoke never run

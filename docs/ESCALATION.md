@@ -20,7 +20,7 @@ validator before it can run.
 These limits apply before dispatch, including when an EM revision or
 progress rule would otherwise permit another attempt. Count failed coder
 attempts by output path across the active milestone. Passing checks, blocked
-calls and acceptance-only rechecks do not consume the budget. Preserve
+calls, acceptance-only rechecks and machine faults (D-299) do not consume the budget. Preserve
 `.pipeline-state/repair-budget.json` on resume. It stores hashes and spec
 numbers. As with D-254, a fresh clone lacks this runtime history.
 
@@ -51,7 +51,8 @@ directions, unreadable history or a mismatched prompt stop dispatch.
 | Rung | Trigger | Actor | Bounded by |
 |------|---------|-------|-----------|
 | retry | task fails once, with evidence the coder can act on (D-232: a gate's quoted problem, an error message, a source frame or a browser page error) | coder (same brief + the failure + the previous attempt's diff; a failure recorded before an upstream task passed again, or before a reset, is dropped as stale) | `MAX_TASK_STRIKES` (2) |
-| no new evidence (D-232) | the failure is only timeouts, bare outcomes, no verdict, or a failed model call | skips the retry: straight to the EM consult | — |
+| machine fault (D-299) | the model server gave no reply, or the test container never ran | the build stops and names the fault; no strike, no attempt, no EM consult | fix it, then run the build again |
+| no new evidence (D-232) | the failure is only timeouts, bare outcomes, no verdict, or an empty model reply | skips the retry: straight to the EM consult | — |
 | repair progress (D-210) | a retry fails on a strict subset of the previous attempt's failing tests | one more attempt even at the strike cap — progress is new evidence | `SWBP_REPAIR_ATTEMPTS` per brief (default 4) |
 | fast fail (D-229) | a task's mapped tests reach `SWBP_ACCEPTANCE_MAXFAIL` failures | pytest stops; the verdict is red, its failing set ends in `MAXFAIL:<n>`, and repair progress counts only a drop below the cap | `SWBP_ACCEPTANCE_MAXFAIL` (default 3; 0 runs every mapped test) |
 | hung test (D-278) | one test runs longer than `SWBP_TEST_TIMEOUT` | the run stops and names it; a task's own run counts it as a failed test, a milestone verdict halts with `HUNG_TEST` | `SWBP_TEST_TIMEOUT` (default 300 seconds; 0 turns it off) |

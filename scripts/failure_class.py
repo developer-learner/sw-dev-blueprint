@@ -67,7 +67,7 @@ _KIND_MAP: dict[str, tuple[str, str]] = {
 
 _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
     # Model / endpoint errors (check before generic timeout/error patterns)
-    (re.compile(r"llm-call FAIL: cannot reach|connection refused|model server running|no LLM reachable", re.I),
+    (re.compile(r"llm-call FAIL: (?:cannot reach|no answer from|the model server dropped|the server at \S+ did not answer)|connection refused|model server running|no LLM reachable", re.I),
      "model", "model endpoint unreachable"),
     (re.compile(r"llm-call FAIL: HTTP \d+|unconstrained retry also rejected", re.I),
      "model", "model endpoint returned HTTP error"),
@@ -116,6 +116,10 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
 # What the run itself says when it stops (D-288). Only for a stop message: the
 # same words inside a test's output or a coder's reply mean something else.
 _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(r"coder call failed:.*a machine fault, not counted", re.I | re.S),
+     "model", "the model server gave no reply"),
+    (re.compile(r"a machine fault, not counted", re.I),
+     "infrastructure", "the test container could not run"),
     (re.compile(r"LLM smoke test failed|LM Studio drift|EM call failed|EM returned invalid JSON"
                 r"|EM diagnosis for \S+ still invalid|EM context exceeded", re.I),
      "model", "model call failed or returned an unusable reply"),
