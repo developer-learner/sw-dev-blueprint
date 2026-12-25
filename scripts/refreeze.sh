@@ -561,6 +561,16 @@ INV4_CONTRACTS="$APPROVED/contracts.json"
   || python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
   || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
+# --- D-300: a control or page this freeze adds is used by a browser test --------
+# The CEO judges look and feel; whether a flow works is the suite's to prove. The
+# comparison with the standing spec and tests keeps older gaps out of the way.
+UI_TEST_ARGS=(--old-contracts "$APPROVED/contracts.json" --new-contracts "$INV4_CONTRACTS"
+              --old-tests tests --new-tests "$PREVIEW/tests")
+[ -f "$IN/ERD-DELTA.md" ] && UI_TEST_ARGS+=(--erd-delta "$IN/ERD-DELTA.md")
+[ "$CONTRACTS_USABLE" = 0 ] \
+  || python3 "$PLANE_DIR/scripts/check-ui-tests.py" "${UI_TEST_ARGS[@]}" \
+  || { record_catch check-ui-tests; reject "the UI test gate rejected the delta (D-300): each item above would be left for a person to check"; }
+
 # --- S6: reverse-direction test lint (live tests vs NEW ACs) ------------
 # The v58 defect class (correction log 2026-07-25): the forward lints check
 # STAGED tests against live ACs, but a carried-forward test that mocked every

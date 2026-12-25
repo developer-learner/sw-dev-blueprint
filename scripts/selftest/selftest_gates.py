@@ -5198,7 +5198,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "check-test-surface.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -7121,7 +7121,7 @@ def freezable_repo(tmp_path):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py",
+        "check-test-surface.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7409,7 +7409,7 @@ def _install_refreeze_scripts(repo):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py",
+        "check-test-surface.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7561,8 +7561,16 @@ def test_refreeze_ui_change_reaches_delta(freezable_repo):
         "ui": [{"id": "ui:new-badge", "testid": "new-badge",
                 "description": "status badge"}],
     }))
+    # D-300, end to end: the control has no browser test, so nothing is applied.
+    r = _run_refreeze_install(freezable_repo)
+    assert r.returncode == 1 and "control `new-badge`: no browser test uses it" in r.stderr, r.stderr
+    assert not (freezable_repo / "scripts/.approved/DELTA-v2.json").exists()
+    delta_doc = incoming / "ERD-DELTA.md"
+    delta_doc.write_text((delta_doc.read_text() if delta_doc.exists() else "")
+                         + "\nmanual-only: `new-badge` - the colour of the badge\n")
     r = _run_refreeze_install(freezable_repo)
     assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "new-badge is left to a person, not to a test: the colour of the badge" in r.stdout
     delta = json.loads((freezable_repo / "scripts" / ".approved"
                         / "DELTA-v2.json").read_text())
     assert "ui:new-badge" in delta["changed_contract_ids"], delta

@@ -19,6 +19,11 @@ notes below and in `docs/DECISIONS.md`. The per-project instance of this file
 (in a derived repo like testchat) tracks that project's milestone instead,
 using the fields below:
 
+**2026-12-25, UI flows are proved, not tried.** Branch `feat/ui-tests-required`
+(D-300). A freeze refuses a control without a browser test, and `swbp iphone-check`
+runs an app's browser tests as an iPhone. Checked on Everything (451 pass) and by
+replaying 389 past freezes; not yet by a live milestone.
+
 **2026-12-25, two build safeguards.** Merged in PR #27.
 A red CI is now asked about on the Mac, before a VM run and before each build
 (D-298). A model server or container fault stops the build instead of costing a

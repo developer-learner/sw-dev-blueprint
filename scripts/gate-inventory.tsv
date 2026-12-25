@@ -5,6 +5,7 @@ check-spec-delta	scripts/check-spec-delta.py	hard	proven
 check-swallowed-errors	scripts/check-swallowed-errors.py	hard	proven	
 check-test-direction	scripts/check-test-direction.py	hard	proven
 check-test-surface	scripts/check-test-surface.py	hard	proven
+check-ui-tests	scripts/check-ui-tests.py	hard	proven
 contracts-delta	scripts/contracts-delta.py	hard	proven
 contracts-merge	scripts/contracts-merge.py	hard	proven
 doc-consistency	scripts/doc-consistency.sh	soft	proven	scripts/doc-consistency.sh

@@ -274,9 +274,12 @@ This is what moved up the ladder and why the role exists at frontier tier:
   tests; no animation-dependent assertions; fixed viewport. **Zero retries:
   a flaky UI test is a spec defect and comes back to you.** Every AC that
   describes user-visible behavior must map to at least one frozen UI
-  node-id, or carry an explicit `manual-only:` waiver with a reason in the
-  PRD — the CEO demo remains (D-44), but it is no longer the frontend's only
-  oracle. This exists because testchat M6 froze green while the committed
+  node-id. The freeze refuses a control in `contracts.ui` that no browser test
+  uses, and one whose last test it removes (D-300). Only look and feel may be
+  waived, one line each in ERD-DELTA.md: ``manual-only: `testid` - reason``.
+  **Never ask the CEO to try whether a flow works**, on a phone, a test site or
+  anywhere else. Prove it, run `swbp iphone-check` for an app used on a phone,
+  and ask only how it looks, feels and responds (D-44's demo is for that). This exists because testchat M6 froze green while the committed
   frontend discarded think-events and locked the model selector globally —
   pytest cannot see browser-executed JS, so the ACs were checked by no one
   until the demo.

@@ -62,6 +62,7 @@ Testing:      pytest
 │   │                           check-spec-delta.py, check-prd-additive.py,
 │   │                           check-ac-postconditions.py, check-swallowed-errors.py,
 │   │                           check-test-direction.py, check-test-surface.py (INV-4),
+│   │                           check-ui-tests.py (D-300),
 │   │                           extract-test-functions.py, context-budget.py,
 │   │                           standing-summary.py,
 │   │                           instruction_checks.py (D-270..D-272, D-276)

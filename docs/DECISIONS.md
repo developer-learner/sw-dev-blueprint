@@ -21,6 +21,28 @@
 
 ## Decisions
 
+## D-300 — 2026-12-25 — The suite proves that the UI works; a person judges how it feels
+
+The CEO: "I should not be asked to test all tasks. I can check for usability, and
+comment on lag, look and feel." Browser tests existed (D-58), but only a sentence
+in TPM-ROLE.md asked for them, and they ran in Chromium only, so people were still
+asked to try basic flows on a phone.
+- `check-ui-tests.py` refuses a freeze that adds a control in `contracts.ui` no
+  browser test uses, removes the last test of one, or adds a first page with no
+  browser test. Replayed on the 389 freezes of three apps it refuses 10, each for
+  controls that had no test. ERD-DELTA.md may waive look and feel, with a reason.
+- `swbp iphone-check` runs the same frozen browser tests on the Mac in WebKit as
+  an iPhone, plus the app's `uichecks/`. An app with that folder is not ready for
+  product review until it passes. Everything: 451 tests in 80 s.
+- Nobody asks the CEO to try a flow, or to use a test site.
+A failure there is the app's until shown otherwise. The first run had 51, all
+from the test engine: 13px text instead of 17px, and a service worker hiding
+requests from the stand-in server. `swbp_iphone` corrects both.
+Not covered: Vortex, whose page sits in a Python string and whose UI the CEO calls
+nearly frozen (CEO choice, 2026-12-25); and a real iPhone, which WebKit is not.
+**Do not suggest:** a manual trial as the check of a flow; a second frozen suite for
+the iPhone; or WebKit in the sandbox, whose Linux build has other fonts.
+
 ## D-299 — 2026-12-25 — A fault of the machine stops the build and is not a coder attempt
 
 A model server that went away, or a test container that never ran, was recorded

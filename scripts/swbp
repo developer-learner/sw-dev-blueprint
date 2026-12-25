@@ -23,6 +23,7 @@ usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
   echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
+  echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
   exit 2
@@ -38,7 +39,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|guard|restore-rejected|commit) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -136,6 +137,7 @@ fi
 case "$CMD" in
   restore-rejected) SCRIPT="$ROOT/scripts/completion-ledger.py" ;;
   readiness) SCRIPT="$ROOT/scripts/readiness.py" ;;
+  iphone-check) SCRIPT="$ROOT/scripts/iphone_check.py" ;;
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
@@ -155,6 +157,11 @@ if [ "$CMD" = readiness ]; then
   cd "$APP"
   export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
   exec python3 "$SCRIPT" show "$@"
+fi
+if [ "$CMD" = iphone-check ]; then
+  cd "$APP"
+  export SWBP_PLANE_SHA="$SHA"
+  exec python3 "$SCRIPT" "$@"
 fi
 
 activate_snapshot() {
