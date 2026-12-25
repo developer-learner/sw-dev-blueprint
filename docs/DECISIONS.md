@@ -21,6 +21,22 @@
 
 ## Decisions
 
+## D-298 — 2026-12-25 — CI is asked on the Mac, before the VM copy and before each build
+
+D-85 stops a build on a red CI. Since D-205 a build runs in the VM, on a copy
+with no remote and no `gh`, so the check skipped itself every time and said CI
+could not exist yet. `scripts/ci_health.py` now holds the one check. `vm-sync`
+runs it on the Mac at `start` and before an `exec` that builds;
+`orchestrate.sh` still runs it for a checkout that has a remote. A branch CI
+never ran on answers for the default branch's commits it contains.
+`timed_out` and `startup_failure` count as red, and a cancelled run no longer
+hides the one before it. An answer that cannot be had is still INCONCLUSIVE and
+the build proceeds. `SWBP_SKIP_CI_CHECK=1` still overrides; given at `start`, it
+holds for that whole run, because such a run is usually the repair.
+A build started by hand inside the VM is covered by the check at `start` only.
+**Do not suggest:** giving the VM a remote or GitHub credentials so that it can
+ask for itself; D-205 keeps both out.
+
 ## D-297 — 2026-12-24 — Model usage is part of the trial's measurements
 
 The pipeline records tokens and time of every model call (D-282), but in the VM

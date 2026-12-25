@@ -21,7 +21,7 @@
 | Podman | `podman info` | the frozen suite runs sandboxed (`--network none`, repo read-only); there is no unsandboxed fallback (D-30) |
 | ruff | `ruff --version` | the freeze gate lints staged tests and fails closed without it (D-67) |
 | A local LLM server | `curl -sf http://localhost:1234/v1/models` | LM Studio, llama.cpp server, vLLM — anything OpenAI-compatible. Port 1234 assumed below; override with `SANDBOX_LLM_PORT` |
-| `gh` CLI (optional) | `gh auth status` | only used for the pre-run CI health check (D-85); without it the check reports inconclusive and the run proceeds |
+| `gh` CLI (optional) | `gh auth status` | only used on the Mac for the pre-run CI health check (D-85, D-298); without it the check reports inconclusive and the run proceeds |
 
 The model matters more than the server: a **~27B-class dense model with
 32K context** is the proven floor here — smaller or heavily-MoE models failed

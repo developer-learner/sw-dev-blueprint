@@ -7032,6 +7032,38 @@ def test_ci_gh_failure_is_inconclusive_not_green(tmp_path):
     assert "green" not in r.stdout
 
 
+@pytest.mark.parametrize("conclusion", ["timed_out", "startup_failure"])
+def test_ci_that_did_not_finish_its_checks_is_red(tmp_path, conclusion):
+    r = run_drive_ci(tmp_path, runs=[_run("CI", conclusion)])
+    assert r.returncode != 0 and "CI is RED" in r.stderr, (r.stdout, r.stderr)
+
+
+def test_ci_a_cancelled_run_does_not_hide_the_red_one_before_it(tmp_path):
+    r = run_drive_ci(tmp_path, runs=[_run("CI", "cancelled"), _run("CI", "failure")])
+    assert r.returncode != 0 and "CI is RED" in r.stderr, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("contained,rc", [(True, 1), (False, 0)])
+def test_ci_new_branch_answers_for_the_default_branch_it_contains(tmp_path, contained, rc):
+    """D-298: CI never ran on a new branch, so its red base went unnoticed. A
+    red commit the branch does not contain is not its problem."""
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path,
+                              check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("checkout", "-q", "-b", "elsewhere")
+    git("commit", "-q", "--allow-empty", "-m", "not in the new branch")
+    red = git("rev-parse", "main" if contained else "elsewhere")
+    git("update-ref", "refs/remotes/origin/main", red)
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    git("checkout", "-q", "-b", "feature", "main")
+    (tmp_path / "gh-output-feature").write_text("[]")
+    r = run_drive_ci(tmp_path, runs=[{**_run("CI", "failure"), "headSha": red}])
+    assert r.returncode == rc, (r.stdout, r.stderr)
+    assert ("CI is RED on branch 'main'" in r.stderr) == contained
+
+
 def test_ci_override_skips_even_a_red_build(tmp_path):
     """Running the pipeline is often exactly how a red CI gets fixed; a gate
     with no override there is a deadlock, not a safeguard."""

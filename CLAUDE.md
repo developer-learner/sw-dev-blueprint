@@ -55,6 +55,7 @@ Testing:      pytest
 │   ├── phase-gate.sh         # lane + integrity gate (INV-2, frozen spec; portable sha256)
 │   ├── validate-plan.py      # plan.json gate (atomicity, DAG, coverage, mapping)
 │   ├── apply-edit-blocks.py  # fail-closed anchored SEARCH/REPLACE applier (D-59)
+│   ├── ci_health.py          # red CI stops a run; asked on the Mac by vm-sync (D-85/D-298)
 │   ├── sandbox-run.sh        # podman wrapper: read-only repo, --network none
 │   ├── refreeze.sh           # ONLY path frozen TPM artifacts change (auto-applies on green preflights, D-121)
 │   │                           + its freeze-door gates: refreeze_delta.py,

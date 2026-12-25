@@ -683,3 +683,57 @@ def test_landing_reports_the_evidence_and_only_calls_a_ready_one_reusable(tmp_pa
     out = sync("land", str(app), run)
     assert expected in out
     assert ("reuse it" in out) == says.startswith("ready")
+
+
+# --- D-298: CI is asked on the Mac, because the VM's copy has no remote ------
+
+@pytest.fixture()
+def ci(env, tmp_path):
+    """A project with a GitHub remote; `ci("failure")` sets what CI last said."""
+    host, _vm, e = env
+    git(host, "remote", "add", "origin", "https://example.invalid/o/r.git")
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    answer = tmp_path / "ci.json"
+    (fake / "gh").write_text(f'#!/bin/sh\n[ "$1" != run ] || cat "{answer}"\n')
+    (fake / "gh").chmod(0o755)
+    e["PATH"] = f"{fake}:{e['PATH']}"
+    e.pop("SWBP_SKIP_CI_CHECK", None)
+
+    def says(conclusion: str) -> None:
+        answer.write_text(json.dumps([{"workflowName": "CI", "conclusion": conclusion, "status": "completed",
+                                       "headSha": git(host, "rev-parse", "HEAD")}]))
+    return host, e, says
+
+
+BUILD = ("sh", "-c", "echo built > built # orchestrate")
+
+
+def test_a_run_does_not_start_on_a_red_ci(ci):
+    host, e, says = ci
+    says("failure")
+    r = vm_sync(e, "start", str(host))
+    assert r.returncode == 1 and "CI is RED on branch 'main'" in r.stderr, (r.stdout, r.stderr)
+    assert not (Path(e["SWBP_VM_FAKE_HOME"]) / "swbp-runs").exists()
+    assert vm_sync(e, "list", str(host)).stdout.startswith("no VM runs")
+    says("success")
+    start(host, e)
+
+
+def test_a_build_does_not_start_once_ci_turned_red(ci):
+    host, e, says = ci
+    says("success")
+    run, ws = start(host, e)
+    says("failure")
+    r = vm_sync(e, "exec", str(host), run, "--", *BUILD)
+    assert r.returncode == 1 and "CI is RED" in r.stderr and not (ws / "built").exists(), (r.stdout, r.stderr)
+    assert vm_sync(e, "exec", str(host), run, "--", "true").returncode == 0      # other work goes on
+    says("success")
+    assert vm_sync(e, "exec", str(host), run, "--", *BUILD).returncode == 0 and (ws / "built").exists()
+
+
+def test_a_run_started_to_repair_a_red_ci_may_build(ci):
+    host, e, says = ci
+    says("failure")
+    run, ws = start(host, {**e, "SWBP_SKIP_CI_CHECK": "1"})
+    assert vm_sync(e, "exec", str(host), run, "--", *BUILD).returncode == 0 and (ws / "built").exists()

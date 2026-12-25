@@ -33,3 +33,6 @@ scripts/pytest_plugins/swbp_js_check.cjs	      if (missing.length) problems.push
 scripts/pytest_plugins/swbp_js_check.cjs	    return [...free].filter(([name]) => 	    return [...free].filter(([name]) => false && 	an unknown name is not reported
 scripts/validate-plan.py	        for key, kept in delta.get("file_rules", {}).items():	        for key, kept in ():	rules of unfinished files are lost
 scripts/authorship.py	SHORTEST_LINE = 0.1, 0.8, 8	SHORTEST_LINE = 0.1, 9, 8	supplied code counts as the coder's own
+scripts/vm-sync	    ci_health "$BRANCH" "$BASE"	    :	a run starts on a red CI
+scripts/vm-sync	      [ "$(record_get "$RUN" skip_ci)" = 1 ] || ci_health	      true || ci_health	a build starts after CI turned red
+scripts/ci_health.py	    if red:	    if False:	a red CI is reported as green

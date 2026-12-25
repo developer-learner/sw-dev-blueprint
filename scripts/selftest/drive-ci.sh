@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # drive-ci.sh — selftest harness for orchestrate.sh's check_ci_health (D-85).
 #
+# The verdict itself is ci_health.py's (D-298), called by the function.
 # Exercises the REAL function (extracted from orchestrate.sh at run time,
 # never copied — a copy would silently drift), same contract as
 # drive-consult.sh / drive-plan.sh / drive-coder.sh.
 #
 # The function reaches outside the repo in exactly two ways, both stubbed here
 # by prepending a fake bin/ to PATH:
-#   gh   — replays <workdir>/gh-output verbatim; exits <workdir>/gh-rc (default 0)
+#   gh   — replays <workdir>/gh-output verbatim (or gh-output-<branch>, when there
+#          is one for the branch asked about); exits <workdir>/gh-rc (default 0)
 #   git  — real, but the workdir is a throwaway repo whose 'origin' remote and
 #          branch the pytest side controls
 #
@@ -42,21 +44,12 @@ if [ ! -e no-gh ]; then
 # record the invocation so the test can assert the query shape
 printf '%s\n' "$*" >> "$PWD/gh-calls"
 rc=$(cat "$PWD/gh-rc" 2>/dev/null || echo 0)
-[ -f "$PWD/gh-output" ] && cat "$PWD/gh-output"
+branch=""; while [ $# -gt 0 ]; do [ "$1" != --branch ] || branch="$2"; shift; done
+if [ -n "$branch" ] && [ -f "$PWD/gh-output-$branch" ]; then cat "$PWD/gh-output-$branch"
+elif [ -f "$PWD/gh-output" ]; then cat "$PWD/gh-output"; fi
 exit "$rc"
 STUB
   chmod +x fakebin/gh
-fi
-
-# `timeout` is used by the function; on a box without it (macOS without
-# coreutils) provide a pass-through so the harness still exercises the logic.
-if ! command -v timeout >/dev/null 2>&1; then
-  cat > fakebin/timeout <<'STUB'
-#!/usr/bin/env bash
-shift   # drop the duration
-exec "$@"
-STUB
-  chmod +x fakebin/timeout
 fi
 
 export PATH="$PWD/fakebin:$PATH"
@@ -72,6 +65,7 @@ git commit -qm fixture --allow-empty
 
 # --- Environment the extracted function expects ------------------------------
 die() { echo "FAIL: $*" >&2; exit 1; }
+PLANE_DIR="$REPO"
 
 # Extraction runs BEFORE any PATH scrubbing below — the harness's own machinery
 # (sed, grep) must not be constrained by the environment we build for the
@@ -92,17 +86,12 @@ if [ -e no-gh ]; then
   # either: GitHub Actions runners ship gh at /usr/bin/gh, which is exactly
   # how CI caught this harness (2026-07-24).
   # So: build a directory holding ONLY the tools the FUNCTION needs (git,
-  # python3, timeout) and make it the entire PATH, applied here — after
+  # python3) and make it the entire PATH, applied here — after
   # extraction — so the harness keeps its own tools. Deterministic on any
   # host, wherever gh happens to live.
   mkdir -p minbin
-  for tool in git python3 timeout; do
-    real=$(command -v "$tool" 2>/dev/null || true)
-    if [ -n "$real" ]; then
-      ln -sf "$real" "minbin/$tool"
-    elif [ -x "fakebin/$tool" ]; then
-      cp "fakebin/$tool" "minbin/$tool"   # e.g. the timeout shim above
-    fi
+  for tool in git python3; do
+    ln -sf "$(command -v "$tool")" "minbin/$tool"
   done
   export PATH="$PWD/minbin"
   if command -v gh >/dev/null 2>&1; then
