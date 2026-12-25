@@ -495,6 +495,18 @@ Use `-- --review-legacy <full-commit-sha> --disposition "<reason>"` where
 the review binds to that candidate and the legacy report's SHA-256 digest. An
 incomplete legacy run requires fresh verification.
 
+**The iPhone run (D-300).** `scripts/swbp iphone-check --app <app>` runs the frozen
+browser tests on the Mac in WebKit with an iPhone's screen, touch and text size,
+then the app's own `uichecks/test_*.py`. Create that folder for an app people use
+on a phone: from then on readiness needs a pass, which the command records itself.
+- Put only what this engine cannot take from the frozen suite in `uichecks/`. It is
+  outside the pipeline, which still tests in Chromium.
+- `uichecks/not-on-iphone.txt` lists the frozen tests it cannot run, each with a
+  reason (`tests/test_x.py::test_y  reason`). Give each a version in `uichecks/`.
+- WebKit cannot go offline while a service worker runs. Stop the server instead.
+- A test that needs the service worker and does not name `serviceWorker` itself
+  carries `@pytest.mark.service_worker`.
+
 The ignored `.measurement/readiness.json` stores one checksummed record, and
 `.measurement/readiness-history.jsonl` retains full/fallback verdict history
 across runs for milestone effectiveness reporting. On land, `vm-sync` transfers

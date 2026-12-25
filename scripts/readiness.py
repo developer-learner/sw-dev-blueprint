@@ -27,6 +27,7 @@ FILE = Path(".measurement/readiness.json")
 HISTORY_FILE = Path(".measurement/readiness-history.jsonl")
 BOOKKEEPING = ["tasks/CURRENT.md", ".pipeline-completions.json", ".pipeline-flakes.json"]
 SHA = re.compile(r"[0-9a-f]{40,64}")
+IPHONE = "iphone-safari"
 
 
 def git(*args):
@@ -512,6 +513,8 @@ def evaluate(data, args):
     require(isinstance(extra, list) and all(isinstance(n, str) and
             re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", n) for n in extra), "Invalid additional checks")
     checks = checks + extra
+    if Path("uichecks").is_dir() and IPHONE not in checks:      # D-300: the folder is the requirement
+        checks.append(IPHONE)
     if args.require_host is not None:
         name = args.require_host
         require(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name), "Invalid host check ID")

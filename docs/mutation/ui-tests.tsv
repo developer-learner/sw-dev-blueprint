@@ -1,0 +1,16 @@
+# D-300: the UI test gate and the iPhone run.
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_ui_tests.py
+scripts/check-ui-tests.py	    bare = sorted(controls(new) - after - known_gap)	    bare = []	an untested new control is frozen
+scripts/check-ui-tests.py	controls(new) - after - known_gap	controls(new) - after	an older gap blocks unrelated work
+scripts/check-ui-tests.py	        if not PLAYWRIGHT.search(source):	        if False:	a test that only reads the page's code counts
+scripts/check-ui-tests.py	    if not any_browser_test:	    if False:	a first page without any browser test is frozen
+scripts/check-ui-tests.py	        if reason:	        if True:	a waiver needs no reason
+scripts/check-ui-tests.py	    known_gap = controls(old) - before	    known_gap = controls(old)	the last test of a control can be removed
+scripts/iphone_check.py	    if ran not in (0, 1):	    if False:	a run that tested nothing counts as a verdict
+scripts/iphone_check.py	    if extra or head:	    if False:	a partial run is recorded as the check
+scripts/iphone_check.py	        if not reason.strip():	        if False:	a frozen test is skipped without a reason
+scripts/iphone_check.py	        if gone := missing(skips):	        if gone := []:	a renamed test stays skipped unseen
+scripts/readiness.py	    if Path("uichecks").is_dir() and IPHONE not in checks:	    if False:	a build is ready without its iPhone run
+scripts/pytest_plugins/swbp_iphone.py	    if not _needs_worker:	    if False:	the service worker hides the stand-in server
+scripts/iphone_check.py	    if not failed or len(failed) > REPEATS:	    if not failed:	many failures at once are written off as flaky
+scripts/iphone_check.py	                return []	                pass	a test that still fails alone is written off as flaky

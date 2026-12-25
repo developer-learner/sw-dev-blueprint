@@ -188,6 +188,7 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
+- **D-300**: A freeze may not leave a UI control without a browser test; `swbp iphone-check` runs the browser tests as an iPhone; the CEO is asked about look, feel and speed only
 - **D-299**: A model server or container fault stops the build and names itself; it spends no strike or repair attempt, and a file already written is tested by the next build
 - **D-297**: The trial reports tokens per role and model; `vm-sync` brings the pipeline's model call record home
 - **D-296**: A feature is timed from the business request to the CEO's acceptance, later corrections included; unrecorded time is unknown, not zero
