@@ -375,6 +375,24 @@ def test_telemetry_is_merged_not_overwritten(env):
         "milestone\tfeature\nold999\tv2\nabc123\tv4\n"
 
 
+def test_model_calls_come_home_once_with_known_fields_only(env):
+    host, _vm, e = env
+    _ignore_telemetry(host)
+    call = {"ts": "2026-12-24T10:00:00Z", "role": "coder", "model": "m", "outcome": "ok", "total_tokens": 7}
+    old = {**call, "ts": "2026-12-24T09:00:00Z"}
+    (host / ".measurement").mkdir()
+    record = host / ".measurement/llm-telemetry.jsonl"
+    record.write_text(json.dumps(old, sort_keys=True) + "\n")
+    for _ in range(2):
+        run, ws = start(host, e)
+        (ws / ".measurement").mkdir(exist_ok=True)
+        (ws / ".measurement/llm-telemetry.jsonl").write_text(
+            json.dumps({**call, "prompt": "text of the prompt", "prompt_tokens": "many"}) + "\nbroken\n")
+        r = vm_sync(e, "discard", str(host), run)
+        assert r.returncode == 0, (r.stdout, r.stderr)
+    assert [json.loads(row) for row in record.read_text().splitlines()] == [old, call]
+
+
 def test_metrics_with_appended_columns_merge_into_an_older_host_table(env):
     """D-211 appends metrics columns. A host table with the older header gets
     the new header and its old rows padded; a different table is refused."""

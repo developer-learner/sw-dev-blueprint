@@ -170,3 +170,44 @@ def test_no_session_text_is_stored(feature, monkeypatch):
     cli(feature, "accept", "--name", "a", "--at", ft.iso(T + 1000), monkeypatch=monkeypatch)
     stored = ft.ledger(feature).read_text()
     assert "please build it" not in stored and "orchestrate" not in stored
+
+
+def model_call(at: int, role: str, **more: object) -> str:
+    return json.dumps({"ts": ft.iso(T + at), "role": role, "model": "local/m", "outcome": "ok", "latency_ms": 30_000,
+                       "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110, **more})
+
+
+def test_model_usage_counts_each_call_and_reply_once(feature, tmp_path):
+    calls = [model_call(220, "coder"), model_call(230, "coder", outcome="http_error", prompt_tokens=None, completion_tokens=None, total_tokens=None),
+             model_call(240, "em"), model_call(500, "coder"),       # 500: another feature's run
+             "not json", json.dumps({"ts": "no", "role": "em", "outcome": "ok"})]
+    (feature / ".measurement/llm-telemetry.jsonl").write_text("\n".join(calls) + "\n")
+    copy = tmp_path / "copy"
+    git(feature, "worktree", "add", "-q", "--detach", str(copy))
+    (copy / ".measurement").mkdir(exist_ok=True)
+    (copy / ".measurement/llm-telemetry.jsonl").write_text(calls[0] + "\n")       # the same call, seen twice
+
+    def reply(at: int, ref: str, output: int) -> str:
+        used = {"input_tokens": 1, "cache_creation_input_tokens": 4, "cache_read_input_tokens": 50, "output_tokens": output}
+        return json.dumps({"timestamp": ft.iso(T + at), "type": "assistant", "message": {"id": ref, "model": "big", "usage": used, "content": []}})
+
+    session = next((tmp_path / "claude").rglob("*.jsonl"))
+    with session.open("a") as out:
+        out.write("\n".join([reply(20, "m1", 3), reply(21, "m1", 7), reply(2000, "m9", 99)]) + "\n")
+    helper = session.with_suffix("") / "subagents/agent-1.jsonl"
+    helper.parent.mkdir(parents=True)
+    helper.write_text(reply(30, "m2", 5) + "\n")
+    r = ft.measure(feature, T, T + 1000, "HEAD", ["aaaaaaaa"], [])
+    big, coder, em = r["model_usage"]
+    assert big == {"role": "supervisor", "model": "big", "calls": 2, "input": 10, "cached": 100, "output": 12}
+    assert coder == {"role": "coder", "model": "local/m", "calls": 2, "failed": 1, "calls_without_token_count": 1,
+                     "input": 100, "output": 10, "minutes": 1.0}
+    assert em["calls"] == 1
+
+
+def test_missing_model_records_are_not_shown_as_no_usage(feature):
+    r = ft.measure(feature, T, T + 1000, "HEAD", [], [])
+    shown = ft.table([{"name": "a", "large": False, "result": r}])
+    assert r["model_usage"] == [] and "| a | supervisor | not recorded |" in shown and "| a | pipeline | not recorded |" in shown
+    del r["model_usage"]                                            # accepted before D-297
+    assert "| a | pipeline | not recorded |" in ft.table([{"name": "a", "large": False, "result": r}])

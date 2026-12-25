@@ -22,6 +22,9 @@ Every moment between them is put in exactly one of these, first match wins:
   rework              active time that went into corrective specs
   duplicate_tests     tests repeated although the pipeline already had a clean
                       full run of the same code
+Model usage (D-297) is counted apart: the supervisor's tokens from its session,
+subagents included, and each pipeline role's calls from .measurement/llm-telemetry.jsonl.
+
 A supervisor without a readable session (another tool, another machine) leaves
 its time in not_recorded. It is never reported as zero effort.
 
@@ -237,6 +240,48 @@ def session_spans(path: Path, begin: float, end: float) -> tuple[dict[str, list[
     return spans, jobs
 
 
+# --- model usage -------------------------------------------------------------
+def supervisor_usage(paths: list[Path], begin: float, end: float) -> list[dict]:
+    """Tokens per model. A reply is stored in several rows; its last one counts."""
+    replies: dict[str, tuple[str, dict]] = {}
+    for path in [p for main in paths for p in (main, *sorted(main.with_suffix("").glob("subagents/**/*.jsonl")))]:
+        for line in path.open(errors="replace"):
+            try:
+                row = json.loads(line)
+                if row["type"] == "assistant" and begin <= stamp(row["timestamp"]) <= end and row["message"].get("usage"):
+                    replies[row["message"]["id"]] = (row["message"]["model"], row["message"]["usage"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    totals: dict[str, Counter] = {}
+    for model, used in replies.values():
+        if model != "<synthetic>":            # written by the tool itself, no model involved
+            totals.setdefault(model, Counter()).update(
+                calls=1, input=(used.get("input_tokens") or 0) + (used.get("cache_creation_input_tokens") or 0),
+                cached=used.get("cache_read_input_tokens") or 0, output=used.get("output_tokens") or 0)
+    return [{"role": "supervisor", "model": model, "calls": t["calls"], "input": t["input"], "cached": t["cached"],
+             "output": t["output"]} for model, t in sorted(totals.items())]
+
+
+def pipeline_usage(app: Path, runs: list[dict], begin: float, end: float) -> list[dict]:
+    """Calls, tokens and minutes per role and model. With recorded runs, only
+    calls made during them: another feature may be built in the same hours."""
+    rows = {row for tree in worktrees(app) if (path := tree / ".measurement/llm-telemetry.jsonl").is_file()
+            for row in metrics.call_rows(path.read_text())}
+    totals: dict[tuple[str, str], Counter] = {}
+    for call in map(json.loads, sorted(rows)):
+        at = stamp(call["ts"])
+        # Run rows carry whole seconds.
+        if not begin <= at <= end or (runs and not any(r["from"] - 2 <= at <= r["to"] + 2 for r in runs)):
+            continue
+        model = call.get("model") or call.get("requested_model") or "unknown"
+        totals.setdefault((call["role"], model), Counter()).update(
+            calls=1, failed=call["outcome"] != "ok", no_tokens="total_tokens" not in call, ms=call.get("latency_ms", 0),
+            input=call.get("prompt_tokens", 0), output=call.get("completion_tokens", 0))
+    return [{"role": role, "model": model, "calls": t["calls"], "failed": t["failed"], "calls_without_token_count": t["no_tokens"],
+             "input": t["input"], "output": t["output"], "minutes": minutes(t["ms"] / 1000)}
+            for (role, model), t in sorted(totals.items())]
+
+
 # --- putting it together ----------------------------------------------------
 def inside(spans: list[Span], a: float, b: float) -> bool:
     return any(x <= a and b <= y for x, y in spans)
@@ -305,6 +350,8 @@ def measure(app: Path, begin: float, end: float, rev: str, sessions: list[str], 
         "duplicate_tests_min": minutes(_length(repeats)) if proven or runs else None, "duplicate_test_runs": len(repeats),
         "specs": [{"spec": s["spec"], "kind": s["kind"], "kind_from": s["kind_from"], "accepted": bool(s["accepted"])} for s in specs],
         "freezes": len(specs), "corrective": sum(s["kind"] != "planned_progression" for s in specs),
+        # Empty means no call was recorded, which is not proof that none was made.
+        "model_usage": supervisor_usage(files, begin, end) + pipeline_usage(app, runs, begin, end),
         "pipeline_from": pipeline_from, "sessions_read": len(files), "sessions_not_found": unread,
     }
 
@@ -384,7 +431,19 @@ def table(rows: list[dict]) -> str:
                  "unknown" if r["supervisor_min"] is None else r["supervisor_min"], r["pipeline_min"], r["waiting_background_min"],
                  r["rework_min"], "unknown" if r["duplicate_tests_min"] is None else f"{r['duplicate_tests_min']} ({r['duplicate_test_runs']} runs)", r["not_recorded_min"]]
         lines.append("| " + " | ".join(map(str, cells)) + " |")
-    return "\n".join([*lines, "", "Minutes. Rework and duplicate tests are part of the other columns, not extra."])
+    lines += ["", "Minutes. Rework and duplicate tests are part of the other columns, not extra.", ""]
+    head = ("Feature", "Role", "Model", "Calls", "Failed", "New input tokens", "Cached input tokens", "Output tokens", "Model minutes")
+    lines += ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for row in rows:
+        # Features accepted before D-297 have no usage on record.
+        used = {u["role"]: u for u in row["result"].get("model_usage", [])}
+        for u in row["result"].get("model_usage", []):
+            cells = [row["name"], u["role"], u["model"], u["calls"], u.get("failed", "-"), u["input"], u.get("cached", "-"),
+                     u["output"], u.get("minutes", "-")]
+            lines.append("| " + " | ".join(map(str, cells)) + " |")
+        lines += [f"| {row['name']} | {who} | not recorded |" + " - |" * (len(head) - 3)
+                  for who, there in (("supervisor", "supervisor" in used), ("pipeline", bool(set(used) - {"supervisor"}))) if not there]
+    return "\n".join(lines)
 
 
 def report(a: argparse.Namespace) -> int:

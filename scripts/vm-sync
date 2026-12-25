@@ -12,9 +12,10 @@
 #   vm-sync discard <project> <run>                   delete the run's VM clone
 #
 # land, discard and an exec that builds also bring home the run's telemetry
-# (D-207, D-288): exactly three named files, .catch-ledger.json (which gates
-# caught the local model), .measurement/metrics.tsv and .measurement/counters
-# (every run, and why it stopped), each validated and MERGED into the host copy —
+# (D-207, D-288): exactly four named files, .catch-ledger.json (which gates
+# caught the local model), .measurement/metrics.tsv, .measurement/counters
+# (every run, and why it stopped) and .measurement/llm-telemetry.jsonl (tokens and
+# time of each model call, no text; D-297), each validated and MERGED into the host copy —
 # only where the project's .gitignore covers them. On land D-247 also
 # imports a bounded readiness record tied to the landed tip.
 # Telemetry is evidence, not code: a telemetry problem warns, never blocks.
@@ -76,7 +77,7 @@ RECORDS="$(git -C "$PROJECT" rev-parse --absolute-git-dir)/swbp-vm"
 pull_telemetry() {
   local ws="$1" tdir rel
   tdir="$(mktemp -d "${TMPDIR:-/tmp}/vm-sync-telemetry.XXXXXX")"
-  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters; do
+  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl; do
     vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel")" 2>/dev/null || continue
     if ! git -C "$PROJECT" check-ignore -q "$rel"; then
       echo "vm-sync: warning — $rel is not in $NAME's .gitignore; run telemetry not brought home" >&2
@@ -91,6 +92,9 @@ pull_telemetry() {
       .measurement/counters)   # D-288: every run, stopped ones included
         python3 "$HERE/metrics-report.py" --root "$PROJECT" --merge-runs "$tdir/in" \
           || echo "vm-sync: warning — the run record was rejected; host record unchanged" >&2 ;;
+      .measurement/llm-telemetry.jsonl)   # D-297: model, tokens and time of each call
+        python3 "$HERE/metrics-report.py" --root "$PROJECT" --merge-calls "$tdir/in" \
+          || echo "vm-sync: warning — the model call record was rejected; host record unchanged" >&2 ;;
       .catch-ledger.json)
         python3 "$HERE/catch-ledger.py" merge --ledger "$PROJECT/$rel" --from "$tdir/in" \
           || echo "vm-sync: warning — the run's catch ledger was rejected; host ledger unchanged" >&2 ;;
