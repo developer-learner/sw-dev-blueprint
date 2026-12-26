@@ -21,6 +21,37 @@
 
 ## Decisions
 
+## D-313 — 2026-12-26 — A failure names the file that holds the wrong text
+
+Gazette v7: `phrases.py` returned the brief's example, `Vortex Is Alive`, for every
+project, and its tests used that name, so it was accepted. `desk.py`, built next,
+was right and failed two tests. The EM blamed `desk.py`; its coder broke it. The
+file accepted later was the one from before the consult, byte for byte.
+
+**What can be detected.** In general, nothing: a failing test does not show which
+file is at fault. One case is certain. The wrong text stands in the source as a
+whole, it differs from the right one in one place, and no text in the source has
+the words around that place next to a value. Then no caller can get the right
+text. `test-verdict.py` now says so in the failure, with file and line, for the
+coder, the EM and the TPM. It charges nobody by itself.
+
+**The EM could not act on it.** D-234 lets it send an earlier file back with
+`brief_task` and a new brief. The model server fills in the fields in the order of
+the schema, and `brief_task` stood after `revised_brief`: an EM that named the file
+could no longer give the brief, and was refused. `brief_task` now comes first, and
+the consult asks for it always.
+
+**Measured.** Over 127 recorded failures of four apps the sentence appears only
+for this fault. The consult of gazette v7, replayed 16 times: the right file with
+its brief in 10, before in 0; the others blame `desk.py` as before. Two
+consults where the charged file was at fault: right in 16 of 16. Rejected: reading
+the coder's new texts for values out of the tests. In 861 task commits it reported
+8, all wrong, and missed this one.
+
+**Do not suggest:** moving the charge to another file without the EM. This is one
+case, and any other fault in an accepted file still shows up one file later.
+D-309 is what stops this one at its source.
+
 ## D-312 — 2026-12-26 — The coder sees the fields of the data its brief uses
 
 Three gazette briefs used a paper's data ("the edition") without listing its

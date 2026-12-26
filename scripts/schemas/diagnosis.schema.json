@@ -27,14 +27,14 @@
    "minLength": 1,
    "description": "Plain-language explanation of the verdict, written to be read by the tier above (orchestrator log, or the TPM via the escalation bundle)."
   },
+  "brief_task": {
+   "type": "string",
+   "description": "Optional, with brief_wrong only (D-234): the id of the task whose brief is wrong when it is NOT the consulted task — an earlier task the consulted task depends on, whose file causes the failure that surfaced downstream (or, in a DRIFT consult, any task). revised_brief is then that task's full replacement brief; the shell reopens that task. Omit when the consulted task's own brief is wrong."
+  },
   "revised_brief": {
    "type": "string",
    "minLength": 1,
    "description": "REQUIRED when verdict is brief_wrong: the full replacement brief (Rule 8 discipline applies). Ignored otherwise."
-  },
-  "brief_task": {
-   "type": "string",
-   "description": "Optional, with brief_wrong only (D-234): the id of the task whose brief is wrong when it is NOT the consulted task — an earlier task the consulted task depends on, whose file causes the failure that surfaced downstream (or, in a DRIFT consult, any task). revised_brief is then that task's full replacement brief; the shell reopens that task. Omit when the consulted task's own brief is wrong."
   }
  }
 }
