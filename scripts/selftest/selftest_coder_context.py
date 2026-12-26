@@ -84,6 +84,102 @@ def test_interface_context_pastes_dependencies(tmp_path):
     assert "do not edit it" in out
 
 
+# --- D-314: a module the brief uses without depending on it ------------------
+REPOS = ("import datetime as dt\n\n\n@dataclass(frozen=True)\nclass Commit:\n    at: dt.datetime\n    subject: str\n\n\n"
+         "def read_commits(repo: Path) -> list[Commit]:\n    secret_body = 1\n    return []\n")
+PHRASES = "def clean_subject(subject: str) -> str | None:\n    return subject\n"
+NAMES = {"entry_points": ["src.repos", "src.repos:Commit", "src.repos:read_commits", "src.phrases:clean_subject",
+                          "src.riddle:riddle_of"]}
+V13 = "Create `riddle_of(histories: dict[str, list[Commit]])`: `clean_subject(commit.subject)` of every commit."
+V14 = ("`Commit` is a class of `src/repos.py`. Import it with `from src.repos import Commit`; there is no "
+       "`src.commit`.\n\nSelf-verify: the only imports from `src` are `src.phrases` and `src.repos`.")
+
+
+def _interfaces(tmp_path, brief, plan=None, contracts=NAMES, own=None, env="", file="src/riddle.py", **sources):
+    """The interface part of the prompt, with src/repos.py and src/phrases.py on disk."""
+    for name in ("src", "tasks", "scripts/.approved"):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    for name, text in ({"repos": REPOS, "phrases": PHRASES} | sources).items():
+        (tmp_path / "src" / f"{name}.py").write_text(text)
+    if own is not None:
+        (tmp_path / file).write_text(own)
+    (tmp_path / "tasks" / "plan.json").write_text(json.dumps({"tasks": [
+        {"id": f"T{n}", "file": f, "depends_on": deps}
+        for n, (f, deps) in enumerate((plan or [(file, [])]), 1)]}))
+    (tmp_path / "scripts/.approved/contracts.json").write_text(
+        contracts if isinstance(contracts, str) else json.dumps(contracts))
+    (tmp_path / "instr").write_text(brief)
+    r = subprocess.run(["bash", "-c", (
+        f"set -euo pipefail\nPLANE_DIR={SCRIPTS.parent}\nunset SWBP_ACTIVE_CONTRACTS APPROVED\n{env}\n"
+        f"{_fn('interface context')}\ninterface_context {file} \"$(cat instr)\"\n")],
+        cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def test_a_class_named_in_the_brief_is_shown_with_its_fields(tmp_path):
+    """gazette v13, v14 T22: the coder knew `Commit` is in src/repos.py and wrote `commit.date`."""
+    for brief in (V13, V14):
+        out = _interfaces(tmp_path, brief)
+        assert "### interface (src/repos.py) — its interface; your brief uses it" in out
+        assert "class Commit\n    at: dt.datetime\n    subject: str\n" in out
+        assert "secret_body" not in out and "do not edit it" in out
+        assert "### interface (src/phrases.py)" in out and "clean_subject(subject: str) -> str | None" in out
+
+
+def test_a_retry_shows_the_same_interfaces(tmp_path):
+    """The file may already use the name wrongly; test output is not the brief."""
+    own = "from src.commit import Commit\n\n\ndef riddle_of(c: Commit) -> object:\n    return c.date\n"
+    assert "at: dt.datetime" in _interfaces(tmp_path, V14, own=own)
+    rider = "\n\nWrite EXACTLY one file: src/riddle.py — the gate\n\nThe previous attempt failed with: `Commit`"
+    assert _interfaces(tmp_path, "Add a helper." + rider) == ""
+
+
+def test_a_dependency_is_shown_once_and_first(tmp_path):
+    plan = [("src/phrases.py", []), ("src/riddle.py", ["T1"])]
+    out = _interfaces(tmp_path, V13, plan)
+    assert out.count("### interface (src/phrases.py)") == 1
+    assert out.index("(src/phrases.py) — the whole file; your file depends on it") < out.index("(src/repos.py)")
+
+
+def test_a_module_still_to_be_changed_is_not_shown(tmp_path):
+    """Its interface may be another one by the time both files meet."""
+    assert "src/repos.py" not in _interfaces(tmp_path, V13, [("src/repos.py", []), ("src/riddle.py", [])])
+    # Built before this file through another one: final.
+    chain = [("src/repos.py", []), ("src/phrases.py", ["T1"]), ("src/riddle.py", ["T2"])]
+    assert "### interface (src/repos.py)" in _interfaces(tmp_path, V13, chain)
+
+
+def test_no_interface_that_may_be_another_things(tmp_path):
+    two = {"entry_points": ["src.repos:Commit", "src.phrases:Commit"]}
+    page = {"modules": {"src/static/app.js": {"exports": ["openNote"]}}}
+    (tmp_path / "src/static").mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_riddle.py").write_text("def test_it(): ...\n")
+    (tmp_path / "src/static/app.js").write_text("export function openNote() {}\n")
+    for brief, more in (
+            ("Quote one Commit of the day.", {}),                       # a plain word
+            ("Do not change `src/repos.py`.", {}),                       # a file, not a use
+            ("Read `x.Commit` and `src.nowhere`.", {}),
+            ("Self-verify with `tests.test_riddle`.", {}),
+            ("Define `class Commit` with a `day`; return `Commit`.", {}),  # its own
+            ("Return a `Commit`.", {"own": "class Commit:\n    day: str\n"}),
+            ("Return a `Commit`.", {"contracts": two}),
+            ("Return a `Commit`.", {"repos": "class Other:\n    at: int\n"}),   # contract is out of date
+            ("Return a `Commit`.", {"repos": "class Commit(:\n"}),
+            ("Call `openNote`.", {"contracts": page}),
+            (V13, {"file": "src/static/riddle.js"}),
+            (V13, {"file": "src/repos.py", "contracts": {"entry_points": ["src.repos:Commit"]}})):
+        assert _interfaces(tmp_path, brief, **more) == "", (brief, more)
+        (tmp_path / "src/riddle.py").unlink(missing_ok=True)
+
+
+def test_named_interfaces_share_the_budget(tmp_path):
+    out = _interfaces(tmp_path, V13, env="SWBP_INTERFACE_CHARS=150")
+    assert "clean_subject(subject" in out and "at: dt.datetime" not in out
+    assert "(interface of src/repos.py omitted: SWBP_INTERFACE_CHARS budget used up)" in out
+
+
 def _coder_instr(tmp_path, file, existing):
     path = tmp_path / file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -226,4 +322,4 @@ def test_shape_context_has_a_budget_and_reports_unreadable_contracts(tmp_path):
 def test_the_coder_prompt_carries_the_shapes_before_the_instructions():
     body = ORCHESTRATE.read_text()
     prompt = body[body.index("coder_prompt() {"):]
-    assert prompt.index("interface_context") < prompt.index('shape_context "$1" "$2"') < prompt.index("printf")
+    assert prompt.index('interface_context "$1" "$2"') < prompt.index('shape_context "$1" "$2"') < prompt.index("printf")

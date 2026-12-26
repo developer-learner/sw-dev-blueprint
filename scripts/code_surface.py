@@ -360,6 +360,39 @@ def brief_shapes(file: str, brief: str, contracts: dict) -> list[tuple[str, dict
     return [(name, known[name]) for name in found]
 
 
+# --- D-314: the modules a brief uses without depending on them -------------
+
+def brief_modules(file: str, brief: str, contracts: dict) -> list[str]:
+    """Python modules on disk the brief for <file> uses, sorted.
+
+    Used means: in code, a name only that module exports, in the contracts and
+    in the module as it is now (D-311's rule), or the module's own import path
+    (`src.repos`). A name the file or its brief defines itself is not a use."""
+    from instruction_checks import exported_names, foreign_names
+
+    if not file.endswith(".py"):
+        return []
+    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+    try:
+        own = Path(file).read_text()
+    except (OSError, UnicodeDecodeError):
+        own = ""
+    defined = set(re.findall(r"^\s*(?:class|def|async def)\s+(\w+)", own, re.M)
+                  + re.findall(r"\b(?:class|def)\s+(\w+)", code))
+    found = {home for name, home in foreign_names(file, brief, exported_names(contracts)).items()
+             if home.endswith(".py") and name not in defined
+             and name in (export_names(Path(home)) or [])}
+    for dotted in re.findall(r"(?<![\w./])[A-Za-z_]\w*(?:\.\w+)+", code):
+        parts = dotted.split(".")
+        if parts[0] != Path(file).parts[0]:
+            continue                      # not this source tree: a test, a library
+        while len(parts) > 1 and not Path(*parts).with_suffix(".py").is_file():
+            parts.pop()                   # src.repos.Commit: the module is src.repos
+        if len(parts) > 1:
+            found.add(Path(*parts).with_suffix(".py").as_posix())
+    return sorted(found - {file})
+
+
 def _print_shapes(file: str, contracts_path: str) -> int:
     try:
         contracts = json.loads(Path(contracts_path).read_text())

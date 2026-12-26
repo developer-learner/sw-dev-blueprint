@@ -21,6 +21,42 @@
 
 ## Decisions
 
+## D-314 — 2026-12-26 — The coder sees the interface of a module its brief uses
+
+D-311 lets a Python brief use another module's name when it says where the name
+lives, without a dependency. `interface_context` pasted only the files the task
+depends on, so the coder knew the module of `Commit` and not its fields. Gazette
+T22 (`src/riddle.py`): the first reply read `commit.date`; the field is `at`. It
+stood in all five attempts, the type check named it after the third, and v14,
+which gave the right module, failed on it again. The file was then written
+outside the build.
+
+After the dependencies, and from what they leave of `SWBP_INTERFACE_CHARS`, the
+coder now gets the interface (never the whole file) of each Python module its
+brief uses in code: by a name only that module exports, the rule of D-311, or by
+its import path (`src.repos`). Left out: a name the module does not export as it
+is on disk, a name the file or the brief defines itself, and a module this plan
+still changes with no path to it in the DAG, whose interface is not final. A file
+only named as a path (`src/repos.py`) is not a use; briefs name files they forbid.
+
+**Measured.** Of 339 past Python briefs of four apps (gazette, vortex, testchat,
+everything), 33 receive 1 to 3 interfaces, at most 3,346 characters together.
+Read one by one, each is the module the brief means or the file imports; nothing
+else in any prompt changed. Replayed with the same coding model from the archived
+T22 prompts, eight runs each, old against new:
+- Attempt 1: `commit.date` in 8 runs against 0. Tests passed: none in any run
+  against all 7 in 2 runs, 6 in 4 and 4 in 2.
+- Attempt 4, where the error names the field: no usable file in 8 runs against
+  6 of 7 tests in 3 runs. 3 replies were refused as edits, 2 kept a wrong field.
+- Attempt 3: no gain. Its brief said that `clean_subject` lives in `src.repos`,
+  which is wrong, and the coder follows the brief.
+- v14: the wrong import of `clean_subject` in 8 runs against 0, but `commit.date`
+  stays in all: the brief says to leave everything else. A wrong field that is
+  already in the file needs a brief or an error that names it.
+
+**Do not suggest:** a dependency in the DAG for every such name. It would only
+order tasks that need no order, and the interface is what was missing.
+
 ## D-313 — 2026-12-26 — A failure names the file that holds the wrong text
 
 Gazette v7: `phrases.py` returned the brief's example, `Vortex Is Alive`, for every
