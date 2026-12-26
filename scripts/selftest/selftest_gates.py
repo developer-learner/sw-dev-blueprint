@@ -1855,6 +1855,21 @@ def test_apply_ambiguous_anchor_fails_closed(tmp_path):
     assert target.read_text() == "dup\nmid\ndup\n"
 
 
+@pytest.mark.parametrize("opener,closer", [
+    ("<<< SEARCH", ">>>>>>> REPLACE"), ("<<<<<<<< SEARCH ", ">>> REPLACE")])
+def test_a_marker_with_other_arrows_is_still_a_marker(tmp_path, opener, closer):
+    """D-310: gazette v10 lost its last try to a short opener."""
+    r, out = run_apply(tmp_path, f"{opener}\nline two\n=======\nline 2\n{closer}\n")
+    assert r.returncode == 0, r.stderr
+    assert out == TARGET_SRC.replace("line two", "line 2")
+
+
+def test_a_marker_inside_a_line_or_a_cut_block_is_refused(tmp_path):
+    for reply in ("say <<< SEARCH\nline two\n=======\nx\n>>> REPLACE\n", "<<< SEARCH\nline two\n=======\nx\n"):
+        r, out = run_apply(tmp_path, reply)
+        assert r.returncode == 1 and out == TARGET_SRC
+
+
 def run_apply_whole(tmp_path, reply, *flags):
     (tmp_path / "src").mkdir(exist_ok=True)
     target = tmp_path / "src/target.py"

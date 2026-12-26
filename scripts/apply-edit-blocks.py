@@ -38,6 +38,12 @@ def fail(msg: str) -> None:
     sys.exit(1)
 
 
+def full_markers(raw: str) -> str:
+    """D-310: a marker line with fewer or more arrows still says what it is."""
+    raw = re.sub(r"(?m)^<{3,} SEARCH[ \t]*$", OPEN, raw)
+    return re.sub(r"(?m)^>{3,} REPLACE[ \t]*$", CLOSE, raw)
+
+
 def whole_file(raw: str) -> tuple[str, str] | None:
     """The path and content of a reply that is one complete, closed file."""
     m = re.fullmatch(r"\s*=== FILE: (.+?) ===\n(.*?)\n=== END FILE ===\s*", raw, re.S)
@@ -90,7 +96,7 @@ def main() -> None:
         validate_source_path(target)
     except (OSError, ValueError) as exc:
         fail(f"unsafe source destination: {exc}")
-    raw = open(reply_path).read()
+    raw = full_markers(open(reply_path).read())
 
     no_changes_declared = bool(
         re.search(rf"^\s*{re.escape(NO_CHANGES)}\s*$", raw, re.M)

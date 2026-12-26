@@ -21,6 +21,14 @@
 
 ## Decisions
 
+## D-310 — 2026-12-26 — An edit marker may have the wrong number of arrows
+
+A gazette coder opened two right edits with `<<< SEARCH` and closed them with
+`>>>>>>> REPLACE`. The reply counted as having no edits and cost the last try.
+A line that holds only three or more arrows and `SEARCH` or `REPLACE` is now
+read as that marker. Unique anchors, whole blocks and the check for markers in
+the result are unchanged.
+
 ## D-309 — 2026-12-26 — A test never uses only the brief's own example
 
 A gazette brief gave `Vortex Is Alive` as its example, and the tests used the
