@@ -275,6 +275,52 @@ def test_the_tpm_role_example_is_accepted(check):
     assert rh.directed_files("# ERD delta" + example) == {"src/static/notes.js"}
 
 
+# --- D-311: a name from another module without its home ----------------------
+
+R, D = "src/riddle.py", "src/repos.py"
+HOMES = {"files": [R, D], "entry_points": ["src.repos:Commit", "src.repos:read_town"],
+         "modules": {"src/desk.py": {"exports": ["first_day", "shelf"]}}, "ui": []}
+SIGNATURE = "Create `riddle_of(histories: dict[str, list[Commit]]) -> dict`."
+
+
+def test_a_name_without_its_module_is_reported(check):
+    """gazette v13: the coder imported `Commit` from a made-up module, four times."""
+    r = check(spec([("T1", R, SIGNATURE)]), HOMES)
+    assert r.returncode == 1
+    assert f"brief T1 — {R}: uses `Commit` but never says it lives in `{D}`" in r.stderr
+    r = check(spec([("T1", R, "Call `first_day(histories)`.")]), HOMES)
+    assert r.returncode == 1 and "`first_day`" in r.stderr and "src/desk.py" in r.stderr
+
+
+@pytest.mark.parametrize("brief", [
+    SIGNATURE + " `Commit` is in `src/repos.py`.",
+    SIGNATURE + " Use `from src.repos import Commit`.",
+    SIGNATURE + " See repos.py.",
+    "Quote one Commit of the day.",
+    "Print `Commit to the plan` on the first line.",
+    "Return the `shelf`.",
+    "Read `data/Commit` and `x.Commit`."])
+def test_a_name_with_its_module_or_an_ordinary_word_is_fine(check, brief):
+    r = check(spec([("T1", R, brief)]), HOMES)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_dependency_its_own_file_or_known_use_needs_no_home(check, tmp_path):
+    r = check(spec([("T1", R, SIGNATURE), ("T2", D, "Define `Commit`.")], dag=f"`{R}` depends on `{D}`"), HOMES)
+    assert r.returncode == 0, r.stderr
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / R).write_text("from src.repos import Commit\n")
+    r = check(spec([("T1", R, SIGNATURE)]), HOMES)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_name_with_two_homes_or_a_page_file_is_not_judged(check):
+    two = {**HOMES, "entry_points": ["src.repos:Commit", "src.desk:Commit"]}
+    assert check(spec([("T1", R, SIGNATURE)]), two).returncode == 0
+    page = {**HOMES, "files": [B]}
+    assert check(spec([("T1", B, "Show `Commit`.")]), page).returncode == 0
+
+
 def test_findings_do_not_depend_on_hash_order(check):
     text = brief("INSERT INTO devices(zeta,alpha,mid) VALUES (?,?)").replace(
         "Page.", 'data-testid="b-x" data-testid="a-x" data-testid="sync_reveal_key"')

@@ -21,6 +21,17 @@
 
 ## Decisions
 
+## D-311 — 2026-12-26 — A brief says where a name lives
+
+A coder sees its brief, its own file and the interfaces of the files it depends
+on. A gazette brief used `Commit` in a signature without saying that it lives in
+`src/repos.py`; the coder imported it from a made-up `src.commit` and lost four
+attempts. The freeze now refuses a Python brief that uses, in code, a name only
+one other module exports (contracts.entry_points or modules) when the brief does
+not name that module, the DAG has no dependency on it and the file does not use
+the name already. Only names that cannot be ordinary words are looked at. Run
+over 362 past briefs of three apps it reports none; it reports the gazette one.
+
 ## D-310 — 2026-12-26 — An edit marker may have the wrong number of arrows
 
 A gazette coder opened two right edits with `<<< SEARCH` and closed them with
