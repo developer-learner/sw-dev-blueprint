@@ -229,7 +229,13 @@ def halt(owner):
             "Recheck the corrected output without a coder call. Refreezing does not reset this limit.")
 
 
-def admission(owner, current):
+def room(owner):
+    """D-302: may a progressing file have one more attempt on the same brief? Only
+    its third in the milestone: from four failures on, a new diagnosis is due."""
+    return len(failures(owner)) == 1
+
+
+def admission(owner, current, progressed=False):
     rows = failures(owner)
     if not rows:
         return ""
@@ -243,6 +249,13 @@ def admission(owner, current):
     feedback = (len(rows) % 2 == 1 and len(same) == 1 and prior == same[0]
                 and current["version"] == prior["version"]
                 and current["evidence"] not in (digest(""), prior["evidence"]))
+    # D-302: D-210 grants a third attempt when the second fixed what the first
+    # failed on. Refusing it here stopped an improving file without the EM
+    # consult a stuck one gets.
+    feedback = feedback or (progressed and len(rows) == 2 and same == rows
+                            and {r["version"] for r in rows} == {current["version"]}
+                            and current["evidence"] not in
+                            {digest(""), *(r["evidence"] for r in rows)})
     if len(rows) >= 4:
         diagnosis = directive(owner, "diagnosis")
         parts = diagnosis.split(" | ")
@@ -277,6 +290,8 @@ def main():
     if action == "render":
         print(instructions(owner), end="")
         return
+    if action == "room":
+        sys.exit(0 if room(owner) else 1)
     if action == "ceiling":
         if len(failures(owner)) >= LIMIT:
             print(halt(owner))
@@ -292,7 +307,7 @@ def main():
         if action == "verify":
             return
         receipt = ticket(owner, int(version), brief.decode())
-        message = admission(owner, receipt)
+        message = admission(owner, receipt, os.environ.get("SWBP_REPAIR_PROGRESS") == "1")
         if message:
             print(message)
             return

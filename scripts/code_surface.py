@@ -57,14 +57,21 @@ def py_interface(text: str) -> list[str]:
             if not node.name.startswith("_"):
                 out.append(_py_signature(node))
         elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-            out.append(f"class {node.name}")
+            # D-307: a class without its fields left the caller to guess them.
+            marks = [f"@{ast.unparse(d)}" for d in node.decorator_list]
+            bases = ", ".join(ast.unparse(b) for b in [*node.bases, *node.keywords])
+            out.append(" ".join([*marks, f"class {node.name}"]) + (f"({bases})" if bases else ""))
             for item in node.body:
+                if isinstance(item, ast.AnnAssign) and not ast.unparse(item.target).startswith("_"):
+                    out.append("    " + ast.unparse(item)[:120])
+                elif isinstance(item, ast.Assign) and not ast.unparse(item.targets[0]).startswith("_"):
+                    out.append("    " + ast.unparse(item)[:80])
                 if (isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
                         and (not item.name.startswith("_") or item.name == "__init__")):
                     out.append("    " + _py_signature(item))
         elif isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name) and target.id.isupper():
+                if isinstance(target, ast.Name) and target.id.isupper() and target.id[0] != "_":
                     out.append(f"{target.id} = {ast.unparse(node.value)[:80]}")
     return out
 

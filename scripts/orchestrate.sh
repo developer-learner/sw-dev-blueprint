@@ -454,7 +454,7 @@ sys.stdout.write(d['revised_brief'])" > "$BRIEF_DIR/$task"
 reopen_task() {
   local task="$1"
   set_tstat "$task" pending
-  rm -f "$TASK_STATE/$task."{strikes,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+  rm -f "$TASK_STATE/$task."{strikes,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress}
 }
 # END brief-revision helpers
 
@@ -1686,8 +1686,9 @@ PYINFO
 #     unchanged file: retrying the same request cannot help, straight to the
 #     EM consult;
 #   - progress — the failing tests are a strict subset of the previous
-#     attempt's: one more attempt even at the strike cap, up to
-#     SWBP_REPAIR_ATTEMPTS attempts per brief (default 4).
+#     attempt's, or every earlier failure now passes (D-302): one more attempt
+#     even at the strike cap, the file's third in the milestone. Later ones
+#     would be refused by the attempt limit (D-260), so they go to the EM.
 fail_attempt() {
   local id="$1" evidence="$2" gate="$3" sig="${4:-}" file="${5:-}"
   local strikes prev_sig prev_hash cur_hash brief_attempts cap
@@ -1698,6 +1699,7 @@ fail_attempt() {
   cap="${SWBP_REPAIR_ATTEMPTS:-4}"
   prev_sig=$(cat "$TASK_STATE/$id.lastsig" 2>/dev/null || true)
   prev_hash=$(cat "$TASK_STATE/$id.lasthash" 2>/dev/null || true)
+  rm -f "$TASK_STATE/$id.progress"
   if [ -n "$file" ] && [ -f "$file" ]; then
     cur_hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$file")
   else
@@ -1718,8 +1720,9 @@ fail_attempt() {
     meas "retry-skipped $id"
     strikes=$MAX_TASK_STRIKES
   elif [ "$strikes" -ge "$MAX_TASK_STRIKES" ] && [ "$brief_attempts" -lt "$cap" ] \
-       && python3 - "$prev_sig" "$sig" <<'PYPROGRESS'
-import sys
+       && python3 "$PLANE_DIR/scripts/repair_history.py" room "$file" "$FROZEN_V" \
+       && python3 - "$prev_sig" "$sig" .cache/test-report.json <<'PYPROGRESS'
+import json, sys
 prev, cur = sys.argv[1], sys.argv[2]
 if not (prev.startswith("tests:") and cur.startswith("tests:")):
     sys.exit(1)
@@ -1728,8 +1731,16 @@ after = {t for t in cur[6:].split("|") if t}
 # D-229: a MAXFAIL:<n> token marks a failing set cut off at n failures.
 capped_before = any(t.startswith("MAXFAIL:") for t in before)
 capped_after = any(t.startswith("MAXFAIL:") for t in after)
+named = {t for t in before if not t.startswith("MAXFAIL:")}
 if capped_after:
-    sys.exit(1)        # still at the cap: progress cannot be seen
+    # D-302: the count is hidden, but this run says what became of each test
+    # that failed last time. All of them passing now is progress.
+    try:
+        ran = json.load(open(sys.argv[3]))["tests"]
+        passed = {t["nodeid"] for t in ran if t["outcome"] == "passed"}
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit(1)
+    sys.exit(0 if named and named <= passed else 1)
 if capped_before:
     sys.exit(0 if after else 1)   # under the cap now: fewer than before
 sys.exit(0 if after and after < before else 1)
@@ -1738,6 +1749,7 @@ PYPROGRESS
     echo "progress on $id (fewer failing tests) — one more repair attempt ($brief_attempts/$cap this brief)"
     meas "repair-progress $id"
     strikes=$((MAX_TASK_STRIKES - 1))
+    : > "$TASK_STATE/$id.progress"   # D-302: admits exactly the next attempt
   fi
   set_counter "$id" strikes "$strikes"
   set_counter "$id" brief_attempts "$brief_attempts"
@@ -1977,12 +1989,16 @@ run_coder() {
   # and re-verifiable against the durable archive.
   coder_prompt "$file" "$instr" > "$LOG_DIR/$id-a$attempt.prompt" || die "cannot build prompt for $file"
   # Admit only the exact prompt about to be dispatched, including overrides.
-  CODER_RECEIPT=$(printf '%s\0%s' "$instr" "$brief" | python3 "$PLANE_DIR/scripts/repair_history.py" \
+  local progressed=0
+  [ -f "$TASK_STATE/$id.progress" ] && progressed=1
+  CODER_RECEIPT=$(printf '%s\0%s' "$instr" "$brief" | SWBP_REPAIR_PROGRESS="$progressed" python3 "$PLANE_DIR/scripts/repair_history.py" \
     admit "$file" "$FROZEN_V" "$LOG_DIR/$id-a$attempt.prompt") || die "unverified coder instructions for $file"
   case "$CODER_RECEIPT" in
     '{'*) ;;
     '') die "missing repair receipt for $file" ;;
-    *) CODER_BLOCK="$CODER_RECEIPT"; CODER_RECEIPT=""; return 1 ;;
+    *) CODER_BLOCK="$CODER_RECEIPT"; CODER_RECEIPT=""
+       write_state phase ""   # D-306: no model phase began; the next freeze must not see one
+       return 1 ;;
   esac
   set_counter "$id" attempts "$attempt"
   mark "coder $id attempt $attempt start ($file)"
@@ -2195,7 +2211,7 @@ run_tests() {
   MYPY_RC=0
   # Extracted on its own (selftest harnesses) the lane may be unset: src/.
   [ "${BUILD_DIRS+set}" = set ] || BUILD_DIRS=("src/")
-  local mypy_targets=() _bd _in_lane _mt
+  local mypy_targets=() _bd _in_lane _mt no_types=0
   if [ "$#" -gt 0 ] && [ -n "${MYPY_TASK_FILE:-}" ]; then
     while IFS= read -r _mt; do
       _in_lane=0
@@ -2206,6 +2222,8 @@ run_tests() {
       [ -f "$_mt" ] || die "task-scoped mypy target missing: $_mt"
       mypy_targets+=("$_mt")
     done <<< "$MYPY_TASK_FILE"
+  elif [ "$#" -gt 0 ] && [ "${MYPY_TASK_FILE+set}" = set ]; then
+    no_types=1   # D-305: set but empty — no Python file is under acceptance
   elif [ "$#" -gt 0 ] && [ "${ACTIVE_DELTA_FILES+set}" = "set" ] \
      && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
     while IFS= read -r _mf; do
@@ -2229,7 +2247,9 @@ PYSCOPE
 )
   fi
   local mypy_label
-  if [ "${#mypy_targets[@]}" -gt 0 ]; then
+  if [ "$no_types" = 1 ]; then
+    mypy_label="mypy:none"
+  elif [ "${#mypy_targets[@]}" -gt 0 ]; then
     mypy_label="mypy:$(IFS=,; printf '%s' "${mypy_targets[*]}")"
   elif [ "$#" -eq 0 ] || [ "${ACTIVE_DELTA_FILES+set}" != "set" ] \
      || [ "${#ACTIVE_DELTA_FILES[@]}" -eq 0 ]; then
@@ -2774,7 +2794,7 @@ json.dump(entries, open(sys.argv[2], 'w'), indent=2)
     fi
     ctx+=("failing-test:$f")
   done
-  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
+  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. The verdict brief_wrong always carries the new brief as well: {\"verdict\": \"brief_wrong\", \"reason\": \"the brief never names the fields\", \"revised_brief\": \"<the whole new brief, ready for the coder>\"}; without revised_brief the reply is refused. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
   local attempt verrs=""
   for attempt in 1 2; do
     [ -z "$verrs" ] \
@@ -2811,6 +2831,10 @@ if isinstance(d, dict):
   done
   if [ "$id" != DRIFT ] && declare -F package_escalation >/dev/null; then
     package_escalation "invalid-diagnosis" "$id" "$evidence. EM validation: $verrs" "-"
+    # D-303: hand over this file only. Files that do not depend on it go on.
+    echo "EM diagnosis for $id still invalid after one retry -> escalate to TPM: $verrs"
+    DIAG_VERDICT=invalid_diagnosis
+    return 0
   fi
   FAULT_ROLE="em"
   die "EM diagnosis for $id still invalid after one retry — halting (Rule 4): $verrs"
@@ -3185,7 +3209,7 @@ reset_active_delta_tasks() {
       fi
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       if grep -Fxq -- "$id" <<< "${LOCK_TASKS:-}"; then
         # D-264: accepted bytes, untouched by the new freeze: keep the file
         # unless its current acceptance fails, even when the re-plan changed
@@ -3392,7 +3416,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -3535,6 +3559,19 @@ while :; do
     fi
   fi
   if [ "$coder_ok" = "1" ]; then
+    # D-304: do the mechanical tidying here; it is not worth a model attempt.
+    if [ "$recheck" != 1 ] && [ "$no_edit" != 1 ]; then
+      case "$file" in *.py)
+        command -v ruff >/dev/null 2>&1 || die "ruff not found — the coder-output lint gate (D-74) requires it: pip install ruff"
+        lintbase=$(cat "$TASK_STATE/$id.lintbase" 2>/dev/null || true)
+        TIDIED=$(python3 "$PLANE_DIR/scripts/lint-changed.py" --tidy "$file" "${lintbase:-NONE}") \
+          || die "coder-output lint gate (D-304) tooling error: could not tidy $file"
+        if [ -n "$TIDIED" ]; then
+          printf '  tidied by the shell (D-304), no attempt spent:\n%s\n' "$TIDIED"
+          mark "task $id tidied: $(printf '%s\n' "$TIDIED" | wc -l | tr -d ' ') finding(s)"
+        fi ;;
+      esac
+    fi
     checked_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
       || die "cannot fingerprint task output $file"
     [ "$recheck" = 1 ] || [ "$no_edit" = 1 ] || under_test="$file"
@@ -3615,15 +3652,15 @@ while :; do
       :  # lint/module evidence set above; skip tests — the retry re-runs them
     elif [ "${#mapped[@]}" -gt 0 ]; then
       # Task-scoped mypy applies only to a Python task file; a JS/HTML/CSS
-      # coder file has no mypy target, so run its mapped tests WITHOUT
-      # MYPY_TASK_FILE (the type gate then skips mypy instead of dying on a
+      # coder file has no mypy target, so run its mapped tests with
+      # an EMPTY MYPY_TASK_FILE (D-305: the type gate then skips mypy instead of dying on a
       # non-.py target). Polyglot projects — a Python API + a JS frontend —
       # otherwise halt the moment the DAG's final task is a frontend file.
       # D-229: stop a red acceptance run after SWBP_ACCEPTANCE_MAXFAIL
       # failures (default 3; 0 runs every mapped test).
       case "$file" in
         *.py) MYPY_TASK_FILE="$file" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
-        *)    RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
+        *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
       [ "$TESTS_RC" -eq 0 ] || { pass=0; }
       if [ "$TESTS_RC" -eq 1 ]; then
@@ -3652,7 +3689,7 @@ while :; do
     mark "task $id PASS"
     # Retain the original lint baseline for a later repair in this run.
     rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff" \
-      "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+      "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts" "$TASK_STATE/$id.progress"
     clear_dependent_failures "$id"
     continue
   fi
@@ -3748,12 +3785,12 @@ while :; do
         revise_task_brief "$target" "$trevs"
         reopen_task "$target"
         set_counter "$id" strikes 0
-        rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,brief_attempts}
+        rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress}
         echo "brief revised for $target, the cause of $id's failure (revision $((trevs + 1))/$MAX_BRIEF_REVISIONS) — $target reopened (D-234)"
       else
         revise_task_brief "$id" "$revs"
         set_counter "$id" strikes 0
-        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts" "$TASK_STATE/$id.progress"
         echo "brief revised for $id (revision $((revs + 1))/$MAX_BRIEF_REVISIONS)"
       fi
       ;;
@@ -3773,11 +3810,14 @@ while :; do
         compute_active_delta_scope
         reset_active_delta_tasks
         set_counter "$id" strikes 0
-        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts"
+        rm -f "$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" "$TASK_STATE/$id.brief_attempts" "$TASK_STATE/$id.progress"
       fi
       ;;
     contract_or_test_wrong)
       package_escalation "spec-wrong" "$id" "$evidence" "$DIAG_FILE"
+      set_tstat "$id" escalated
+      ;;
+    invalid_diagnosis)
       set_tstat "$id" escalated
       ;;
     transient_or_environmental)

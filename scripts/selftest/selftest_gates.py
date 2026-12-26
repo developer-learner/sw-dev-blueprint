@@ -2168,6 +2168,26 @@ def test_consult_two_invalid_replies_halt_bounded(tmp_path):
     assert "after one retry" in r.stderr
 
 
+def test_two_invalid_replies_hand_over_one_file_not_the_build(tmp_path, monkeypatch):
+    """D-303: gazette v2. A waiting file did not depend on the failed one."""
+    monkeypatch.setenv("WITH_ESCALATION", "1")
+    for task, code in (("T7", 0), ("DRIFT", 1)):
+        work = tmp_path / task
+        work.mkdir()
+        r = run_consult(work, [{"verdict": "bogus"}, {"reason": "still bad"}], task_id=task)
+        assert r.returncode == code, (r.stdout, r.stderr)
+        assert consult_calls(work) == 2
+    assert "ESCALATED invalid-diagnosis T7" in (r := run_consult_text(tmp_path / "again"))
+    assert "VERDICT=invalid_diagnosis" in r
+    loop = ORCHESTRATE.read_text()
+    assert 'invalid_diagnosis)\n      set_tstat "$id" escalated' in loop
+
+
+def run_consult_text(work):
+    work.mkdir()
+    return run_consult(work, [{"verdict": "bogus"}, {"reason": "still bad"}]).stdout
+
+
 def test_consult_model_task_id_overwritten(tmp_path):
     r = run_consult(tmp_path, [dict(VALID_DIAG, task_id="T99")])
     assert r.returncode == 0, r.stderr
@@ -2186,6 +2206,7 @@ def test_consult_transient_verdict_is_schema_valid_and_prompt_is_strict(tmp_path
     prompt = (tmp_path / "prompts" / "1").read_text()
     assert "never use merely because the cause is uncertain" in prompt
     assert "no automatic retry or re-probe" in prompt
+    assert '"verdict": "brief_wrong"' in prompt and "without revised_brief the reply is refused" in prompt
 
 
 def test_transient_verdict_halts_with_operator_record_and_no_tpm_route(tmp_path):
@@ -5834,6 +5855,18 @@ def test_task_scoped_mypy_target_must_be_python_in_the_lane(tmp_path, task_file,
         assert task_file in _mypy_call_line(arg_log)
     else:
         assert "DIED: invalid task-scoped mypy target" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_a_file_that_is_not_python_is_not_judged_by_python_types(tmp_path):
+    """D-305: gazette v3. A type error in desk.py failed paper.css, twice."""
+    kwargs = dict(src_files={"src/desk.py": _MYPY_ERR_SRC},
+                  deltas=[{"changed_files": ["src/desk.py", "src/paper.css"]}],
+                  node_ids=["tests/test_a.py::t"], mypy_rc=1)
+    r, _ = _drive_scoped_run_tests(tmp_path, lane='MYPY_TASK_FILE=""', **kwargs)
+    assert "FINAL_TESTS_RC=0" in r.stdout, (r.stdout, r.stderr)
+    # The task loop is what sets the empty scope.
+    loop = ORCHESTRATE.read_text()
+    assert '''*)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL=''' in loop
 
 
 def test_build_lane_is_read_from_gate_paths(tmp_path):

@@ -21,6 +21,69 @@
 
 ## Decisions
 
+## D-307 — 2026-12-26 — The coder sees the fields of a class it must use
+
+A file longer than 150 lines is shown to the files that depend on it as a
+summary (D-236): "call it exactly as defined here". For a class that summary was
+its name only. On gazette v2 the coder had to guess the fields of `Facts`, made
+one up and lost two attempts and a freeze. The summary now lists base classes,
+decorators and public fields, and drops private constants, which no other file
+may use.
+
+## D-306 — 2026-12-26 — A refused attempt leaves no phase behind
+
+When the attempt limit refused a file and nothing ran after it, the state still
+said that this file's model call was in progress. The next freeze, the very one
+the refusal asks for, was rejected as "task phase touched files other than
+src/static/paper.css" and rolled back (gazette v5). The refusal now clears it.
+
+## D-305 — 2026-12-26 — A page or style file is not judged by Python types
+
+A type error left in `src/desk.py` failed the finished `paper.css` twice on
+gazette v3, sent it to the TPM and blocked the files behind it. The code meant
+to skip the type check for a file that is not Python, but leaving the scope
+unset selected every Python file of the change instead. The scope is now set and
+empty. The whole-tree type check at the end of a milestone is unchanged.
+
+## D-304 — 2026-12-26 — The shell removes unused imports itself
+
+An unused import or an f-string without a placeholder failed the lint gate and
+cost a whole model attempt, one of two. On gazette it cost 3 of the first 7
+failed attempts, on testchat and vortex 4 of 34. One took a file to its limit.
+The shell now applies ruff's own fix for these two rules (F401, F541) before the
+file is committed, prints what it changed, and only when every such finding is
+on lines the task wrote. `__init__.py` is left alone. Every gate still runs.
+**Do not suggest:** adding rules whose fix can change what the code does.
+
+## D-303 — 2026-12-26 — One invalid EM answer stops one file, not the build
+
+On gazette v2 the EM twice answered "the brief is wrong" without a new brief.
+The run halted, although a waiting file did not depend on the failed one. The
+file now goes to the TPM like any other escalation, and independent files go on.
+An invalid answer about the finished milestone (DRIFT) still halts. The consult
+now also shows an example with `revised_brief`: its only example was of another
+verdict, and two of three consults left the brief out.
+
+## D-302 — 2026-12-26 — An improving file gets its extra attempt
+
+D-210 grants one more attempt when a retry makes progress. D-260 allows two
+attempts per instruction. Together they stopped the file: the grant skipped the
+EM consult and the limit then refused the attempt. No app has ever recorded one
+that ran. Seen on the first milestone of a new app (gazette v1, `src/phrases.py`).
+Each rule had its own tests; nothing tested them together.
+- A progressing file gets its third attempt, once. Four and six stay as they are.
+- When the limit would refuse the attempt, none is granted and the EM is asked.
+- Test runs stop at three failures, which hid progress. A run in which every
+  test that failed before now passes counts as progress.
+**Do not suggest:** raising the limits of four and six; they bound the cost.
+
+## D-301 — 2026-12-26 — A refused freeze names the file
+
+A hidden `._test_x.py` from a Mac archive crashed four gates with a decoding
+error and no file name, and a leftover beside the staging folder was reported
+only as "frozen lane is dirty". Refreeze now stops on macOS side files first and
+names them, and lists what is dirty.
+
 ## D-300 — 2026-12-25 — The suite proves that the UI works; a person judges how it feels
 
 The CEO: "I should not be asked to test all tasks. I can check for usability, and
