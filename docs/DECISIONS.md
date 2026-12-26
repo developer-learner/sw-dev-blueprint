@@ -21,6 +21,34 @@
 
 ## Decisions
 
+## D-310 — 2026-12-26 — An edit marker may have the wrong number of arrows
+
+A gazette coder opened two right edits with `<<< SEARCH` and closed them with
+`>>>>>>> REPLACE`. The reply counted as having no edits and cost the last try.
+A line that holds only three or more arrows and `SEARCH` or `REPLACE` is now
+read as that marker. Unique anchors, whole blocks and the check for markers in
+the result are unchanged.
+
+## D-309 — 2026-12-26 — A test never uses only the brief's own example
+
+A gazette brief gave `Vortex Is Alive` as its example, and the tests used the
+same name. The coder returned that fixed text and passed; the fault showed one
+file later, where the coder broke good code to work around it. TPM rule: at
+least one case of every tested text or number uses values the brief does not.
+
+## D-308 — 2026-12-26 — A whole file is accepted while the file is new
+
+For an existing file the coder must send edit blocks (D-59), because retyped
+files once lost 99 and 119 lines of accepted work. On gazette v8 a brief asked
+for a rewrite of a file that had never passed. The coder sent the complete file
+twice; both were refused unread, the first was right in every test, and the two
+refusals used up the file's last attempts. A complete, closed reply for the
+named file is now accepted when no earlier milestone holds the file and a
+`[task]` commit of this one added it. Files with earlier work still take edits
+only, and the refusal now says why.
+
+**Do not suggest:** accepting whole files for work an earlier milestone accepted.
+
 ## D-307 — 2026-12-26 — The coder sees the fields of a class it must use
 
 A file longer than 150 lines is shown to the files that depend on it as a

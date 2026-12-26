@@ -143,6 +143,9 @@ This is what moved up the ladder and why the role exists at frontier tier:
   reproduction, split a dependency or record new evidence and a different
   approach in the frozen delta. Avoid further guesses about private code.
   Only product tradeoffs need CEO input.
+- **Not only the brief's example (D-309).** A coder may return a brief's
+  example as fixed text. Give every tested text or number at least one case
+  with values that the brief does not mention, names included.
 - **Critical behavior (D-251).** For each critical test, declare a plausible
   one-line defect and the exact test ID in `contracts.critical_mutations`.
   Use a unique source anchor. Review the probes on each repair and refresh

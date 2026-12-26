@@ -1961,6 +1961,18 @@ brief; transcribe it into working code immediately."
   fi
 }
 
+# BEGIN D-308 new-file test (selftest extracts this function)
+# new_this_milestone <file> — true when a coder of this milestone created it:
+# the last success did not hold it, and a [task] commit added it.
+new_this_milestone() {
+  local success added
+  success=$(git log -1 --format=%H --grep='^\[success\] spec v') || return 1
+  if [ -n "$success" ] && git cat-file -e "$success:$1" 2>/dev/null; then return 1; fi
+  added=$(git log --diff-filter=A --format=%s -- "$1" | tail -n 1) || return 1
+  case "$added" in '[task '*) return 0 ;; *) return 1 ;; esac
+}
+# END D-308 new-file test
+
 run_coder() {
   local id="$1" file="$2" brief="$3" attempt="$4"
   CODER_CATCH=""        # D-207: which gate rejected this attempt, if any
@@ -2076,7 +2088,9 @@ PYSPEC
   fi
   if [ -n "$existing" ]; then
     # D-59 edit-block path: fail-closed applier; target untouched on any error
-    if ! CODER_EVIDENCE=$(python3 "$PLANE_DIR/scripts/apply-edit-blocks.py" "$file" "$LOG_DIR/$id-a$attempt.raw" 2>&1); then
+    local apply=("$file" "$LOG_DIR/$id-a$attempt.raw")
+    ! new_this_milestone "$file" || apply+=(--new-this-milestone)
+    if ! CODER_EVIDENCE=$(python3 "$PLANE_DIR/scripts/apply-edit-blocks.py" "${apply[@]}" 2>&1); then
       CODER_CATCH="apply-edit-blocks"
       write_state phase ""
       return 1
