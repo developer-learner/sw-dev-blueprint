@@ -329,3 +329,46 @@ def source_testids(paths: Iterable[Path]) -> set[str]:
         found |= {next(filter(None, m)) for m in _TESTID_REF.findall(text)}
         found |= set(re.findall(r"""(?:testid|testId)["'\]]*\s*[=:,]\s*["'`]([A-Za-z][\w-]*)""", text))
     return found
+
+
+def exported_names(contracts: dict) -> dict[str, set[str]]:
+    """{name: files that export it}, from contracts.entry_points and modules."""
+    homes: dict[str, set[str]] = {}
+    for entry in contracts.get("entry_points", []):
+        if isinstance(entry, str) and entry.count(":") == 1:
+            module, name = entry.split(":")
+            homes.setdefault(name.split(".")[0], set()).add(module.replace(".", "/") + ".py")
+    for file, spec in (contracts.get("modules") or {}).items():
+        for name in spec.get("exports", []) if isinstance(spec, dict) else []:
+            homes.setdefault(name, set()).add(file)
+    return homes
+
+
+def homeless_names(briefs: dict[str, tuple[str, str]], homes: dict[str, set[str]],
+                   depends: dict[str, Iterable[str]], source: dict[str, str]) -> list[str]:
+    """D-311: names of another module a brief uses without saying where they live.
+
+    The coder sees its brief, its own file and the interfaces of the files it
+    depends on. A name from anywhere else it has to guess. Only names that
+    cannot be ordinary words count: CamelCase or with an underscore, in code."""
+    errors = []
+    for file, (tid, brief) in sorted(briefs.items()):
+        if not file.endswith(".py"):
+            continue
+        code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+        for name in sorted(set(re.findall(r"(?<![\w./\"'])[A-Za-z_]\w+(?!\w|\s+[A-Za-z])", code)) & set(homes)):
+            files = homes[name]
+            if len(files) != 1 or file in files:
+                continue
+            if not (re.search(r"[a-z][A-Z]|\w_\w", name) or re.match(r"[A-Z][a-z]", name)):
+                continue
+            home = next(iter(files))
+            # Any spelling of the module will do: `src/a/b.py`, `b.py`, `a.b`.
+            said = re.search(rf"[./]{re.escape(Path(home).stem)}\b|\b{re.escape(Path(home).name)}", brief)
+            if said or home in depends.get(file, ()) \
+                    or re.search(rf"\b{re.escape(name)}\b", source.get(file, "")):
+                continue
+            errors.append(f"brief {tid} — {file}: uses `{name}` but never says it lives in `{home}`, "
+                          "and the file does not depend on it, so the coder would have to guess; "
+                          "name the file in the brief or add the dependency")
+    return errors

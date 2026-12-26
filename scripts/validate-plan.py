@@ -2783,8 +2783,8 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
     would drop or could not satisfy, all at once. `tests_dir` is the suite as
     this freeze leaves it; a table its fixtures create is a declaration."""
     from instruction_checks import (
-        brief_errors, column_errors, dag_errors, declared_columns, source_testids,
-        testid_findings)
+        brief_errors, column_errors, dag_errors, declared_columns, exported_names,
+        homeless_names, source_testids, testid_findings)
     from repair_history import note_errors
 
     text = Path(erd_path).read_text()
@@ -2808,6 +2808,9 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
         [path.read_text(errors="ignore") for path in files]
         + [brief for _, brief in briefs.values()], contracts.get("schemas"))
     errors += column_errors(briefs, tables)
+    errors += homeless_names(
+        briefs, exported_names(contracts), edges,
+        {file: Path(file).read_text(errors="ignore") for file in briefs if Path(file).is_file()})
     locked = {entry["testid"] for entry in contracts.get("ui", [])
               if isinstance(entry, dict) and isinstance(entry.get("testid"), str)}
     unlocked, warnings = testid_findings(
