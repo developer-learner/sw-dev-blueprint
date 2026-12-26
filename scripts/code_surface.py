@@ -27,11 +27,17 @@ A third view is evidence for a gate, not a hint (D-238):
                      an unresolved star re-export). Exit 3 when the file cannot be read
                      or parsed, so the module gate can say so instead of
                      reporting every contracted name missing.
+
+A fourth view is of the contracts, not of a file (D-312):
+
+  shapes <file> <contracts.json>   brief on stdin: the fields of every
+                     contracts.schemas entry the brief for <file> uses.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -310,7 +316,62 @@ def export_names(path: Path) -> list[str] | None:
     return None
 
 
+# --- D-312: the data shapes a brief uses ----------------------------------
+# A shape under the wrong name misleads more than none, so an ordinary word
+# (`answer`) counts only where the brief uses it as data of that shape.
+
+def _words(name: str) -> tuple[str, ...]:
+    return tuple(w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name))
+
+
+def _uses_shape(name: str, fields: dict, brief: str, code: str) -> bool:
+    exact = rf"(?<![\w-]){re.escape(name)}(?![\w-])"
+    words = _words(name)
+    if re.search(exact, code) or (len(words) > 1 and re.search(exact, brief)):
+        return True
+    if len(words) > 1:                    # ThreadSnapshot: thread_snapshot, threadSnapshot
+        return any(_words(token) == words for token in re.findall(r"(?<![\w-])[A-Za-z][\w-]*", code))
+    word = re.escape(name.lower())
+    # What the brief reads from a variable of that name: x["day"], x.day, not x.strip().
+    read = {a or b for a, b in re.findall(
+        rf"""(?<![\w.\-"'/]){word}(?:\[["'](\w+)["']\]|\??\.([A-Za-z]\w*)\b(?!\())""", code)}
+    if read - fields.keys():
+        return False                      # another object with the same name
+    return bool(read or re.search(rf"/{word}(?![\w/.-])", code)
+                or re.search(rf"[(,]\s*{word}:\s*(?:dict|Mapping|object|Any)\b", code))
+
+
+def brief_shapes(file: str, brief: str, contracts: dict) -> list[tuple[str, dict]]:
+    """(name, fields) of each shape the brief uses, then of those they refer to."""
+    if Path(file).suffix in (".css", ".html", ".htm"):
+        return []
+    known = {entry["id"].split(":", 1)[-1]: entry["fields"]
+             for entry in contracts.get("schemas") or []
+             if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+             and entry.get("fields") and isinstance(entry["fields"], dict)}
+    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+    found = [name for name, fields in known.items() if _uses_shape(name, fields, brief, code)]
+    for name in found:                    # grows while it is read
+        types = " ".join(map(str, known[name].values()))
+        found += [other for other in known if other not in found
+                  and re.search(rf"\b{re.escape(other)}\b", types)]
+    return [(name, known[name]) for name in found]
+
+
+def _print_shapes(file: str, contracts_path: str) -> int:
+    try:
+        contracts = json.loads(Path(contracts_path).read_text())
+    except (OSError, ValueError):
+        print(f"code_surface: cannot read {contracts_path}", file=sys.stderr)
+        return 3
+    for name, fields in brief_shapes(file, sys.stdin.read(), contracts):
+        print("\n".join([name, *(f"    {field}: {kind}" for field, kind in fields.items())]))
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[0] == "shapes":
+        return _print_shapes(argv[1], argv[2])
     if len(argv) == 2 and argv[0] == "exports":
         names = export_names(Path(argv[1]))
         if names is None:
@@ -320,7 +381,7 @@ def main(argv: list[str]) -> int:
         print("\n".join(names))
         return 0
     if len(argv) != 2 or argv[0] not in ("interface", "keep"):
-        print("usage: code_surface.py <interface|keep|exports> <file>",
+        print("usage: code_surface.py <interface|keep|exports> <file> | shapes <file> <contracts.json>",
               file=sys.stderr)
         return 2
     print("\n".join(surface(argv[0], Path(argv[1]))))

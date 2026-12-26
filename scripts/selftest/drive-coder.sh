@@ -105,6 +105,7 @@ extract() {
 PREFETCH_DIR="$STATE_DIR/prefetch"
 eval "$(extract build_context)"
 eval "$(extract interface_context)"
+eval "$(extract shape_context)"
 eval "$(extract prototype_context)"
 eval "$(extract coder_conventions)"
 eval "$(extract coder_prompt)"

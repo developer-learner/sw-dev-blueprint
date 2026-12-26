@@ -132,3 +132,91 @@ def test_a_class_is_shown_with_its_fields():
         "\n\nclass Kind(Enum):\n    WORK = 'work'\n")
     assert lines == ["LIMIT = 4", "@dataclass(frozen=True) class Facts", "    name: str", "    gap: int = 0",
                      "    def text(self) -> str", "class Unreadable(Exception)", "class Kind(Enum)", "    WORK = 'work'"]
+
+
+# --- D-312: the fields of the data a brief uses ----------------------------
+STORY = {"project": "str or null", "text": "str", "changes": "int"}
+SHAPES = {"schemas": [
+    {"id": "schema:Edition", "file": "src/desk.py", "fields": {
+        "day": "str (ISO date)", "number": "int", "lead": "Story", "stories": "list[Story]",
+        "missing": "object or null: project, name", "skyline": "list of objects: name, changes, hours"}},
+    {"id": "schema:Story", "file": "src/desk.py", "fields": STORY},
+    {"id": "schema:Answer", "file": "src/ledger.py", "fields": {"answer": "rest or search", "day": "date"}},
+    {"id": "schema:Riddle", "file": "src/api.py", "fields": {"text": "str", "answer": "str or null"}},
+    {"id": "schema:ThreadSnapshot", "file": "src/api/threads.py", "fields": {"id": "integer"}},
+    {"id": "schema:Empty", "file": "src/api.py"},
+]}
+
+
+def _shapes(file, brief):
+    sys.path.insert(0, str(SCRIPTS))
+    import code_surface
+    return [name for name, _ in code_surface.brief_shapes(file, brief, SHAPES)]
+
+
+def test_the_trial_briefs_bring_their_shapes():
+    """Gazette: the briefs of paper.js v1 and columnist.py v7, v13 lost attempts
+    to guessed fields (`issue_number`, `edition["day"]["date_text"]`, len(changes))."""
+    assert _shapes("src/static/paper.js", "`load(day)` fetches `/api/edition`, with `?day=...`.") \
+        == ["Edition", "Story"]
+    assert _shapes("src/columnist.py", "`column_facts(edition: dict) -> list[str]`, in this order") \
+        == ["Edition", "Story"]
+    assert _shapes("src/columnist.py", 'from `edition["skyline"]` (objects with `name` and `changes`)') \
+        == ["Edition", "Story"]
+    assert _shapes("src/static/notices.js", "The notice, when `edition.missing` is not null") == ["Edition", "Story"]
+
+
+def test_a_shape_is_found_by_its_own_name():
+    assert _shapes("src/desk.py", "`answers: dict[str, Answer]`") == ["Answer"]
+    for brief in ("Return a ThreadSnapshot.", "call `save(thread_snapshot)`", "`threadSnapshot.id`"):
+        assert _shapes("src/x.py", brief) == ["ThreadSnapshot"], brief
+    assert _shapes("src/x.py", "`Empty`") == []
+
+
+def test_an_ordinary_word_brings_no_shape():
+    """A wrong shape would mislead: these are other things with a shape's name."""
+    for brief in ("Return `text`, `choices` and `answer`.",          # a key
+                  'send `{"project": p, "answer": word}`',
+                  "by `edition_of(day).missing.answer`",              # a field of something else
+                  '`{"day": riddle["day"], "text": riddle["text"]}`',  # another riddle: no `day`
+                  "`answer.strip()`", "The answer of the edition.",
+                  "a field of `_Story`", "`/api/answers`", "`/static/story.css`", "`story-list`"):
+        assert _shapes("src/api.py", brief) == [], brief
+    for page in ("src/static/index.html", "src/static/paper.css"):
+        assert _shapes(page, "`Answer` and `/api/edition`") == []
+
+
+def _shape_context(tmp_path, instr, contracts=SHAPES, env=""):
+    (tmp_path / "scripts" / ".approved").mkdir(parents=True, exist_ok=True)
+    if contracts is not None:
+        (tmp_path / "scripts" / ".approved" / "contracts.json").write_text(
+            contracts if isinstance(contracts, str) else json.dumps(contracts))
+    (tmp_path / "instr").write_text(instr)
+    return subprocess.run(["bash", "-c", (
+        f"set -euo pipefail\nPLANE_DIR={SCRIPTS.parent}\nunset SWBP_ACTIVE_CONTRACTS APPROVED\n{env}\n"
+        f"{_fn('shape context')}\nshape_context src/columnist.py \"$(cat instr)\"\n")],
+        cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_shape_context_shows_the_fields_and_reads_only_the_brief(tmp_path):
+    rider = ("\n\nWrite EXACTLY one file: src/columnist.py — the gate\n\n"
+             "The previous attempt failed with: `Answer`")
+    r = _shape_context(tmp_path, "`column_facts(edition: dict)`" + rider)
+    assert r.returncode == 0, r.stderr
+    assert "### data shapes (contracts.schemas)" in r.stdout
+    assert "Edition\n    day: str (ISO date)\n    number: int\n" in r.stdout
+    assert "Story\n    project: str or null\n    text: str\n    changes: int\n```" in r.stdout
+    assert "Answer" not in r.stdout
+    assert _shape_context(tmp_path, "Add a helper." + rider).stdout == ""
+
+
+def test_shape_context_has_a_budget_and_reports_unreadable_contracts(tmp_path):
+    r = _shape_context(tmp_path, "`Edition`", env="SWBP_SHAPE_CHARS=20")
+    assert "omitted" in r.stdout and "number" not in r.stdout
+    assert _shape_context(tmp_path, "`Edition`", contracts="{").returncode != 0
+
+
+def test_the_coder_prompt_carries_the_shapes_before_the_instructions():
+    body = ORCHESTRATE.read_text()
+    prompt = body[body.index("coder_prompt() {"):]
+    assert prompt.index("interface_context") < prompt.index('shape_context "$1" "$2"') < prompt.index("printf")

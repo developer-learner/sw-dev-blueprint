@@ -1530,6 +1530,7 @@ prefetch_reap() {
 coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
   interface_context "$1"
+  shape_context "$1" "$2"
   prototype_context "$1"
   if [ -f scripts/.approved/ERD-DELTA.md ]; then
     python3 "$PLANE_DIR/scripts/repair_history.py" render "$1" "$FROZEN_V" || return 1
@@ -1597,6 +1598,26 @@ for dep in me.get("depends_on", []):
 PYIFACE
 }
 # END interface context
+
+# BEGIN shape context (selftest extracts this function)
+# D-312: the frozen fields of the data this task's brief uses, from
+# contracts.schemas. A brief that says "the edition" without its fields made
+# the coder guess them in three parts of gazette. Matched on the brief alone
+# (what comes before the one-file rider), so a retry's test output adds none.
+shape_context() {
+  local file="$1" rider=$'\n\nWrite EXACTLY one file: ' shapes
+  local contracts="${SWBP_ACTIVE_CONTRACTS:-${APPROVED:-scripts/.approved}/contracts.json}"
+  [ -f "$contracts" ] || return 0
+  shapes=$(printf '%s' "${2%%"$rider"*}" | python3 "${PLANE_DIR:-.}/scripts/code_surface.py" \
+    shapes "$file" "$contracts") || return 1
+  [ -n "$shapes" ] || return 0
+  if [ "${#shapes}" -gt "${SWBP_SHAPE_CHARS:-6000}" ]; then
+    printf '\n(data shapes omitted: over the SWBP_SHAPE_CHARS budget)\n'
+    return 0
+  fi
+  printf '\n### data shapes (contracts.schemas) — the frozen fields of the data your brief uses; read and write exactly these names and types; where the brief says more, follow the brief\n```\n%s\n```\n' "$shapes"
+}
+# END shape context
 
 # BEGIN prototype context (selftest extracts this function)
 # D-235: the CEO-approved design prototype is a frozen spec artifact
