@@ -173,6 +173,13 @@ def test_a_shape_is_found_by_its_own_name():
     assert _shapes("src/x.py", "`Empty`") == []
 
 
+def test_a_page_of_the_same_name_does_not_hide_the_route():
+    """gazette v13 T31: `archive.html` was read as a field `html` of the archive."""
+    brief = "Create a module for `edition.html`. Fetch `/api/edition`; `edition.css` has its looks."
+    assert _shapes("src/static/edition.js", brief) == ["Edition", "Story"]
+    assert _shapes("src/static/edition.js", "A module for `edition.html`.") == []
+
+
 def test_an_ordinary_word_brings_no_shape():
     """A wrong shape would mislead: these are other things with a shape's name."""
     for brief in ("Return `text`, `choices` and `answer`.",          # a key
