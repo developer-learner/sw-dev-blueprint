@@ -12,6 +12,7 @@ a read-only mount and exfiltrate its target).
 This is consistency checking, not attestation of hostile in-process pytest.
 """
 
+import ast
 import json
 import os
 import re
@@ -166,6 +167,66 @@ def source_frames(phases: list[dict], limit: int = 3) -> str:
                 if frame not in frames:
                     frames.append(frame)
     return ", ".join(frames[-limit:])
+
+
+def written_texts() -> dict[str, list[tuple[str, bool]]]:
+    """{file:line: [(text, whole)]} for every text in the build lane; `whole`
+    is False for a part of an f-string or a template with values in it."""
+    found: dict[str, list[tuple[str, bool]]] = {}
+    for lane in build_dirs():
+        for path in sorted(p for p in Path(lane).rglob("*") if p.suffix in (".py", ".js", ".mjs")):
+            try:
+                source = path.read_text()
+                tree = ast.parse(source) if path.suffix == ".py" else None
+            except (OSError, SyntaxError, ValueError):
+                continue
+            if tree is None:
+                for m in re.finditer(r""""((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`([^`]*)`""", source):
+                    text = next(g for g in m.groups() if g is not None)
+                    line = source.count("\n", 0, m.start()) + 1
+                    found.setdefault(f"{path}:{line}", []).append((text, "${" not in text))
+                continue
+            parts = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                    found.setdefault(f"{path}:{n.lineno}", []).append((n.value, id(n) not in parts))
+    return found
+
+
+def shared(a: list[str], b: list[str]) -> int:
+    """How many words two lists have in common at the start."""
+    return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+
+def fixed_text(message: object) -> str:
+    """D-313: where a wrong text is written out, when that place cannot give the
+    right one. `Vortex Is Alive` for `Gone Is Alive` came from an accepted file
+    that ignored the name it was given; the failure was charged to its caller.
+
+    Said only when it is certain: the wrong text stands in the source as a
+    whole, it differs from the right one in one place, and no text in the
+    source holds the words around that place next to a value."""
+    message = str(message)
+    pairs = [(m[2], m[1]) for m in re.finditer(
+        r"^\s*(?:E\s+)?- (.+)\n(?:\s*(?:E\s+)?\?.*\n)?\s*(?:E\s+)?\+ (.+)$", message, re.M)]
+    pairs += re.findall(r"At index \d+ diff: '([^'\n]+)' != '([^'\n]+)'", message)
+    pairs += [(m[2], m[1]) for m in re.finditer(
+        r"expected to (?:have|contain) text '([^'\n]+)'\s*Actual value: ([^\n]+)", message)]
+    texts = None
+    for wrong, right in pairs:
+        a, b = wrong.split(), right.split()
+        head = shared(a, b)
+        tail = shared(a[head:][::-1], b[head:][::-1])
+        if head + tail < 2 or min(len(a), len(b)) <= head + tail:
+            continue
+        around = [" ".join(w) for w in (a[:head], a[len(a) - tail:]) if w]
+        texts = written_texts() if texts is None else texts
+        places = [at for at, held in texts.items() if any(t == wrong and whole for t, whole in held)]
+        if places and not any(t != wrong and any(part in t for part in around)
+                              for held in texts.values() for t, _ in held):
+            return (f"the wrong text '{wrong}' is written out in {', '.join(places[:3])}, where no "
+                    "value given to it can change it, so the fault is there and not in its callers")
+    return ""
 
 
 def clip(value: object, limit: int = 240) -> str:
@@ -337,17 +398,19 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
         if ordinary:
             continue
         failed.append(t["nodeid"])
-        reason = f"outcome={t['outcome']} (not an ordinary complete pass)"
+        reason, fixed = f"outcome={t['outcome']} (not an ordinary complete pass)", ""
         for p in phases:
             crash = p.get("crash") or {}
             if not isinstance(crash, dict):
                 raise ValueError("invalid crash record")
             if crash.get("message") or p.get("longrepr"):
                 reason = clip(crash.get("message") or p["longrepr"], 600)
+                fixed = fixed_text(crash.get("message") or p["longrepr"])
                 break
         where = source_frames(phases)
         errors = page_errors(t)
         details.append(f"{t['nodeid']}: {reason}" + (f" [at {where}]" if where else "")
+                       + (f"; {fixed}" if fixed else "")
                        + (f"; page errors: {clip(errors, 400)}" if errors else ""))
     if stopped:
         # A visible token, so the D-210 progress rule knows this failing set
