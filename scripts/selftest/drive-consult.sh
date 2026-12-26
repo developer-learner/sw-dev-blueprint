@@ -77,5 +77,8 @@ eval "$(extract build_context)"
 eval "$(extract em_call)"
 eval "$(extract consult_em)"
 
+# The task loop defines package_escalation; WITH_ESCALATION=1 stands in for it.
+[ -z "${WITH_ESCALATION:-}" ] || eval 'package_escalation() { echo "ESCALATED $1 $2"; }'
+
 consult_em "$TASK_ID" "$EVIDENCE"
 echo "CALLS=$(cat .calls) VERDICT=${DIAG_VERDICT:--}"

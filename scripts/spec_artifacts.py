@@ -34,6 +34,16 @@ def is_allowed(path: str) -> bool:
                 or PROTOTYPE_PATH.fullmatch(path))
 
 
+def is_clutter(name: str) -> bool:
+    """macOS side files that ride along in a copy; never written by an author (D-301)."""
+    return name.startswith("._") or name == ".DS_Store"
+
+
+def clutter_under(root: Path) -> list[str]:
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                  if is_clutter(p.name) and not p.is_dir())
+
+
 def invalid_under(root: Path) -> list[str]:
     """List every non-directory entry under *root* that violates the policy."""
     invalid = []
@@ -52,12 +62,13 @@ def main(argv: list[str]) -> int:
     if argv == ["documents"]:
         print("\n".join(DOCUMENT_PATHS))
         return 0
-    if len(argv) == 2 and argv[0] == "invalid-under":
+    if len(argv) == 2 and argv[0] in ("invalid-under", "clutter-under"):
         root = Path(argv[1])
         if not root.is_dir():
             print(f"spec-artifacts: staging dir not found: {root}", file=sys.stderr)
             return 2
-        print("\n".join(invalid_under(root)))
+        listing = clutter_under if argv[0] == "clutter-under" else invalid_under
+        print("\n".join(listing(root)))
         return 0
     if len(argv) >= 2 and argv[0] == "check":
         invalid = [path for path in argv[1:] if not is_allowed(path)]

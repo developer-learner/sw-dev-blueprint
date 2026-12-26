@@ -167,6 +167,25 @@ def test_budget_survives_refreezes_new_ids_and_changed_failures():
     assert "wrong key" not in rh.BUDGET.read_text()
 
 
+def test_a_progressing_file_gets_its_third_attempt_and_no_more():
+    """D-302: D-210 granted this attempt and D-260 refused it, so it never ran."""
+    def call(feedback="", version=80, text="write weather"):
+        return rh.ticket(OWNER, version, text + "\n\nWrite EXACTLY one file: " + OWNER
+                         + (f"\n\nThe previous attempt failed with: {feedback}" if feedback else ""))
+
+    for receipt in (call(), call("three failed")):
+        assert not rh.admission(OWNER, receipt)
+        rh.record_failure(OWNER, receipt)
+    third = call("two others failed")
+    assert "Blocked repeated" in rh.admission(OWNER, third)
+    assert not rh.admission(OWNER, third, progressed=True)
+    assert "Blocked repeated" in rh.admission(OWNER, call("three failed"), progressed=True)
+    assert "Blocked repeated" in rh.admission(OWNER, call("two others failed", version=81), progressed=True)
+    rh.record_failure(OWNER, third)
+    assert not rh.room(OWNER)
+    assert "Blocked repeated" in rh.admission(OWNER, call("one failed"), progressed=True)
+
+
 def test_exhausted_budget_blocks_dispatch_and_prefetch():
     for i in range(rh.LIMIT):
         rh.record_failure(OWNER, rh.ticket(OWNER, 40+i, f"revision {i}"))
@@ -176,6 +195,8 @@ def test_exhausted_budget_blocks_dispatch_and_prefetch():
                              str(Path.cwd()), "T99", OWNER, "0"], capture_output=True, text=True)
     assert "RC=1" in result.stdout and not Path(".calls").exists(), result
     assert not Path(".pipeline-state/tasks/T99.attempts").exists()
+    # D-306: a phase left behind made the next freeze look like the coder's work.
+    assert Path(".pipeline-state/phase").read_text().strip() == ""
     assert subprocess.run([sys.executable, str(SCRIPTS / "repair_history.py"),
                            "prefetch", OWNER, "90"]).returncode == 1
 

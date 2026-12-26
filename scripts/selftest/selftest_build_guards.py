@@ -85,11 +85,12 @@ def test_a_python_file_with_a_new_lint_fault_goes_back_to_the_coder(released):  
                                        "tests/test_page.py::test_store_saves"], "smoke_checks": [APP, SW]},
               entry_points=["src.main:VERSION"])
     ok(app.freeze())
-    app.models.coder = {MAIN: [new_file(MAIN, "import os\n\nVERSION = 2"),
-                               edit("import os\n\nVERSION = 2", "VERSION = 2")]}
+    app.models.coder = {MAIN: [new_file(MAIN, "import os\n\nVERSION = 2 if missing else 2"),
+                               edit("VERSION = 2 if missing else 2", "VERSION = 2")]}
     out = ok(app.build()).stdout
     assert "task T1: FAIL — lint failed (D-74)" in out and app.models.calls().count(MAIN) == 2
-    assert "import os" not in (app.repo / MAIN).read_text()
+    # D-304: the unused import beside it was removed without an attempt.
+    assert "tidied by the shell (D-304)" in out and "import os" not in (app.repo / MAIN).read_text()
 
 
 def test_cancelling_keeps_unsaved_work_and_a_new_start_rebuilds_everything(released):  # noqa: F811

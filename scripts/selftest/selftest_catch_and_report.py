@@ -101,6 +101,12 @@ eval "$(extract fail_attempt)"
 CODER_SPEC_REPORT="$SPEC"
 fail_attempt T1 "${EVIDENCE:-mapped tests failing: tests/t.py::t_a — tests/t.py::t_a: AssertionError: expected 201, got 200}" "$GATE" "${SIG:-}" "${FILE:-}"
 echo "STRIKES=$(counter T1 strikes)"
+# D-302: like the task loop, count the failed attempt against the output's budget.
+if [ -n "${FILE:-}" ]; then
+  mkdir -p .pipeline-state
+  python3 "$REPO/scripts/repair_history.py" failed "$FILE" 7 <<< "$RECEIPT"
+fi
+if [ -f "$TASK_STATE/T1.progress" ]; then echo ADMITS_NEXT; fi
 '''
 
 
@@ -235,8 +241,15 @@ def test_ledger_merge_is_a_validated_idempotent_union(tmp_path):
 def _attempt(tmp_path, sig, file_text=None, **env):
     if file_text is not None:
         (tmp_path / "app.py").write_text(file_text)
-    return _shell(FAIL_HARNESS, tmp_path, ORCH=str(ORCHESTRATE), REPO=str(REPO),
+    receipt = json.dumps({"version": 7, **dict.fromkeys(("brief", "strategy", "diagnosis", "evidence"), "0" * 64)})
+    return _shell(FAIL_HARNESS, tmp_path, ORCH=str(ORCHESTRATE), REPO=str(REPO), RECEIPT=receipt,
                   SPEC="0", GATE="test-verdict", SIG=sig, FILE="app.py", **env)
+
+
+def _report(tmp_path, **outcomes):
+    (tmp_path / ".cache").mkdir(exist_ok=True)
+    (tmp_path / ".cache/test-report.json").write_text(json.dumps(
+        {"tests": [{"nodeid": n, "outcome": o} for n, o in outcomes.items()]}))
 
 
 def _strikes(r):
@@ -295,6 +308,29 @@ def test_capped_to_capped_failures_is_not_progress(tmp_path):
     _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
     r = _attempt(tmp_path, "tests:b|c|MAXFAIL:3", "x = 2\n")
     assert "progress" not in r.stdout and _strikes(r) == 2
+
+
+def test_under_the_cap_every_earlier_failure_passing_is_progress(tmp_path):
+    """D-302: gazette v1, skyline.js. Three fixed, three later ones reached."""
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    _report(tmp_path, a="passed", b="passed", c="passed", d="failed", e="failed", f="failed")
+    r = _attempt(tmp_path, "tests:d|e|f|MAXFAIL:3", "x = 2\n")
+    assert "progress on T1" in r.stdout and _strikes(r) == 1 and "ADMITS_NEXT" in r.stdout
+
+
+def test_under_the_cap_an_earlier_failure_not_seen_passing_is_not_progress(tmp_path):
+    _attempt(tmp_path, "tests:a|b|c|MAXFAIL:3", "x = 1\n")
+    _report(tmp_path, a="passed", b="passed", d="failed", e="failed", f="failed")
+    r = _attempt(tmp_path, "tests:d|e|f|MAXFAIL:3", "x = 2\n")
+    assert "progress" not in r.stdout and _strikes(r) == 2
+
+
+def test_progress_is_granted_once_and_then_the_em_is_asked(tmp_path):
+    """D-302: a grant the attempt limit would refuse skipped the EM consult."""
+    _attempt(tmp_path, "tests:a|b|c|d", "v1\n")
+    assert "ADMITS_NEXT" in _attempt(tmp_path, "tests:a|b|c", "v2\n").stdout
+    r = _attempt(tmp_path, "tests:a", "v3\n")
+    assert "progress" not in r.stdout and _strikes(r) == 2 and "ADMITS_NEXT" not in r.stdout
 
 
 def test_uninformative_failure_skips_the_retry_and_goes_to_the_em(tmp_path):

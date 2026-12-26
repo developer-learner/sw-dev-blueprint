@@ -26,6 +26,7 @@ location ruff attributes the error to must never gate it out.
 
 Usage:
     lint-changed.py <file> <baseline_ref>
+    lint-changed.py --tidy <file> <baseline_ref>    (D-304, see tidy())
 
 Exit codes (consumed by orchestrate.sh's D-74 gate):
     0  no in-scope findings — the file's changed lines are clean
@@ -168,7 +169,42 @@ def filter_findings(findings: Iterable[dict], rows: set[int] | None) -> list[dic
     return [f for f in findings if _in_scope(f, rows)]
 
 
+# D-304: findings with one mechanical, meaning-free fix.
+_TIDY = {"F401", "F541"}   # unused import; f-string without a placeholder
+
+
+def tidy(file: str, baseline_ref: str) -> list[dict]:
+    """Fix the _TIDY findings of one file in place; return what was fixed.
+
+    Never the reason to touch a line the task did not change, and never in an
+    `__init__.py`, where an unused import is how a package exports a name.
+    """
+    if Path(file).name == "__init__.py":
+        return []
+    found = [f for f in _ruff_findings(file) if f.get("code") in _TIDY]
+    # A file the task has just created is not in git yet, so no diff shows it.
+    known = subprocess.run(["git", "ls-files", "--error-unmatch", "--", file], capture_output=True)
+    rows = _changed_rows(file, baseline_ref) if known.returncode == 0 else None
+    if len(filter_findings(found, rows)) != len(found) or not found:
+        return []
+    codes = ",".join(sorted({f["code"] for f in found}))
+    proc = subprocess.run(
+        ["ruff", "check", "--no-cache", *rule_args(), "--select", codes, "--fix-only", file],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ruff exited {proc.returncode}: {proc.stderr.strip()[:400]}")
+    return found
+
+
 def main(argv: list[str]) -> int:
+    if argv[1:2] == ["--tidy"] and len(argv) == 4:
+        try:
+            for finding in tidy(argv[2], argv[3]):
+                print(_format(finding))
+        except RuntimeError as exc:
+            print(f"lint-changed: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if argv[1:] == ["--rule-args"]:
         print(" ".join(rule_args()))
         return 0

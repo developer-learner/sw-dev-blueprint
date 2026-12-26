@@ -99,3 +99,24 @@ def test_a_refreeze_kind_is_recorded_on_the_freeze(freezable_repo):  # noqa: F81
     r = _refreeze(freezable_repo, SWBP_REFREEZE_KIND="correction")
     assert r.returncode == 0, r.stdout + r.stderr
     assert _git(freezable_repo, "log", "-1", "--format=%(trailers:key=Swbp-Refreeze-Kind,valueonly)") == "correction"
+
+
+@pytest.mark.parametrize("name", ["tests/._test_delta.py", "prototype/._index.html", ".DS_Store"])
+def test_macos_side_files_are_named_before_any_gate_reads_them(freezable_repo, name):  # noqa: F811
+    """D-301: a binary ._test_x.py crashed four gates with a decoding error and no file name."""
+    stray = freezable_repo / "scripts/.approved/incoming" / name
+    stray.parent.mkdir(exist_ok=True)
+    stray.write_bytes(b"\x00\x05\x16\x07\xa3")
+    r = _refreeze(freezable_repo, "scripts/.approved/incoming")
+    said = r.stdout + r.stderr
+    assert r.returncode != 0 and name in said and "macOS side files" in said
+    assert "Traceback" not in said
+    assert (freezable_repo / "scripts/.approved/VERSION").read_text() == "1\n"
+
+
+def test_a_dirty_frozen_lane_names_the_file(freezable_repo):  # noqa: F811
+    """D-301: the refusal said the lane was dirty, not what was dirty."""
+    (freezable_repo / "scripts/.approved/left-over.txt").write_text("x")
+    r = _refreeze(freezable_repo, "scripts/.approved/incoming")
+    assert r.returncode != 0
+    assert "frozen lane is dirty" in r.stderr and "scripts/.approved/left-over.txt" in r.stderr

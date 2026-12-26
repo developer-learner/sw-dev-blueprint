@@ -120,3 +120,15 @@ def test_coder_md_no_longer_states_python_rules_for_every_task():
     coder = (SCRIPTS.parent / ".opencode" / "prompts" / "coder.md").read_text()
     assert "pydantic" not in coder
     assert "the task message states the conventions for your file's language" in coder
+
+
+def test_a_class_is_shown_with_its_fields():
+    """D-307: gazette v2. `class Facts` alone made the coder guess `project`."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import code_surface
+    lines = code_surface.py_interface(
+        "_HIDDEN = 1\nLIMIT = 4\n\n@dataclass(frozen=True)\nclass Facts:\n    name: str\n    gap: int = 0\n"
+        "    _seen: bool = False\n\n    def text(self) -> str: ...\n\n\nclass Unreadable(Exception):\n    pass\n"
+        "\n\nclass Kind(Enum):\n    WORK = 'work'\n")
+    assert lines == ["LIMIT = 4", "@dataclass(frozen=True) class Facts", "    name: str", "    gap: int = 0",
+                     "    def text(self) -> str", "class Unreadable(Exception)", "class Kind(Enum)", "    WORK = 'work'"]

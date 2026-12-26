@@ -248,3 +248,53 @@ def test_freeze_lint_gate_uses_the_same_rule_choice():
     text = (SCRIPT.parent / "refreeze.sh").read_text()
     assert 'lint-changed.py" --rule-args' in text
     assert 'ruff check --no-cache $RUFF_RULE_ARGS "$IN/$f"' in text
+
+
+def _tidy(repo, path, baseline):
+    return subprocess.run(["python3", str(SCRIPT), "--tidy", path, baseline],
+                          cwd=str(repo), capture_output=True, text=True)
+
+
+def test_tidy_removes_unused_imports_and_empty_f_strings(tmp_path):
+    """D-304: the fix is mechanical, so it costs no model attempt."""
+    repo = _repo(tmp_path)
+    base = _commit(repo, "README", "x")
+    (repo / "a.py").write_text('import os\nimport sys\n\nprint(f"hello", sys.argv)\n')
+    r = _tidy(repo, "a.py", base)
+    assert r.returncode == 0 and "F401" in r.stdout and "F541" in r.stdout, (r.stdout, r.stderr)
+    assert (repo / "a.py").read_text() == 'import sys\n\nprint("hello", sys.argv)\n'
+    assert _run(repo, "a.py", "NONE").returncode == 0
+
+
+def test_tidy_leaves_every_other_finding_to_the_gate(tmp_path):
+    repo = _repo(tmp_path)
+    base = _commit(repo, "README", "x")
+    body = "def f():\n    unused = 1\n    return missing\n"
+    (repo / "a.py").write_text(body)
+    r = _tidy(repo, "a.py", base)
+    assert r.returncode == 0 and not r.stdout and (repo / "a.py").read_text() == body
+    assert _run(repo, "a.py", "NONE").returncode == 1
+
+
+def test_tidy_never_touches_a_line_the_task_did_not_write(tmp_path):
+    repo = _repo(tmp_path)
+    base = _commit(repo, "a.py", "import os\n\nx = 1\n")
+    body = "import os\nimport sys\n\nx = 1\n"
+    (repo / "a.py").write_text(body)
+    assert not _tidy(repo, "a.py", base).stdout
+    assert (repo / "a.py").read_text() == body
+
+
+def test_tidy_leaves_package_exports_alone(tmp_path):
+    repo = _repo(tmp_path)
+    base = _commit(repo, "README", "x")
+    (repo / "__init__.py").write_text("from os import path\n")
+    assert not _tidy(repo, "__init__.py", base).stdout
+
+
+def test_tidy_survives_a_file_that_does_not_parse(tmp_path):
+    repo = _repo(tmp_path)
+    base = _commit(repo, "README", "x")
+    (repo / "a.py").write_text("import os\ndef broken(:\n")
+    assert _tidy(repo, "a.py", base).returncode == 0
+    assert _run(repo, "a.py", "NONE").returncode == 1

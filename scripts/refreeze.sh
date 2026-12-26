@@ -211,6 +211,15 @@ fi
 if ! ALLOWED_ARTIFACTS=$(python3 "$PLANE_DIR/scripts/spec_artifacts.py" describe); then
   die "shared spec-artifact policy could not be read"
 fi
+# D-301: the readers below open every staged .py. One "._test_x.py" from a Mac
+# archive made four gates crash without naming it, so stop here and name them.
+if ! CLUTTER=$(python3 "$PLANE_DIR/scripts/spec_artifacts.py" clutter-under "$IN"); then
+  die "shared spec-artifact policy could not validate staging"
+fi
+if [ -n "$CLUTTER" ]; then
+  die "staging holds macOS side files, not spec artifacts. Delete them and restage (COPYFILE_DISABLE=1 tar ... keeps them out):
+$CLUTTER"
+fi
 if ! BAD=$(python3 "$PLANE_DIR/scripts/spec_artifacts.py" invalid-under "$IN"); then
   die "shared spec-artifact policy could not validate staging"
 fi
@@ -933,8 +942,10 @@ done
 # The incoming/ staging dir is excluded from the lane by construction: it is
 # untracked in real repos (gitignored), consumed on success, and preserved
 # on failure for retry — the rollback must never touch it.
-if [ -n "$(git status --porcelain -- tests/ scripts/.approved/ ':(exclude)scripts/.approved/incoming')" ]; then
-  die "frozen lane is dirty before apply (uncommitted changes in tests/ or scripts/.approved/ outside the incoming/ staging dir) — commit or stash them first; a failed freeze commit must roll back to HEAD safely"
+LANE_DIRT=$(git status --porcelain --untracked-files=all -- tests/ scripts/.approved/ ':(exclude)scripts/.approved/incoming')
+if [ -n "$LANE_DIRT" ]; then
+  die "frozen lane is dirty before apply (uncommitted changes in tests/ or scripts/.approved/ outside the incoming/ staging dir) — commit or stash them first; a failed freeze commit must roll back to HEAD safely. Files:
+$LANE_DIRT"
 fi
 
 # --- Apply ---
