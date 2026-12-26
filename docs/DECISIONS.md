@@ -65,7 +65,7 @@ name in code as data: a route (`/api/edition`), a `dict` parameter, or a variabl
 whose read fields all belong to it. A plain word like `answer` does not count, and
 neither do CSS and HTML files. Limit: `SWBP_SHAPE_CHARS`, 6000 characters.
 
-**Measured.** Over 1,409 past briefs of four apps, 54 receive shapes; read one
+**Measured.** Over 1,409 past briefs of four apps, 55 receive shapes; read one
 by one, none receives a wrong one. The first version matched any code word and
 gave 8 briefs a shape that was not theirs. Replayed with the same coding model,
 from the archived first prompts, six runs each, old against new:
@@ -74,6 +74,15 @@ from the archived first prompts, six runs each, old against new:
 - `columnist.py` v13: `len()` of a whole number in 5 runs against 0.
 - All three briefs, with `columnist.py` v7: every test passes in 1 of 18 runs
   against 6 of 18. What still fails is mostly other parts of the briefs.
+
+**Not covered.** The briefs that receive nothing were searched for schema data.
+One was a plain miss: `archive.js` v13 fetches `/api/archive`, but the page name
+`archive.html` was read as a field of the archive; file names no longer count.
+18 others describe data without its schema name (`source` and `router` in
+testchat v107 to v124, chats in v127, attachments in v135 and v139, task records
+in everything v1 and v4, the riddle in gazette v16). They receive no shape. Each
+of them writes out the fields it uses, so nothing was hidden from the coder; a
+brief that does neither would still leave the coder guessing.
 
 This narrows D-116: the coder still gets no contracts, except these fields.
 

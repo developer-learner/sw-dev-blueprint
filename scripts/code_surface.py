@@ -332,9 +332,11 @@ def _uses_shape(name: str, fields: dict, brief: str, code: str) -> bool:
     if len(words) > 1:                    # ThreadSnapshot: thread_snapshot, threadSnapshot
         return any(_words(token) == words for token in re.findall(r"(?<![\w-])[A-Za-z][\w-]*", code))
     word = re.escape(name.lower())
-    # What the brief reads from a variable of that name: x["day"], x.day, not x.strip().
+    # What the brief reads from a variable of that name: x["day"], x.day, not
+    # x.strip() and not the file x.html.
     read = {a or b for a, b in re.findall(
-        rf"""(?<![\w.\-"'/]){word}(?:\[["'](\w+)["']\]|\??\.([A-Za-z]\w*)\b(?!\())""", code)}
+        rf"""(?<![\w.\-"'/]){word}(?:\[["'](\w+)["']\]|"""
+        r"""\??\.(?!(?:html?|css|m?js|py|json|md)\b)([A-Za-z]\w*)\b(?!\())""", code)}
     if read - fields.keys():
         return False                      # another object with the same name
     return bool(read or re.search(rf"/{word}(?![\w/.-])", code)
