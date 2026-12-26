@@ -373,6 +373,10 @@ These are the rules that have cost failed freezes:
 - **SQL in a brief** uses column names the table declares, with one value per
   column. For a table with no CREATE statement yet, add `"table": "<name>"` to
   its `contracts.schemas` entry to have the names checked (D-271).
+- **Data that crosses files** belongs in `contracts.schemas`, with every field and
+  its type. In the brief call it by that name, in code: `edition["day"]`,
+  `/api/edition`, `ThreadSnapshot`. The coder then gets its fields (D-312). Data
+  under another word, or in no entry, needs its fields in the brief.
 
 A minimal `ERD-DELTA.md` that satisfies them (`contracts.ui` locks
 `note-count`, and `AC-7` is new):

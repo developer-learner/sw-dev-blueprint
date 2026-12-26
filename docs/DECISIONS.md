@@ -21,6 +21,35 @@
 
 ## Decisions
 
+## D-312 — 2026-12-26 — The coder sees the fields of the data its brief uses
+
+Three gazette briefs used a paper's data ("the edition") without listing its
+fields, although `contracts.schemas` had them. The coder guessed: `issue_number`
+for `number`, `edition["day"]["date_text"]`, `len()` of a whole number. This cost
+more attempts than any other fault, and advice to the author did not stop it.
+`shape_context` now adds to the coder's prompt the fields of every schema entry
+the brief uses, and of the entries those refer to. A schema counts as used when
+the brief names it (`ThreadSnapshot`, `thread_snapshot`), or uses its one-word
+name in code as data: a route (`/api/edition`), a `dict` parameter, or a variable
+whose read fields all belong to it. A plain word like `answer` does not count, and
+neither do CSS and HTML files. Limit: `SWBP_SHAPE_CHARS`, 6000 characters.
+
+**Measured.** Over 1,409 past briefs of four apps, 54 receive shapes; read one
+by one, none receives a wrong one. The first version matched any code word and
+gave 8 briefs a shape that was not theirs. Replayed with the same coding model,
+from the archived first prompts, six runs each, old against new:
+- `paper.js` v1: invented field names in 5 runs against 0; at most 10 of 13 tests
+  pass against 12 or 13.
+- `columnist.py` v13: `len()` of a whole number in 5 runs against 0.
+- All three briefs, with `columnist.py` v7: every test passes in 1 of 18 runs
+  against 6 of 18. What still fails is mostly other parts of the briefs.
+
+This narrows D-116: the coder still gets no contracts, except these fields.
+
+**Do not suggest:** a refusal at the freeze. Every one of the 36 schema entries
+of these apps has fields, so there is nothing to refuse, and a brief that uses
+data under another word cannot be recognised.
+
 ## D-311 — 2026-12-26 — A brief says where a name lives
 
 A coder sees its brief, its own file and the interfaces of the files it depends
