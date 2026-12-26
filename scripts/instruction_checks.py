@@ -344,25 +344,29 @@ def exported_names(contracts: dict) -> dict[str, set[str]]:
     return homes
 
 
+def foreign_names(file: str, brief: str, homes: dict[str, set[str]]) -> dict[str, str]:
+    """{name: its file} for the names of another module a Python brief uses in code.
+
+    Only names that cannot be ordinary words count: CamelCase or with an
+    underscore, exported by one module only."""
+    if not file.endswith(".py"):
+        return {}
+    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+    used = set(re.findall(r"(?<![\w./\"'])[A-Za-z_]\w+(?!\w|\s+[A-Za-z])", code))
+    return {name: next(iter(homes[name])) for name in sorted(used & set(homes))
+            if len(homes[name]) == 1 and file not in homes[name]
+            and (re.search(r"[a-z][A-Z]|\w_\w", name) or re.match(r"[A-Z][a-z]", name))}
+
+
 def homeless_names(briefs: dict[str, tuple[str, str]], homes: dict[str, set[str]],
                    depends: dict[str, Iterable[str]], source: dict[str, str]) -> list[str]:
     """D-311: names of another module a brief uses without saying where they live.
 
     The coder sees its brief, its own file and the interfaces of the files it
-    depends on. A name from anywhere else it has to guess. Only names that
-    cannot be ordinary words count: CamelCase or with an underscore, in code."""
+    depends on. A name from anywhere else it has to guess."""
     errors = []
     for file, (tid, brief) in sorted(briefs.items()):
-        if not file.endswith(".py"):
-            continue
-        code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
-        for name in sorted(set(re.findall(r"(?<![\w./\"'])[A-Za-z_]\w+(?!\w|\s+[A-Za-z])", code)) & set(homes)):
-            files = homes[name]
-            if len(files) != 1 or file in files:
-                continue
-            if not (re.search(r"[a-z][A-Z]|\w_\w", name) or re.match(r"[A-Z][a-z]", name)):
-                continue
-            home = next(iter(files))
+        for name, home in foreign_names(file, brief, homes).items():
             # Any spelling of the module will do: `src/a/b.py`, `b.py`, `a.b`.
             said = re.search(rf"[./]{re.escape(Path(home).stem)}\b|\b{re.escape(Path(home).name)}", brief)
             if said or home in depends.get(file, ()) \

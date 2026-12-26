@@ -1529,7 +1529,7 @@ prefetch_reap() {
 # is reused only for a byte-identical prompt.
 coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
-  interface_context "$1"
+  interface_context "$1" "$2"
   shape_context "$1" "$2"
   prototype_context "$1"
   if [ -f scripts/.approved/ERD-DELTA.md ]; then
@@ -1560,14 +1560,21 @@ coder_conventions() {
 # exports and call shapes, signatures, element ids and data-* values). All
 # within SWBP_INTERFACE_CHARS (default 12000). Everything M2's stops were at
 # seams: app.js called moveDayToPast, which store.js did not export.
+# D-314: then, from what is left, the surface of each module a Python brief
+# uses without a dependency (code_surface.py brief_modules). D-311 lets a brief
+# do that; the coder then knew where `Commit` lives and guessed its fields. A
+# file this plan still changes, with no path to it in the DAG, is left out:
+# its interface is not final yet.
 interface_context() {
-  local file="$1"
+  local file="$1" brief="${2:-}" rider=$'\n\nWrite EXACTLY one file: '
   [ -f tasks/plan.json ] || return 0
   python3 - "$file" "${PLANE_DIR:-.}/scripts/code_surface.py" \
-    "${SWBP_INTERFACE_FULL_LINES:-150}" "${SWBP_INTERFACE_CHARS:-12000}" <<'PYIFACE'
+    "${SWBP_INTERFACE_FULL_LINES:-150}" "${SWBP_INTERFACE_CHARS:-12000}" \
+    "${SWBP_ACTIVE_CONTRACTS:-${APPROVED:-scripts/.approved}/contracts.json}" "${brief%%"$rider"*}" <<'PYIFACE'
 import json, subprocess, sys
 from pathlib import Path
 file, tool, full_lines, budget = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+contracts, brief = Path(sys.argv[5]), sys.argv[6]
 try:
     tasks = json.load(open("tasks/plan.json")).get("tasks", [])
 except (OSError, ValueError):
@@ -1576,25 +1583,48 @@ by_id = {t.get("id"): t for t in tasks}
 me = next((t for t in tasks if t.get("file") == file), None)
 if me is None:
     sys.exit(0)
-for dep in me.get("depends_on", []):
-    dep_file = (by_id.get(dep) or {}).get("file")
+
+
+def show(path, body, what, why):
+    global budget
+    if not body.strip():
+        return
+    if len(body) > budget:
+        print(f"\n(interface of {path} omitted: SWBP_INTERFACE_CHARS budget used up)")
+        return
+    budget -= len(body)
+    print(f"\n### interface ({path}) — {what}; your {why}: call, import "
+          f"and reference it exactly as defined here, and do not edit it\n```\n{body}\n```")
+
+
+def surface(path):
+    return subprocess.run([sys.executable, tool, "interface", path],
+                          capture_output=True, text=True).stdout.strip()
+
+
+direct = [(by_id.get(dep) or {}).get("file") for dep in me.get("depends_on", [])]
+for dep_file in direct:
     if not dep_file or not Path(dep_file).is_file():
         continue
     text = Path(dep_file).read_text(errors="replace")
     if len(text.splitlines()) <= full_lines:
-        body, what = text, "the whole file"
+        show(dep_file, text, "the whole file", "file depends on it")
     else:
-        r = subprocess.run([sys.executable, tool, "interface", dep_file],
-                           capture_output=True, text=True)
-        body, what = r.stdout.strip(), "its interface"
-    if not body.strip():
-        continue
-    if len(body) > budget:
-        print(f"\n(interface of {dep_file} omitted: SWBP_INTERFACE_CHARS budget used up)")
-        continue
-    budget -= len(body)
-    print(f"\n### interface ({dep_file}) — {what}; your file depends on it: call, import "
-          f"and reference it exactly as defined here, and do not edit it\n```\n{body}\n```")
+        show(dep_file, surface(dep_file), "its interface", "file depends on it")
+if not contracts.is_file():
+    sys.exit(0)
+built, queue = set(), list(me.get("depends_on", []))
+while queue:
+    dep = queue.pop()
+    if dep in by_id and dep not in built:
+        built.add(dep)
+        queue += by_id[dep].get("depends_on", [])
+unfinished = {t.get("file") for t in tasks if t.get("id") not in built}
+sys.path.insert(0, str(Path(tool).parent))
+from code_surface import brief_modules
+for path in brief_modules(file, brief, json.loads(contracts.read_text())):
+    if path not in unfinished and path not in direct:
+        show(path, surface(path), "its interface", "brief uses it")
 PYIFACE
 }
 # END interface context
