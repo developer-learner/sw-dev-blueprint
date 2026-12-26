@@ -1855,6 +1855,71 @@ def test_apply_ambiguous_anchor_fails_closed(tmp_path):
     assert target.read_text() == "dup\nmid\ndup\n"
 
 
+def run_apply_whole(tmp_path, reply, *flags):
+    (tmp_path / "src").mkdir(exist_ok=True)
+    target = tmp_path / "src/target.py"
+    target.write_text(TARGET_SRC)
+    (tmp_path / "reply.raw").write_text(reply)
+    r = subprocess.run([sys.executable, str(APPLY_BLOCKS), "src/target.py", "reply.raw", *flags],
+                       cwd=tmp_path, capture_output=True, text=True)
+    return r, target.read_text()
+
+
+WHOLE = "=== FILE: src/target.py ===\nnew one\nnew two\n=== END FILE ===\n"
+
+
+def test_a_complete_file_is_accepted_while_the_file_is_new(tmp_path):
+    """D-308: gazette v8 refused a right answer unread, twice, over its form."""
+    r, out = run_apply_whole(tmp_path, WHOLE, "--new-this-milestone")
+    assert r.returncode == 0, r.stderr
+    assert out.rstrip("\n") == "new one\nnew two"
+
+
+def test_a_complete_file_never_replaces_earlier_accepted_work(tmp_path):
+    r, out = run_apply_whole(tmp_path, WHOLE)
+    assert r.returncode == 1 and out == TARGET_SRC
+    assert "earlier milestone" in r.stderr and "SEARCH/REPLACE" in r.stderr
+
+
+@pytest.mark.parametrize("reply", [
+    WHOLE.replace("=== END FILE ===\n", ""),
+    WHOLE.replace("src/target.py", "src/other.py"),
+    "Here it is:\n" + WHOLE,
+    "=== FILE: src/target.py ===\n\n=== END FILE ===\n",
+    "just prose"])
+def test_an_incomplete_or_misaddressed_file_is_refused(tmp_path, reply):
+    r, out = run_apply_whole(tmp_path, reply, "--new-this-milestone")
+    assert r.returncode == 1 and out == TARGET_SRC
+
+
+def test_a_file_is_new_until_a_milestone_accepted_it(tmp_path):
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    body = source.split("# BEGIN D-308 new-file test", 1)[1].split("\n", 1)[1].split("# END D-308", 1)[0]
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    def add(name, subject):
+        (tmp_path / name).write_text(subject)
+        git("add", name)
+        git("commit", "-q", "-m", subject)
+
+    def is_new(name):
+        return subprocess.run(["bash", "-c", body + f"\nnew_this_milestone {name}"], cwd=tmp_path).returncode == 0
+
+    git("init", "-q")
+    add("seeded.py", "chore: seed")
+    add("a.py", "[task T1] attempt 1")
+    assert is_new("a.py") and not is_new("seeded.py")
+    add("log", "[success] spec v1 (plane abc)")
+    add("b.py", "[task T2] attempt 1")
+    add("b.py", "[task T2] attempt 2")
+    add("a.py", "[task T1] attempt 2")
+    assert is_new("b.py")
+    assert not is_new("a.py") and not is_new("seeded.py") and not is_new("missing.py")
+
+
 def test_apply_ambiguity_checked_against_original_not_mutated_text(tmp_path):
     """Audit find 2026-07-11: an anchor ambiguous in the ORIGINAL file must
     fail even when an earlier block in the same reply consumes one of its

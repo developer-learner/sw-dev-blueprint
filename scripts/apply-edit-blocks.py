@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""apply-edit-blocks.py <target-file> <raw-reply-file> — D-59 coder applier.
+"""apply-edit-blocks.py <target-file> <raw-reply-file> [--new-this-milestone] — D-59 coder applier.
 
 The coder's contract for EXISTING files is anchored edit blocks:
 
@@ -18,6 +18,10 @@ model never quotes is code it can never delete — the M5..M7 deletion disease
 (testchat: full-file retypes silently dropped 99 and 119 lines of working
 logic) is impossible by construction.
 
+A complete `=== FILE: <target> ===` … `=== END FILE ===` reply is accepted only
+with --new-this-milestone (D-308): no earlier milestone accepted that file, so
+every behaviour in it is tested now and a retype has no older work to drop.
+
 Exit: 0 applied (or no-op) · 1 failure, reason on stderr, target untouched.
 """
 import re
@@ -32,6 +36,27 @@ NO_CHANGES = "=== NO CHANGES ==="
 def fail(msg: str) -> None:
     print(f"edit-block FAIL: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def whole_file(raw: str) -> tuple[str, str] | None:
+    """The path and content of a reply that is one complete, closed file."""
+    m = re.fullmatch(r"\s*=== FILE: (.+?) ===\n(.*?)\n=== END FILE ===\s*", raw, re.S)
+    return (m.group(1).strip(), m.group(2)) if m and m.group(2).strip() else None
+
+
+def replace_whole(target: str, reply: tuple[str, str], new_this_milestone: bool) -> None:
+    """D-308: write a complete file the coder sent instead of edit blocks."""
+    path, content = reply
+    if path != target:
+        fail(f"coder wrote to '{path}', task named '{target}'")
+    if not new_this_milestone:
+        fail(f"reply was the whole file; {target} carries work from an earlier milestone, "
+             "so only SEARCH/REPLACE edit blocks are accepted — send just the changes")
+    try:
+        write_source(target, content)
+    except (OSError, ValueError) as exc:
+        fail(f"unsafe source destination: {exc}")
+    print(f"replaced {target} with the complete file in the reply (new this milestone, D-308)")
 
 
 def parse_blocks(raw: str) -> list[tuple[str, str]]:
@@ -56,9 +81,11 @@ def parse_blocks(raw: str) -> list[tuple[str, str]]:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        fail("usage: apply-edit-blocks.py <target-file> <raw-reply-file>")
-    target, reply_path = sys.argv[1], sys.argv[2]
+    args = sys.argv[1:]
+    new_this_milestone = args[2:] == ["--new-this-milestone"]
+    if len(args) != 2 and not new_this_milestone:
+        fail("usage: apply-edit-blocks.py <target-file> <raw-reply-file> [--new-this-milestone]")
+    target, reply_path = args[0], args[1]
     try:
         validate_source_path(target)
     except (OSError, ValueError) as exc:
@@ -82,6 +109,10 @@ def main() -> None:
         print("no changes (coder judged brief already satisfied — mapped tests still gate)")
         return
     if not blocks:
+        complete = whole_file(raw)
+        if complete:
+            replace_whole(target, complete, new_this_milestone)
+            return
         # Agent-trained models sometimes answer with a tool invocation (e.g.
         # `<tool_call><function=Read>`) instead of edits — vortex v42/v43's
         # Flash Next coder did so on every edit-mode retry. Name that exactly,
