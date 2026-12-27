@@ -1,6 +1,9 @@
-"""New UI is used by a browser test, and the suite also runs as an iPhone (D-300)."""
+"""New UI is used by a browser test (D-300), a new web app's tab is checked (D-315),
+and the suite also runs as an iPhone (D-300)."""
+import base64
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import types
@@ -20,8 +23,10 @@ def load(path):
     return module
 
 
-def gate(tmp_path, old, new, old_tests=None, new_tests=None, erd=None):
-    """Run the gate on two states; contracts are given as testids and page files."""
+def gate(tmp_path, old, new, old_tests=None, new_tests=None, erd=None,
+         source="PAGE = '<html>'"):
+    """Run the gate on two states; contracts are given as testids and page files.
+    Unless `source` says otherwise the app already has a page, so D-315 leaves it alone."""
     args = []
     for name, contracts, tests in (("old", old, old_tests), ("new", new, new_tests)):
         root = tmp_path / name
@@ -33,6 +38,9 @@ def gate(tmp_path, old, new, old_tests=None, new_tests=None, erd=None):
             (root / "c.json").write_text(json.dumps(
                 {"ui": [{"id": t, "testid": t} for t in ui], "files": files}))
         args += [f"--{name}-contracts", root / "c.json", f"--{name}-tests", root / "tests"]
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/ui.py").write_text(source)
+    args += ["--source", tmp_path / "src"]
     if erd is not None:
         (tmp_path / "erd.md").write_text(erd)
         args += ["--erd-delta", tmp_path / "erd.md"]
@@ -98,6 +106,133 @@ def test_refreeze_runs_the_gate_on_the_merged_state():
     assert '--new-contracts "$INV4_CONTRACTS"' in call and '--new-tests "$PREVIEW/tests"' in call
     assert '--erd-delta "$IN/ERD-DELTA.md"' in call and "record_catch check-ui-tests; reject" in call
     assert text.index("UI_TEST_ARGS=(") < text.index("\nfinish_preflights\n")
+
+
+# --- the browser tab (D-315) --------------------------------------------------
+
+HELPER = (SCRIPTS / "tab_identity.py").read_text()
+TAB_TEST = ("from playwright.sync_api import Page\n\nfrom tests.tab_identity import check_tab\n\n\n"
+            "def test_tab(page: Page):\n    page.goto('/')\n    check_tab(page, 'Demo')\n")
+TAB = {"test_tab.py": TAB_TEST, "tab_identity.py": HELPER}
+NO_PAGE = "VALUE = 1\n"
+API = {"test_api.py": "def test_a():\n    pass\n"}
+FIRST_PAGE = ([], ["src/index.html"])
+
+
+def test_a_new_web_app_needs_a_tab_test(tmp_path):
+    r = gate(tmp_path, None, FIRST_PAGE, None, USES_SAVE)
+    assert r.returncode == 1 and "TAB GATE FAIL" in r.stderr and "UI TEST GATE FAIL" not in r.stderr
+
+
+def test_a_new_web_app_with_a_tab_test_passes(tmp_path):
+    r = gate(tmp_path, None, FIRST_PAGE, None, TAB)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("new,tests", [(FIRST_PAGE, USES_SAVE), (([], ["src/ui.py"]), USES_SAVE),
+                                       ((["save"], ["src/ui.py"]), USES_SAVE)])
+def test_an_app_that_gains_its_first_page_later_needs_one_too(tmp_path, new, tests):
+    r = gate(tmp_path, ([], ["src/api.py"]), new, API, tests, source=NO_PAGE)
+    assert r.returncode == 1 and "TAB GATE FAIL" in r.stderr
+
+
+@pytest.mark.parametrize("old", [None, ([], ["src/api.py"])])
+def test_an_app_without_a_page_is_exempt(tmp_path, old):
+    r = gate(tmp_path, old, ([], ["src/api.py"]), API, API, source=NO_PAGE)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("old,tests,source", [
+    (([], ["src/index.html"]), USES_SAVE, NO_PAGE), ((["save"], []), USES_SAVE, NO_PAGE),
+    (([], ["src/api.py"]), USES_SAVE, NO_PAGE), (([], ["src/api.py"]), API, "PAGE = '<title>x</title>'")])
+def test_an_app_that_already_had_a_page_is_exempt(tmp_path, old, tests, source):
+    r = gate(tmp_path, old, (["save"], ["src/index.html"]), tests, {**tests, **USES_SAVE}, source=source)
+    assert r.returncode == 0, r.stderr
+
+
+def test_the_tab_test_cannot_be_removed_or_weakened(tmp_path):
+    for name, tests, message in (
+            ("removed", USES_SAVE, "no browser test checks"),
+            ("no-helper", {"test_tab.py": TAB_TEST}, "no browser test checks"),
+            ("weakened", {**TAB, "tab_identity.py": "def check_tab(page, name):\n    pass\n"}, "was changed")):
+        (tmp_path / name).mkdir()
+        r = gate(tmp_path / name, FIRST_PAGE, FIRST_PAGE, TAB, tests)
+        assert r.returncode == 1 and message in r.stderr, r.stderr
+
+
+def test_a_later_version_of_the_check_does_not_fail_a_standing_app(tmp_path):
+    older = {**TAB, "tab_identity.py": HELPER + "# older\n"}
+    r = gate(tmp_path, FIRST_PAGE, FIRST_PAGE, older, older)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("text", [
+    TAB_TEST.replace("    check_tab(", "    # check_tab("),
+    TAB_TEST.replace("from tests.tab_identity import check_tab", "def check_tab(*_):\n    pass"),
+    TAB_TEST.replace("def test_tab", "def helper"),
+])
+def test_only_a_test_that_calls_the_builders_check_counts(tmp_path, text):
+    r = gate(tmp_path, None, FIRST_PAGE, None, {**TAB, **USES_SAVE, "test_tab.py": text})
+    assert r.returncode == 1 and "TAB GATE FAIL" in r.stderr
+
+
+@pytest.fixture(scope="module")
+def browser():
+    """A real browser. CI must have one; elsewhere the tests that need it are skipped."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        if os.environ.get("CI"):
+            raise
+        pytest.skip("playwright is not installed")
+    with sync_playwright() as playwright:
+        running = playwright.chromium.launch()
+        yield running
+        running.close()
+
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="8"/></svg>'
+ICON = '<link rel="icon" href="/icon">'
+
+
+@pytest.mark.parametrize("head,icon,problem", [
+    ("<title>Demo</title>" + ICON, ("image/png", PNG), None),
+    ("<title>Demo: today</title>" + ICON, ("image/svg+xml", SVG), None),
+    ('<title>Demo</title><link rel="shortcut icon" href="/icon">', ("image/png", PNG), None),
+    ("<title>My Demo</title>" + ICON, ("image/png", PNG), "must start with 'Demo'"),
+    (ICON, ("image/png", PNG), "must start with 'Demo'"),
+    ("<title>Demo</title>", ("image/png", PNG), "no <link"),
+    ('<title>Demo</title><link rel="icon" href="">', ("image/png", PNG), "does not load"),
+    ("<title>Demo</title>" + ICON, None, "does not load"),
+    ("<title>Demo</title>" + ICON, ("text/html", b"<html>not found</html>"), "does not load"),
+    ("<title>Demo</title>" + ICON, ("image/png", PNG[:40]), "does not load"),
+])
+def test_the_check_reads_the_tab_in_a_real_browser(browser, head, icon, problem):
+    check_tab = load(SCRIPTS / "tab_identity.py").check_tab
+    page = browser.new_page()
+
+    def serve(route):
+        if route.request.url.endswith("/icon"):
+            if icon is None:
+                return route.fulfill(status=404, body="gone")
+            return route.fulfill(content_type=icon[0], body=icon[1])
+        return route.fulfill(content_type="text/html", body=f"<!doctype html><html><head>{head}</head></html>")
+    page.route("**/*", serve)
+    page.goto("http://demo.test/")
+    try:
+        if problem is None:
+            check_tab(page, "Demo")
+        else:
+            with pytest.raises(AssertionError, match=problem):
+                check_tab(page, "Demo")
+    finally:
+        page.close()
+
+
+def test_the_check_needs_a_name():
+    with pytest.raises(AssertionError, match="needs the app's name"):
+        load(SCRIPTS / "tab_identity.py").check_tab(None, " ")
 
 
 # --- the iPhone run ---------------------------------------------------------

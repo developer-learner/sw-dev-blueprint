@@ -286,6 +286,25 @@ This is what moved up the ladder and why the role exists at frontier tier:
   frontend discarded think-events and locked the model selector globally —
   pytest cannot see browser-executed JS, so the ACs were checked by no one
   until the demo.
+- **A new web app has its own name and icon in the browser tab (D-315).** The CEO
+  could not find an app among many tabs that all showed a grey letter. In a
+  browser test, open the page and call the builder's check:
+  `from tests.tab_identity import check_tab`, then `check_tab(page, "App Name")`.
+  Do it for every page the app serves. The freeze installs `tests/tab_identity.py`
+  (never write or stage it) and refuses an app's first page without this test. It
+  fails unless `<title>` starts with the app's name and `<link rel="icon">` loads
+  as an image. An app without a page is exempt, and so is one that had a page
+  before it had this check. Pin the test to the page's file.
+  Specify the icon in the ERD: **one bold symbol, a strong color, readable at 16
+  pixels, and unlike the other apps' icons**, which are in `~/dev/app-icons/final/`
+  on the CEO's Mac (in a chat, ask which symbols and colors are taken). No
+  letters, thin lines, shadows or small details. Two ways to make it:
+  - an SVG of a few shapes, in `contracts.files` with its exact markup in the
+    brief. The page's task depends on it.
+  - a PNG drawn on the Mac and committed under the app's static folder before the
+    build. The local model Z-Image (`~/dev/app-icons/z-image/draw.sh`) draws well
+    when told the exact symbol and colors, and chooses badly when asked for ideas.
+    Choose the symbol yourself, then look at the result at 16 pixels.
 
 **Every side-effect needs a failure-visibility AC (D-68).** When a milestone
 introduces or touches an operation whose failure the user would otherwise
