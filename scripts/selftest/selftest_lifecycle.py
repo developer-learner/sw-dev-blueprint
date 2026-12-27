@@ -14,6 +14,8 @@ from lifecycle import APP, PAGE, STORE, SW, App, edit, git, make_builder, new_fi
 HEAD = '''from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tests.tab_identity import check_tab
+
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
@@ -25,12 +27,21 @@ def read(name: str) -> str:
 def shown(page: "Page") -> str:
     return page.content()
 
+
+class Tab:
+    """The page file read as a browser would show its tab."""
+
+    def evaluate(self, script: str) -> dict:
+        icons = [{"address": "tab.svg", "loads": True}] if 'rel="icon"' in read("index.html") else []
+        return {"title": read("index.html").partition("<title>")[2], "icons": icons}
+
+
 '''
 T = "tests/test_page.py::"
 PRD = "# PRD\n\n- AC-1: WHEN a task is added, the app SHALL save it, such that it shows again.\n"
 ERD = "# ERD\n\nA static page with a store, an app script and a service worker.\n"
 DAG = f"- `{STORE}` depends on `{PAGE}`\n- `{APP}` depends on `{STORE}`\n- `{SW}` depends on `{APP}`"
-FIRST = {PAGE: '<!doctype html>\n<script type="module" src="app.js"></script>',
+FIRST = {PAGE: '<!doctype html>\n<title>Sim</title><link rel="icon" href="tab.svg">\n<script type="module" src="app.js"></script>',
          STORE: "export function save(task) {\n  return task;\n}",
          APP: "import { save } from './store.js';\nsave('one');",
          SW: "const FILES = ['index.html', 'app.js', 'store.js']; // release 1"}
@@ -40,7 +51,7 @@ def case(name, file, text):
     return f'\ndef test_{name}() -> None:\n    assert "{text}" in read("{file}")\n'
 
 
-BASE = HEAD + case("page_loads_the_app", "index.html", "app.js") + case("store_saves", "store.js", "save(task)")
+BASE = HEAD + case("page_loads_the_app", "index.html", "app.js") + '    check_tab(Tab(), "Sim")\n' + case("store_saves", "store.js", "save(task)")
 
 
 @pytest.fixture(scope="session")

@@ -7674,6 +7674,10 @@ def test_refreeze_ui_change_reaches_delta(freezable_repo):
         "ui": [{"id": "ui:new-badge", "testid": "new-badge",
                 "description": "status badge"}],
     }))
+    (freezable_repo / "src").mkdir(exist_ok=True)     # an app that already had a page (D-315)
+    (freezable_repo / "src" / "ui.py").write_text('PAGE = "<html></html>"\n')
+    subprocess.run(["git", "add", "src"], cwd=freezable_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "page"], cwd=freezable_repo, check=True)
     # D-300, end to end: the control has no browser test, so nothing is applied.
     r = _run_refreeze_install(freezable_repo)
     assert r.returncode == 1 and "control `new-badge`: no browser test uses it" in r.stderr, r.stderr

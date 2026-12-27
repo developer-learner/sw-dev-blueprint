@@ -228,6 +228,13 @@ if [ -n "$BAD" ]; then
 $BAD"
 fi
 
+# D-315: a staged test that checks the browser tab gets the builder's own check.
+if [ ! -f tests/tab_identity.py ] \
+   && grep -rqE --include='*.py' '^[[:space:]]*from (tests\.)?tab_identity import' "$IN/tests" 2>/dev/null; then
+  cp "$PLANE_DIR/scripts/tab_identity.py" "$IN/tests/tab_identity.py" \
+    || die "could not stage tests/tab_identity.py (D-315)"
+fi
+
 CHANGED_DOCS=""
 for f in $(python3 "$PLANE_DIR/scripts/spec_artifacts.py" documents); do
   [ -f "$IN/$f" ] && CHANGED_DOCS="$CHANGED_DOCS $f"
@@ -571,6 +578,7 @@ INV4_CONTRACTS="$APPROVED/contracts.json"
   || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
 # --- D-300: a control or page this freeze adds is used by a browser test --------
+# D-315, same script: a new web app's browser tab has its own name and icon.
 # The CEO judges look and feel; whether a flow works is the suite's to prove. The
 # comparison with the standing spec and tests keeps older gaps out of the way.
 UI_TEST_ARGS=(--old-contracts "$APPROVED/contracts.json" --new-contracts "$INV4_CONTRACTS"
@@ -578,7 +586,7 @@ UI_TEST_ARGS=(--old-contracts "$APPROVED/contracts.json" --new-contracts "$INV4_
 [ -f "$IN/ERD-DELTA.md" ] && UI_TEST_ARGS+=(--erd-delta "$IN/ERD-DELTA.md")
 [ "$CONTRACTS_USABLE" = 0 ] \
   || python3 "$PLANE_DIR/scripts/check-ui-tests.py" "${UI_TEST_ARGS[@]}" \
-  || { record_catch check-ui-tests; reject "the UI test gate rejected the delta (D-300): each item above would be left for a person to check"; }
+  || { record_catch check-ui-tests; reject "the UI test gate rejected the delta (D-300/D-315): each item above would be left for a person to check"; }
 
 # --- S6: reverse-direction test lint (live tests vs NEW ACs) ------------
 # The v58 defect class (correction log 2026-07-25): the forward lints check

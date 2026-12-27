@@ -22,7 +22,9 @@ jobs:
       - name: Install pytest reporting + ruff
         # ruff: the refreeze fixture selftests run the real apply path,
         # whose D-67 staged-test lint gate fails closed without it.
-        run: pip install pytest pytest-json-report pytest-xdist ruff
+        run: pip install pytest pytest-json-report pytest-xdist ruff playwright
+      - name: Install the browser that tests the browser-tab check (D-315)
+        run: playwright install --with-deps --only-shell chromium
       - name: Lint control-plane Python
         run: ruff check --isolated --select E4,E7,E9,F scripts/
       - name: Shellcheck control-plane shell scripts

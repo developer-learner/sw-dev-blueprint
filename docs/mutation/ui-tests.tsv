@@ -1,4 +1,4 @@
-# D-300: the UI test gate and the iPhone run.
+# D-300: the UI test gate and the iPhone run. D-315: the browser tab.
 # Suite: python3 -m pytest -q -x scripts/selftest/selftest_ui_tests.py
 scripts/check-ui-tests.py	    bare = sorted(controls(new) - after - known_gap)	    bare = []	an untested new control is frozen
 scripts/check-ui-tests.py	controls(new) - after - known_gap	controls(new) - after	an older gap blocks unrelated work
@@ -14,3 +14,11 @@ scripts/readiness.py	    if Path("uichecks").is_dir() and IPHONE not in checks:	
 scripts/pytest_plugins/swbp_iphone.py	    if not _needs_worker:	    if False:	the service worker hides the stand-in server
 scripts/iphone_check.py	    if not failed or len(failed) > REPEATS:	    if not failed:	many failures at once are written off as flaky
 scripts/iphone_check.py	                return []	                pass	a test that still fails alone is written off as flaky
+scripts/check-ui-tests.py	    if not checks_tab(new_tests) or not helper.is_file():	    if False:	a new web app is frozen without a tab test
+scripts/check-ui-tests.py	(had_page or not declares_page(new, new_tests))	(had_page)	an app without a page is refused
+scripts/check-ui-tests.py	declares_page(old, old_tests) or source_has_page(source)	declares_page(old, old_tests)	an existing app with its page in Python starts failing
+scripts/check-ui-tests.py	    if not standing.is_file() and (	    if (	the tab test can be removed later
+scripts/check-ui-tests.py	    if helper.read_bytes() not in	    if False and helper.read_bytes() not in	a weakened check is accepted
+scripts/tab_identity.py	    assert not broken, f"	    assert True, f"	a broken icon passes
+scripts/tab_identity.py	    assert tab["icons"], '	    assert True, '	a missing icon passes
+scripts/tab_identity.py	    assert tab["title"].startswith(app_name), \	    assert True, \	a title without the app's name passes

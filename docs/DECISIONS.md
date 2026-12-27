@@ -21,6 +21,29 @@
 
 ## Decisions
 
+## D-315 — 2026-12-27 — A new web app has its own name and icon in the browser tab
+
+The CEO could not find Vortex among many Safari tabs: apps built here had no icon,
+so each showed a grey "1" or "L". The existing apps got icons by hand. For new
+ones it is part of the frozen suite.
+- `scripts/tab_identity.py` holds `check_tab(page, "App Name")`. The browser itself
+  reads the title and loads the icon. It fails when the title does not start with
+  the name, or an icon is missing or is not an image.
+- `check-ui-tests.py` refuses the freeze that adds an app's first page unless a
+  test calls it, and any later freeze that removes or changes it. `refreeze.sh`
+  installs the file, so the spec's author only writes the call.
+- Exempt: an app without a page, and an app that had a page before it had the
+  check. Replayed on 416 freezes of four apps it refuses three, each the first
+  freeze of a web app, and it accepts the next freeze of all four.
+
+The check runs in the build, not at the freeze, because the page does not exist yet
+at the freeze. Not covered: a first page written inside a Python string with no
+control in `contracts.ui` and no browser test (Vortex's first freeze); pages after
+the first tested one; and whether the icon is good or differs from the others. The
+advice for that is in `docs/TPM-ROLE.md`.
+**Do not suggest:** applying this to apps that already have pages, or comparing icons
+by machine.
+
 ## D-314 — 2026-12-26 — The coder sees the interface of a module its brief uses
 
 D-311 lets a Python brief use another module's name when it says where the name
