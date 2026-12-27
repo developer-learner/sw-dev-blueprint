@@ -10086,6 +10086,19 @@ def test_sandbox_run_caps_container_pids(tmp_path):
     assert "--pids-limit=1024" in calls.read_text(), calls.read_text()
 
 
+def test_app_ci_is_the_fixed_core_check():
+    """D-316: a new app's GitHub check is the same small one for every commit.
+    The suite, a browser or coverage must not creep back into it."""
+    workflow = (SCRIPTS.parent / "app-template" / ".github" / "workflows" / "ci.yml").read_text()
+    code = "\n".join(line for line in workflow.splitlines()
+                     if not line.lstrip().startswith("#"))
+    assert re.findall(r"(?m)^\s*pytest .*$", code) == [
+        "          pytest --collect-only -q tests/"], code
+    assert "ruff check src/" in code and "mypy --explicit-package-bases src/" in code
+    for heavy in ("playwright", "--cov", "codecov", "paths:", "paths-ignore"):
+        assert heavy not in code, heavy
+
+
 def test_ci_lints_template_owned_python_scripts():
     """The unconditional control-plane job must lint scripts/, where the
     gate code and its selftests live, even for an unbootstrapped skeleton.
