@@ -142,6 +142,16 @@ pytest scripts/selftest/selftest_*.py -q
 
 ## When the full suite runs
 
+Prove a change before its pull request, not on GitHub (D-316):
+
+| Where | What runs |
+|---|---|
+| Milestone | the full suite once on the build, then the iPhone run where the app has one |
+| Direct fix | on the Mac, the tests of the files it touches and of what imports them, before the pull request |
+| GitHub, every commit | the same core check: lint, types, all test files load, the first page is served |
+
+A green GitHub check does not mean the suite passed. Say which tests you ran.
+
 Every plan revision must map every runnable test in the frozen milestone scope. The validator reports missing collected node IDs before accepting the plan. A revision may move a test to another task. The current frozen collection determines which parameter cases still exist.
 
 Steady-state cadence (D-28, D-75, D-112): each task's mapped frozen tests
@@ -483,7 +493,8 @@ any time.
 - anything else: get a new full run through the pipeline (`--full-suite`), so
   that the result is recorded. A bare `pytest` proves it to nobody.
 Reuse replaces a repeated suite only. Host checks, device checks, critical
-tests, the freeze's own red check and CI stay as they are.
+tests and the freeze's own red check stay as they are. GitHub runs only the core
+check (D-316).
 
 After a required host check actually runs, engineering records its result
 with `scripts/swbp readiness --app <app> -- --host browser pass` (or `fail`).

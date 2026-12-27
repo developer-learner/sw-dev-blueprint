@@ -90,7 +90,7 @@ The full stack this system runs on. Know every object before operating it.
 | Object | Role |
 |--------|------|
 | **git** | Version control + the LLM's undo button. Every edit is committable; any mistake is `git reset` away. Also: backup, attribution, collaboration. |
-| **GitHub** | The remote. Off-machine backup and each app's own CI (tests, coverage, `swbp-guard`). |
+| **GitHub** | The remote. Off-machine backup and each app's own CI (a small core check, D-316, and `swbp-guard`). |
 | **venv** | Per-project dependency isolation. NOT a security sandbox — it stops dependency collisions, not destructive commands. |
 | **podman** | The sandbox pytest/smoke_check runs in. `scripts/sandbox-run.sh` mounts the repo read-only, disables the network, and grants `.cache/` read-write for the test report (D-30). Post-D-53 nothing agent-side runs *inside* the sandbox — the EM and coder are host-side HTTP calls, and their output is guarded by shell-owned lanes (phase-gate.sh), not by container mounts. The sandbox exists so untrusted **generated code** executes in isolation, not to contain the agents that produced it. |
 | **LM Studio** | The local inference server (`localhost:1234`) for the coder tier (and, typically, the EM tier). Most common failure point — verify the seated model passes the Rule 1 seat check (`scripts/seat-check.sh`). |
@@ -222,13 +222,13 @@ files in the app before its first milestone:
 - `.gate-paths` — if your project uses directories other than `src/` and `tests/`
 - `requirements.txt` — add `asyncpg` (an app `Containerfile` override only if the
   builder's canonical sandbox recipe cannot serve the stack, D-222)
-- `.github/workflows/ci.yml` — uncomment the Postgres service block and
-  its DATABASE_URL env in the test step
+- `.github/workflows/ci.yml` — in the core check, name the one test that opens
+  the app's first page. Add a Postgres service only if that test needs it (D-316)
 - `CONVENTIONS.md` — framework-specific patterns
 - `docs/ARCHITECTURE.md` — the infrastructure section
 
 For non-Postgres stacks (SQLite, no DB, etc.): the defaults are already
-correct — just skip the CI Postgres blocks.
+correct — only name that test.
 
 An app's adaptations are its own files, committed through the broker
 (`scripts/swbp commit`) so `swbp-guard` sees them; the pipeline itself lives

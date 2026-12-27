@@ -21,6 +21,25 @@
 
 ## Decisions
 
+## D-316 — 2026-12-27 — GitHub runs the same small check on every app commit
+
+**Decision (CEO):** an app's GitHub check is a fixed core: lint, type check, every
+test file loads, and the first page is served, plus the provenance report and
+`swbp-guard`. It is the same for every commit and never depends on what changed.
+The frozen suite is proved before the pull request: a milestone runs it in full
+(D-294), a direct fix runs the tests of what it touches.
+**Reason:** GitHub repeated a suite the milestone had already passed, on the pull
+request and again after the merge. Everything took about 8 minutes each time, also
+for commits that changed only notes. If a change is small enough for a direct fix,
+GitHub must not demand more proof than we did.
+**Cost:** a direct fix that breaks something it does not appear to touch is found at
+the next full run, not on GitHub. The coverage floor existed only there and is gone.
+**Alternatives considered:** choosing the tests by the kind of commit. Rejected by
+the CEO: the check must be predictable.
+Blueprint's own check is unchanged.
+**Do not suggest:** running the suite, browsers or coverage on GitHub again, or
+different checks for different commits.
+
 ## D-315 — 2026-12-27 — A new web app has its own name and icon in the browser tab
 
 The CEO could not find Vortex among many Safari tabs: apps built here had no icon,
