@@ -110,7 +110,7 @@ def test_attempt_diff_is_saved_and_cleared_with_the_failure():
     body = ORCHESTRATE.read_text()
     assert 'git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff"' in body
     for marker in ('"$TASK_STATE/$id.lastfail" "$TASK_STATE/$id.lastdiff"',
-                   "{strikes,revisions,fp,lastfail,lastdiff,",
+                   "{accepted,strikes,revisions,fp,lastfail,lastdiff,",
                    '"$TASK_STATE/$dep.lastfail" "$TASK_STATE/$dep.lastdiff"'):
         assert marker in body, marker
 

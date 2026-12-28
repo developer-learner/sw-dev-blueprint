@@ -820,7 +820,7 @@ finalize_success() {
       echo "orchestrate: metrics row NOT recorded for v$FROZEN_V (non-fatal report; see error above)" >&2
     fi
     # D-327: reads the history, not the report above. It says, it never stops.
-    echo; python3 "$PLANE_DIR/scripts/adherence_audit.py" --milestone HEAD || true
+    echo; python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --milestone HEAD || true
   else
     echo "orchestrate: [success] commit produced no new HEAD for v$FROZEN_V (nothing staged) — metrics row SKIPPED (report-only, never fails a run)" >&2
   fi
