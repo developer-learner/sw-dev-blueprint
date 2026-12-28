@@ -188,14 +188,15 @@ DELETE /api/v1/[resource]/:id       delete
 - **D-222**: The builder owns the sandbox recipe; apps carry no sandbox files; the image is built at first pipeline use; nothing in the blueprint or its apps runs on a schedule
 - **D-221**: Failure detail keeps the failed assertion (start + end, middle elided); TPM tallies tests against the ERD before freezing
 - **D-220**: A run that passed by accepting a flake lands as `[success] spec vN — WITH ACCEPTED FLAKE`, never a plain success
-- **D-317**: The comparison's one-worker run has a clone of its own, so its leftovers cannot hide a failure
+- **D-318**: Every test is independent by rule; the parallel-worker comparison is removed
+- **D-317**: (removed by D-318) The comparison's one-worker run had a clone of its own
 - **D-316**: An app's GitHub check is one small fixed core for every commit; the frozen suite is proved before the pull request
 - **D-315**: A new web app is not frozen without a browser test of its tab: a title starting with its name, and an icon that loads
 - **D-300**: A freeze may not leave a UI control without a browser test; `swbp iphone-check` runs the browser tests as an iPhone; the CEO is asked about look, feel and speed only
 - **D-299**: A model server or container fault stops the build and names itself; it spends no strike or repair attempt, and a file already written is tested by the next build
 - **D-297**: The trial reports tokens per role and model; `vm-sync` brings the pipeline's model call record home
 - **D-296**: A feature is timed from the business request to the CEO's acceptance, later corrections included; unrecorded time is unknown, not zero
-- **D-295**: Nine parallel test workers run beside finished milestones for comparison; nothing in the pipeline reads the result
+- **D-295**: (removed by D-318) Nine parallel test workers beside finished milestones, for comparison only
 - **D-294**: A `ready` full run is reused instead of repeated; landing prints whether it still counts
 - **D-293**: The freeze names files no test was ever pinned to, and tests crowded on one file; advisory
 - **D-287**: The dashboard reads the newest milestone event; an old failure or escalation is history, and the TPM is not "a person"
