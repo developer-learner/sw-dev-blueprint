@@ -75,6 +75,7 @@ extract() {
 }
 eval "$(extract build_context)"
 eval "$(extract em_call)"
+eval "$(extract coder_conventions)"
 eval "$(extract consult_em)"
 
 # The task loop defines package_escalation; WITH_ESCALATION=1 stands in for it.
