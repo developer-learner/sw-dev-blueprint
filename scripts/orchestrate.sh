@@ -2253,6 +2253,8 @@ PYEOF
 # string, and an EM diagnosing from bare ids misdiagnosed twice in the
 # 2026-07-16 drill).
 # RUN_TESTS_TYPES_ONLY=1 stops after the type check (see types_only).
+# RUN_TESTS_AFTER_TYPES=1 runs the tests even when the type check is red, and
+# reports both (D-323).
 run_tests() {
   if [ "${RUN_TESTS_TYPES_ONLY:-0}" != 1 ]; then
     LAST_PYTEST_RC=-1
@@ -2294,6 +2296,7 @@ run_tests() {
   # the checked set.
   MYPY_OUT=""
   MYPY_RC=0
+  local types_failing="" types_detail=""
   # Extracted on its own (selftest harnesses) the lane may be unset: src/.
   [ "${BUILD_DIRS+set}" = set ] || BUILD_DIRS=("src/")
   local mypy_targets=() _bd _in_lane _mt no_types=0
@@ -2425,9 +2428,12 @@ PYMYPYHASH
       || true
     [ -n "$FAIL_DETAIL" ] || FAIL_DETAIL="mypy exited $MYPY_RC — see run output"
     TESTS_RC=1
-    return 0
-  fi
-  if [ -n "$mypy_green_marker" ] && [ ! -f "$mypy_green_marker" ]; then
+    if [ "${RUN_TESTS_AFTER_TYPES:-0}" != 1 ] || [ "${RUN_TESTS_TYPES_ONLY:-0}" = 1 ]; then
+      return 0
+    fi
+    types_failing="$FAILING"
+    types_detail="$FAIL_DETAIL"
+  elif [ -n "$mypy_green_marker" ] && [ ! -f "$mypy_green_marker" ]; then
     mkdir -p "$mypy_green_dir"
     local mypy_green_tmp="$mypy_green_marker.tmp.$$"
     printf 'green\n' > "$mypy_green_tmp"
@@ -2461,6 +2467,18 @@ PYMYPYHASH
     FAILING="${out%%$'\n'*}"
     FAIL_DETAIL=""
     [[ "$out" == *$'\n'* ]] && FAIL_DETAIL="${out#*$'\n'}"
+  fi
+  # D-323: the type error stays first; red tests are added to it. Without a
+  # test verdict the type error is the whole report.
+  if [ -n "$types_failing" ]; then
+    if [ "$TESTS_RC" -eq 1 ]; then
+      FAIL_DETAIL="$types_detail Tests failing too: $FAILING${FAIL_DETAIL:+ — $FAIL_DETAIL}"
+      FAILING="$types_failing|$FAILING"
+    else
+      FAILING="$types_failing"
+      FAIL_DETAIL="$types_detail"
+    fi
+    TESTS_RC=1
   fi
   mark "tests done (rc=$TESTS_RC)"
 }
@@ -2880,6 +2898,12 @@ json.dump(entries, open(sys.argv[2], 'w'), indent=2)
     ctx+=("failing-test:$f")
   done
   local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. The verdict brief_wrong always carries the new brief as well, and in brief_task the id of the task it is for: {\"verdict\": \"brief_wrong\", \"reason\": \"the brief never names the fields\", \"brief_task\": \"T3\", \"revised_brief\": \"<the whole new brief of T3, ready for its coder>\"}; without revised_brief the reply is refused. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
+  # D-323: the coder is held to these rules too, so a brief may not break them.
+  local rules=""
+  if [ -n "$task_entry" ]; then
+    rules=$(coder_conventions "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("file", ""))' "$task_entry")")
+  fi
+  [ -z "$rules" ] || instr="$instr The coder of '$id' must also keep these rules, so a revised brief for it asks for nothing they forbid: $rules"
   local attempt verrs=""
   for attempt in 1 2; do
     [ -z "$verrs" ] \
@@ -3770,7 +3794,7 @@ while :; do
       # D-229: stop a red acceptance run after SWBP_ACCEPTANCE_MAXFAIL
       # failures (default 3; 0 runs every mapped test).
       case "$file" in
-        *.py) MYPY_TASK_FILE="$file" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
+        *.py) MYPY_TASK_FILE="$file" RUN_TESTS_AFTER_TYPES=1 RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
         *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
       if [ "$TESTS_RC" -eq 0 ]; then tests_ran=${#mapped[@]}; else pass=0; fi

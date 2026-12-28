@@ -2223,6 +2223,18 @@ def test_consult_valid_first_reply_one_call(tmp_path):
     assert consult_artifact(tmp_path)["task_id"] == "T7"
 
 
+@pytest.mark.parametrize("file,rule", [("src/x.py", "never Any"), ("src/static/x.js", "never var"), ("notes.txt", "")])
+def test_the_consult_knows_the_rules_of_the_coder(tmp_path, file, rule):
+    """D-323: testchat v164. A revised brief asked for Any, which the coder's own
+    rules forbid, so it refused the brief."""
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks/plan.json").write_text(json.dumps({"tasks": [{"id": "T7", "file": file, "brief": "b"}]}))
+    r = run_consult(tmp_path, [VALID_DIAG])
+    assert r.returncode == 0, r.stderr
+    prompt = (tmp_path / "prompts" / "1").read_text()
+    assert rule in prompt and ("must also keep these rules" in prompt) == bool(rule)
+
+
 def test_consult_schema_invalid_then_valid_recovers(tmp_path):
     r = run_consult(tmp_path, [{"verdict": "bogus", "reason": "x"}, VALID_DIAG])
     assert r.returncode == 0, r.stderr
@@ -5765,7 +5777,7 @@ _MYPY_ERR_SRC = 'x: int = "not an int"\n'
 
 
 def _drive_scoped_run_tests(tmp_path, *, src_files, deltas, node_ids,
-                            mypy_rc=0, lane=""):
+                            mypy_rc=0, lane="", outcome="passed"):
     """Invoke the real run_tests with a scoped delta range. src_files:
     {relpath: source}; deltas: list of delta dicts (written as delta-N.json and
     passed as ACTIVE_DELTA_FILES); node_ids: run_tests args ([] = full-suite);
@@ -5792,14 +5804,16 @@ def _drive_scoped_run_tests(tmp_path, *, src_files, deltas, node_ids,
         dp.write_text(json.dumps(d))
         delta_paths.append(str(dp))
     report = work / "pass-report.json"
-    report.write_text(json.dumps({
-        "exitcode": 0,
-        "summary": {"total": 1, "passed": 1},
-        "tests": [{"nodeid": "tests/test_a.py::t", "outcome": "passed",
-                   **{p: {"outcome": "passed"}
-                       for p in ("setup", "call", "teardown")}}],
-        "collectors": [],
-    }))
+    red = outcome == "failed"
+    if outcome != "missing":
+        report.write_text(json.dumps({
+            "exitcode": int(red),
+            "summary": {"total": 1, outcome: 1},
+            "tests": [{"nodeid": "tests/test_a.py::t", "outcome": outcome,
+                       **{p: {"outcome": outcome if p == "call" else "passed"}
+                           for p in ("setup", "call", "teardown")}}],
+            "collectors": [],
+        }))
     _frozen_nodeids(work, "tests/test_a.py::t")
     arg_log = work / "args.log"
     driver = (_SCOPED_DRIVER
@@ -5809,7 +5823,7 @@ def _drive_scoped_run_tests(tmp_path, *, src_files, deltas, node_ids,
               .replace("__LANE__", lane)
               .replace("__IDS__", " ".join(f'"{n}"' for n in node_ids)))
     env = {**os.environ, "SANDBOX_REPORT_SOURCE": str(report),
-           "SANDBOX_ARG_LOG": str(arg_log), "SANDBOX_STUB_RC": "0",
+           "SANDBOX_ARG_LOG": str(arg_log), "SANDBOX_STUB_RC": str(int(red)),
            "SANDBOX_MYPY_RC": str(mypy_rc)}
     r = subprocess.run(["bash", "-c", driver], capture_output=True, text=True,
                        env=env)
@@ -5857,6 +5871,28 @@ def test_scoped_mypy_error_in_scoped_file_fails_closed(tmp_path):
     assert _mypy_call_line(arg_log) == [
         "--", "mypy", "--explicit-package-bases",
         "--cache-dir=/tmp/mypy-cache", "src/z.py"], _mypy_call_line(arg_log)
+
+
+@pytest.mark.parametrize("outcome", ["passed", "failed", "missing"])
+def test_a_type_error_does_not_hide_a_failing_test(tmp_path, outcome):
+    """D-323: testchat v164. The coder spent a try on types alone; nothing said
+    a mapped test was red as well."""
+    r, arg_log = _drive_scoped_run_tests(
+        tmp_path, src_files={"src/z.py": _MYPY_ERR_SRC}, deltas=[{"changed_files": ["src/z.py"]}],
+        node_ids=["tests/test_a.py::t"], mypy_rc=1, outcome=outcome,
+        lane="MYPY_TASK_FILE=src/z.py; RUN_TESTS_AFTER_TYPES=1",
+    )
+    assert "FINAL_TESTS_RC=1" in r.stdout, (r.stdout, r.stderr)
+    both = "FINAL_FAILING=mypy:src/z.py|tests/test_a.py::t" in r.stdout.splitlines()
+    assert both == (outcome == "failed"), r.stdout
+    assert both or "FINAL_FAILING=mypy:src/z.py" in r.stdout.splitlines(), r.stdout
+    assert "pytest" in _mypy_call_line(arg_log)
+    assert not list(tmp_path.glob("**/mypy-green/*")), "a red type check is never kept as green"
+
+
+def test_the_task_acceptance_asks_for_both_reports():
+    """D-323."""
+    assert 'MYPY_TASK_FILE="$file" RUN_TESTS_AFTER_TYPES=1 ' in ORCHESTRATE.read_text()
 
 
 def test_scoped_mypy_full_suite_checks_whole_tree(tmp_path):
