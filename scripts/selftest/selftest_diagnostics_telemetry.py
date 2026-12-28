@@ -291,6 +291,9 @@ def test_refreeze_classification_separates_productive_from_corrective(tmp_path: 
 
 @pytest.mark.parametrize("phase,fault,call_log,message,expected", [
     ("em", "", "llm-call FAIL: cannot reach http://x (refused)", "EM call failed (see x)", "model"),
+    # The message alone says nothing here: only the call's own log names the cause.
+    ("em", "", "llm-call FAIL: cannot reach http://x (refused)", "no plan to go on with", "model"),
+    ("em", "", "", "no plan to go on with", "unknown"),
     ("", "", "", "podman is not running", "infrastructure"),
     ("", "environment", "", "task T1 needs operator review", "infrastructure"),
     ("", "", "llm-call FAIL: cannot reach http://x (refused)", "working tree is dirty", "unknown"),

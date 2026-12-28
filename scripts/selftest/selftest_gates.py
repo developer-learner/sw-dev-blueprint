@@ -742,6 +742,10 @@ def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
                           cwd=repo, env=env, capture_output=True, text=True)
     assert snap.returncode == 0, snap.stderr
     (repo / "plan-validated.json").write_text(snap.stdout)
+    for task in json.loads(snap.stdout)["tasks"]:
+        (state / f"{task['id']}.accepted").write_text(json.dumps({
+            "file_sha256": (state / f"{task['id']}.sha256").read_text().strip(), "how": "ran", "spec": 1,
+            "tests": len(task["tests"]), "smoke": True}))
 
     def record(plan_path):
         return subprocess.run(
@@ -5423,7 +5427,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -6341,6 +6345,9 @@ def _completion_fixture(tmp_path):
         (state / f"{task['id']}.fp").write_text(f"{fingerprint}\n")
         (state / f"{task['id']}.sha256").write_text(
             hashlib.sha256((tmp_path / task["file"]).read_bytes()).hexdigest())
+        (state / f"{task['id']}.accepted").write_text(json.dumps({
+            "file_sha256": (state / f"{task['id']}.sha256").read_text().strip(), "how": "ran", "spec": 1,
+            "tests": len(task.get("tests", [])), "smoke": True}))
     return tasks
 
 
@@ -7387,7 +7394,7 @@ def freezable_repo(tmp_path):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py",
         "catch-ledger.py", "lint-changed.py",
     ):
         target = tmp_path / "scripts" / name
@@ -7675,7 +7682,7 @@ def _install_refreeze_scripts(repo):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "lint-changed.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "lint-changed.py",
     ):
         target = repo / "scripts" / name
         target.write_bytes((SCRIPTS / name).read_bytes())
@@ -12407,7 +12414,7 @@ def test_pass_and_resets_drop_stale_failures():
     i = source.index('echo "task $id: PASS"')
     assert 'clear_dependent_failures "$id"' in source[i:source.index("continue", i)]
     resets = [line for line in source.splitlines()
-              if 'rm -f "$TASK_STATE/$id."{strikes,revisions,fp' in line]
+              if 'rm -f "$TASK_STATE/$id."{accepted,strikes,revisions,fp' in line]
     assert len(resets) == 2 and all("lastfail" in line for line in resets)
 
 
@@ -12549,6 +12556,18 @@ def test_record_requires_output_accepted_at_task_pass(tmp_path, mode):
     assert not (tmp_path / ".pipeline-completions.json").exists()
 
 
+REPORT_PASSED = r'''
+# What pytest leaves behind: a report naming each test that ran (D-325).
+report_passed() {
+  mkdir -p .cache
+  python3 -c '
+import json, sys
+tests = [{"nodeid": i, "outcome": "passed", **{k: {"outcome": "passed"} for k in ("setup", "call", "teardown")}} for i in sys.argv[1:]]
+json.dump({"exitcode": 0, "tests": tests, "summary": {"total": len(tests), "passed": len(tests)}}, open(".cache/test-report.json", "w"))' "$@"
+}
+'''
+
+
 @pytest.mark.parametrize("mode", ["valid", "smoke", "during", "missing_stamp", "refreeze", "ceiling"])
 def test_done_file_rechecked_without_coding(repo, mode):
     """Drive the actual DAG loop through acceptance. Fail if a coder, commit
@@ -12597,9 +12616,11 @@ check_budget() { :; }
 mark() { :; }
 clear_dependent_failures() { :; }
 module_gate() { echo module; }
+''' + REPORT_PASSED + r'''
 run_tests() {
   echo mapped
   TESTS_RC=0
+  report_passed "$@"
   if [ "$MODE" = during ]; then echo 'A = 3' > src/a.py; fi
 }
 smoke_gate() {
@@ -12916,7 +12937,8 @@ module_gate() { :; }
 run_coder() { echo CODER; exit 6; }
 MAX_TASK_STRIKES=3
 prefetch_launch() { exit 6; }
-run_tests() { echo mapped; TESTS_RC=0; }
+''' + REPORT_PASSED + r'''
+run_tests() { echo mapped; TESTS_RC=0; report_passed "$@"; }
 smoke_gate() { :; }
 ''' + loop + '''
   echo "failed: $evidence"; exit 4

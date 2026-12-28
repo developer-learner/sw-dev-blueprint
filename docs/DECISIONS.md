@@ -21,6 +21,48 @@
 
 ## Decisions
 
+## D-333 — 2026-12-28 — A yes counts for exactly what it names, in exactly the revision released
+
+**Decision:** gaps in D-329, found by the second outside review, are closed.
+1. A breach reported during a milestone stands through all its refreezes, until the next success.
+2. The verdict records which breach it was (kind and files). After a squash merge each one needs
+   a yes that names it. A verdict that names none, or a missing one, is cleared by no other approval.
+3. A `method` approval never covers supplied or directly written code.
+4. Approvals, verdicts, spec number and code lanes are read from the revision that is judged,
+   not from the folder. An uncommitted approval counts for nothing.
+5. Code inside the first freeze commit is code by another role, also in the closing report.
+6. What a merge itself adds is judged: lines neither side had, or lines every side kept that are
+   gone. It counts in the build, before acceptance, and at release for the merge that brings a
+   finished milestone home. Choosing between the sides adds nothing. The frozen spec is stricter: a
+   freeze is one whole, so a merge takes all of one side's `tests/` and `scripts/.approved/`, listed or not.
+   A joined list is a breach even when every line stood on some side, or when git joined it.
+7. (the CEO's) A closing report confirmed false stops the release until a true one is recorded with
+   `swbp report`; no approval clears it. Confirmed means: it contradicts, or keeps silent about, what
+   is itself confirmed, in words with one reading. Anything else is shown as a doubt and stops nothing.
+   What it was found on is kept with it, so it stays false where that evidence is missing, as in CI.
+8. (the CEO's) A new milestone is released only with a recorded report. The build writes it and puts it in
+   the `[success]` commit. The completion row says that it is needed; earlier rows do not, so nothing is
+   asked of earlier milestones.
+9. A report names the tested candidate and the accepted work. At release both must be this milestone's.
+   After a squash only the accepted work can be compared. `vN` means the latest acceptance on this
+   branch's own line, else the latest one merged in; never one of another branch.
+**An audit that did not finish** stops acceptance and release, and no approval clears it (the CEO's
+decision; a kind of approval for that was tried and removed). A squashed milestone without a verdict
+therefore cannot be published by the guard: keep the history, or bring the verdict with it.
+**Limits:** a breach by supplied code ends when the coder has really written the file anew, not when
+its number changes. In a merge, the same lines in another order are not seen, nor is a conflict
+settled with new code on a branch that is then squashed after its verdict. An earlier milestone without
+a report is shown as not checked. The recorded text can differ from what the CEO was told.
+**One number, two works:** branches can each accept work under the same spec number. The release judges
+both. An approval is bound to the accepted work, not only to number and file: a late one names the
+revision that was accepted (`--work`, asked for only when there is more than one), one given during a
+build counts for the build whose record held it, and one that does not say counts for neither. A report
+belongs to the milestone whose revision it names, also when the other one is published already.
+**After publication:** a push that changes the report, verdict or approvals of a milestone has that milestone
+judged again as it now stands, however long ago it was published. Milestones with untouched records
+are not. Works that share a number are judged together.
+**Do not suggest:** a general approval that covers whatever was found.
+
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know
 
 **Decision:** three changes to the EM consult, written by Claude as a direct fix.
@@ -60,6 +102,77 @@ its coder never saw how to call them. Those checks read only names in code marks
 earlier hand-overs, 13 had such a gap; the one that passed at the end of v165 has none.
 **Do not suggest:** adding the dependency silently, since the order of work is the TPM's to state.
 
+## D-329 — 2026-12-28 — Passing tests and following the rules are two verdicts, and both are needed
+
+**Decision:** (the CEO's) before a milestone counts as accepted, `adherence_audit.py --gate`
+judges it and writes `.pipeline-adherence.json`: what the tests said, and what the rules say
+(followed, excepted, not proven, broken, not audited). A confirmed breach without the CEO's
+recorded yes stops the build: no `[success]`, no completion row, and a `[compliance]` commit that
+keeps both verdicts. An audit that fails or cannot finish stops it too. The publication guard
+(before a push and in CI) judges every milestone in the range again, whatever the guard's mode.
+Doubts and missing evidence stop nothing; they stand at the top of the closing report, at
+the end of the build and at the landing. A spec accepted twice is one milestone (Everything v62).
+**Reason:** the audit was run with its result ignored, so green tests hid a breach.
+**After acceptance:** a breach keeps its name. Only the CEO's words on it (`exception
+--found-late --approved`) let it be released.
+**Limits:** a false closing report is shown and does not block (superseded by D-333: it stops the release).
+A squash merge loses the history; then only the recorded verdict is asked. `git push --no-verify`
+skips the local guard, not CI. One user account can still forge all of it.
+**Do not suggest:** blocking on suspicion, or asking a model to judge.
+
+## D-328 — 2026-12-28 — A milestone is audited from its history, not from its report
+
+**Decision:** `scripts/adherence_audit.py` (`scripts/swbp adherence`) compares a finished or
+an open milestone with the rules that were in force on its day: who changed the code, what
+the coder was handed and what came back, freezes, attempts, stopped runs, test evidence,
+approvals, and the closing report. It sorts findings into confirmed, suspected, approved and
+insufficient evidence. It runs after every success. It says; it does not stop a build (changed by D-329).
+**Reason:** the closing report is made by the side being judged. A freeze that changed only
+its version number (Everything v61 to v62) carried a text claiming two fixes; nothing noticed.
+**Alternatives considered:** stopping on a confirmed finding was left to the CEO: the freeze
+and plan gates already stop what can be known early. A model as auditor adds a second opinion
+with the same incentive.
+**Do not suggest:** reading "0 confirmed" as proof. Missing evidence is listed for that reason.
+
+## D-327 — 2026-12-28 — Role rules win over saved lessons, and a freeze checks for contradictions
+
+**Decision:** CLAUDE.md and TPM-ROLE.md state which instruction wins: the CEO's words and
+recorded approvals, the role rules, the newest decision, then everything else. Correction
+logs, handoffs and saved notes say what happened and never widen a role.
+`guidance_audit.py` reads what an agent loads in an app, and the freeze is refused while a
+line tells another role to produce the code. History stays: the line is marked "superseded
+by D-319".
+**Reason:** two models in the TPM seat supplied code in Testchat v146 and Vortex v75. The
+apps' own logs told them to ("a reference implementation … briefs reproduce it byte for
+byte"; "write verbatim briefs for EVERY file"). Forbidding it in one place left the advice
+standing in another.
+**Limits:** it knows the ways it was said so far. It does not read a model's private notes
+unless they are named with `--also`.
+**Do not suggest:** deleting old rows; they are the evidence.
+
+## D-326 — 2026-12-28 — The same code is refused however it is set out
+
+**Decision:** `finished_code.py` judges a line by what it says. Fence labels, indentation,
+bullets, numbers, quotes, tables, comments and strings around it are taken off first. The
+limits of three and twelve are unchanged.
+**Reason:** an independent review passed a refused function through as a `text` fence and
+again with two spaces of indentation.
+**Evidence:** two evaluations on unseen material, each run once on frozen rules; a change
+after the first needed the second. See docs/PROVENANCE.md.
+**Limits:** any new disguise gets past a text check. The audit (D-328) compares the
+coder's file with its prompt line by line, so a disguise does not help there.
+**Do not suggest:** a longer list of disguises after each evaluation, reported on the same set.
+
+## D-325 — 2026-12-28 — Acceptance evidence is counted from the run
+
+**Decision:** what accepted a file is written where its checks run, with the file's digest,
+and the number of tests is read from the test report. A completion row without such evidence
+is not trusted: its checks run again, before any coder call. Reports tell apart checks that
+ran in this milestone, evidence reused from an earlier one, and unknown.
+**Reason:** for rows older than D-321 the ledger filled in the number of tests the plan
+expected. A restore followed by a success then recorded a test as passed that never ran.
+**Do not suggest:** inferring a result from a plan, a count or a status file.
+
 ## D-324 — 2026-12-28 — Faults in a brief show at the hand-over, and a failure shows its values
 
 **Decision:** three changes from Testchat's failure log (v164, 11 failures).
@@ -83,6 +196,68 @@ that a test was red too. The planner's new brief then asked for `Any`, which tho
 rules forbid, so the coder refused it and the build stopped.
 **Do not suggest:** more tries instead of a fuller report, or dropping the rule
 against `Any`.
+
+## D-322 — 2026-12-28 — Every milestone ends with one honest report
+
+**Decision:** a finished build prints a closing report and keeps it as
+`.measurement/closing-vN.txt`; `vm-sync land` prints it on the Mac. It is written
+from the existing assessment, which now also holds the roles and models, what
+accepted each file, approved exceptions, model use and time.
+`metrics-report.py --closing` shows it again with breaches found since.
+Files, tasks and build runs are counted apart, and what was not
+recorded says "not recorded".
+**Reason:** "accepted on the first attempt" was reported as the coder's success
+when the code had been in the brief.
+**Do not suggest:** a dashboard for this, or leaving out a line because the
+milestone passed.
+
+## D-321 — 2026-12-28 — An honest failure is worth more than a hidden workaround
+
+**Decision (CEO):** the principle in CLAUDE.md binds every supervisory role,
+whichever model holds it. In code: a success needs a record that all mapped tests
+of each file ran, or its smoke check did; an escalation says how often it was
+tried and what the TPM owes the CEO; `vm-sync discard` keeps the failed replies.
+A file accepted by a smoke check alone is still allowed and is now reported
+(D-293 left blocking it to the CEO).
+**Reason:** the first supplied brief (Testchat v124, September 2026) followed a
+failure whose cause was elsewhere: the new test was not tied to its file, and the
+type check failed on JavaScript. Nobody was told; the code went into the brief.
+**Do not suggest:** a larger retry budget as the answer to repeated failure.
+
+## D-320 — 2026-12-28 — The coder's own earlier work is not supplied code
+
+**Decision:** corrects D-289. A line counts as given only if the instructions held
+it before the coder wrote it. A retry's quoted diff, the current file and an
+approved prototype are not instructions. Six classes are kept apart: independent,
+guided, supplied, prototype, direct (another role wrote it) and unmeasured, for
+each model. A model call counts once, however many branches carry its commit, and
+a milestone owns only commits no earlier success had.
+**Reason:** the old count blamed the supervisor for the coder's own retries
+(Testchat v134, Vortex v53) and for approved designs, and counted ten Everything
+files twice. docs/PROVENANCE.md has the figures. Old rows are not rewritten.
+**Do not suggest:** reading a class as proof of who wrote a line. It compares text.
+
+## D-319 — 2026-12-28 — In a milestone only the coder writes the code
+
+**Decision (CEO):** D-221's rule is now checked. A freeze, a plan and a revised brief
+are refused when they carry finished code. A build stops, before planning and
+before success, when a commit since the milestone's first freeze changed the app's
+code and neither the coder nor the shell made it. The CEO's yes opens either, for
+named files and one milestone, through `scripts/swbp exception`. It is committed as
+`.pipeline-exceptions.jsonl`. The coder is told that how the code does it is its own.
+**Clarifies D-132:** a direct fix is for work outside a milestone. Inside one it needs
+the recorded yes, however small. **Clarifies D-133 and D-275:** the TPM decides the
+split and the shell copies it; the EM plans only what was left open. That lane may
+carry requirements word for word, never the code. The lane itself is unchanged.
+**Reason:** 201 of 568 recorded first-attempt briefs held most of the code, including
+all of Everything v218 to v223. The rule was prose, and nothing read it.
+**Limits:** it counts the shape of code, not intent; see docs/PROVENANCE.md. A yes can be
+written by an agent that lies: all of this runs as one user. Work merged from another
+branch is reported, not stopped.
+**Alternatives considered:** forbidding phrases ("find exactly", "replace by") refused
+good briefs and missed bare code. A second model as judge adds a call and an opinion.
+**Do not suggest:** raising the limit because a brief was refused; an override without
+the CEO's words.
 
 ## D-318 — 2026-12-28 — Tests are independent by rule; the parallel comparison is removed
 
@@ -3409,6 +3584,10 @@ Rule 3 sign-off given after review of PR #5).
 **Do not suggest:** having the EM "review" every synthesized plan (its judgment is only for the gaps; a review pass reintroduces the cost with no new authority); emitting `regression` or status keys from synthesis (D-57/D-26 — the shell computes the bucket); trusting synthesis's refusal messages without re-reading the frozen artifacts (they describe the TPM's data, which is the single source of truth); relaxing the brief-per-file precondition so synthesis can run with a partial package (the unbriefed file would fall to a coder with no instructions — that is exactly the EM's judgment seat).
 
 ## D-132 — 2026-08-10 — Route pipeline-vs-direct by size and determinism, never the bug/feature label
+
+> **Clarified 2026-12-28 (D-319):** the direct lane is for work outside a
+> milestone. Between a freeze and its success, code by anyone but the coder needs
+> the CEO's recorded yes.
 
 **Decision:** Every behavior change is routed by size and determinism, not by whether it is called a bug fix or a feature:
 

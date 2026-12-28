@@ -148,6 +148,29 @@ def accepted_digest(state, task):
     return None
 
 
+def proven(found: object, digest: str, task: dict) -> dict | None:
+    """`found` if it records that the checks of this task accepted these bytes."""
+    if (not isinstance(found, dict) or found.get("how") not in ("ran", "reused")
+            or found.get("file_sha256") != digest or type(found.get("spec")) is not int
+            or type(found.get("tests")) is not int or type(found.get("smoke")) is not bool
+            or found["tests"] != len(set(task.get("tests", []))) or not (found["tests"] or found["smoke"])):
+        return None
+    return {key: found[key] for key in ("file_sha256", "how", "smoke", "spec", "tests")}
+
+
+def accepted_by(state: Path, task: dict, digest: str) -> dict:
+    """What accepted the task's file (D-321). A success needs proof that every
+    test of the task ran and passed, or that its smoke check did. Proof is
+    written where the checks run, never worked out from the plan (D-325)."""
+    try:
+        found = proven(json.loads((state / (task["id"] + ".accepted")).read_text()), digest, task)
+    except (OSError, ValueError):
+        found = None
+    if not found:
+        raise LedgerError(f"task {task['id']} has no record that its checks ran on this file; refusing success record")
+    return found
+
+
 def reusable(args: argparse.Namespace) -> None:
     """Schedule acceptance again only when both task and output still match.
     --any-entry (D-264) drops the plan-entry match: a re-plan that rewords a
@@ -291,8 +314,11 @@ def record(args):
             "file": task["file"],
             "file_sha256": digest,
             "fingerprint": expected_fingerprint,
+            "accepted_by": accepted_by(args.task_state, task, digest),
         }
-    ledger["specs"][str(args.spec_version)] = {"tasks": records}
+    # D-333: from this builder on, a milestone is released only with its closing report recorded.
+    # The row says so itself, so earlier milestones, whose row does not, are not asked for one.
+    ledger["specs"][str(args.spec_version)] = {"tasks": records, "closing_report": "required"}
     newest = sorted(ledger["specs"], key=int, reverse=True)[:MAX_SPECS]
     ledger["specs"] = {
         version: ledger["specs"][version]
@@ -310,6 +336,7 @@ def matching_record(task, ledger):
     fingerprint = task_fingerprint(task)
     output = safe_output_path(task["file"])
     output_hash = file_sha256(output)
+    unproven = None
     for spec_version in sorted(ledger["specs"], key=int, reverse=True):
         record = ledger["specs"][spec_version]["tasks"].get(task_id)
         if record is None:
@@ -319,8 +346,12 @@ def matching_record(task, ledger):
             and record["fingerprint"] == fingerprint
             and record["file_sha256"] == output_hash
         ):
-            return fingerprint, output_hash
-    return None
+            # A row from before D-321 says the file finished, not what ran.
+            proof = proven(record.get("accepted_by"), output_hash, task)
+            if proof:
+                return fingerprint, output_hash, {**proof, "how": "reused"}
+            unproven = fingerprint, output_hash, None
+    return unproven
 
 
 def restore(args):
@@ -343,11 +374,17 @@ def restore(args):
         if matched is not None:
             matches.append((task["id"], *matched))
     args.task_state.mkdir(parents=True, exist_ok=True)
-    for task_id, fingerprint, digest in matches:
+    for task_id, fingerprint, digest, accepted in matches:
+        if accepted:
+            (args.task_state / f"{task_id}.accepted").write_text(json.dumps(accepted, sort_keys=True) + "\n")
+        else:
+            (args.task_state / f"{task_id}.unverified").touch()
         (args.task_state / f"{task_id}.fp").write_text(f"{fingerprint}\n")
         (args.task_state / f"{task_id}.sha256").write_text(f"{digest}\n")
         (args.task_state / f"{task_id}.status").write_text("done\n")
-    print(f"completion ledger: restored {len(matches)} task(s)")
+    unproven = sum(accepted is None for *_, accepted in matches)
+    print(f"completion ledger: restored {len(matches)} task(s)"
+          + (f", {unproven} without a record that their checks ran" if unproven else ""))
 
 
 def latest(args):

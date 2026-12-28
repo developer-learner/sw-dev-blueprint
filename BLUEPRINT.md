@@ -27,7 +27,7 @@ the scope its capability class can carry, and the shell owns all procedure.
 | **CEO** (human) | conversation | business intent; approvals |
 | **TPM** (CEO-assigned seat) | **web chat** (D-38), scoped repo agent via `tpm-agent.sh` (D-39), or the same LLM already on the job — CEO names the holder per session (D-139) | PRD, ERD + `contracts.json`, the test suite |
 | **Conductor** (any capable LLM) | whatever chat agent the CEO chooses (Claude Code, OpenCode, a plain shell) | no artifacts — runs the scripts, shuttles TPM I/O, reports to the CEO (D-40) |
-| **EM** (mid-tier LLM) | one HTTP completion, no tools (`scripts/llm-call.sh`, D-53) | `tasks/plan.json` (decomposition), `tasks/diagnosis.json` (consults) — shell writes both |
+| **EM** (mid-tier LLM) | one HTTP completion, no tools (`scripts/llm-call.sh`, D-53) | `tasks/plan.json` where the TPM's spec left the split open (a complete spec is copied into the plan by the shell, D-133), `tasks/diagnosis.json` (consults) — shell writes both |
 | **Coder** (local LLM) | one HTTP completion, no tools (`scripts/llm-call.sh`, D-53) | one file per task, sentinel-wrapped in the reply |
 
 Tests are **run by the shell** (`scripts/orchestrate.sh` → pytest inside the
@@ -97,7 +97,7 @@ The full stack this system runs on. Know every object before operating it.
 | **scripts/llm-call.sh** | The ONLY way the pipeline talks to a model (D-53): one bare HTTP completion per call, no harness, no tools, no memory between calls. Mapping + hard-halt semantics: Model Configuration below. |
 | **A conductor (any chat agent)** | The CEO's single interface (D-40): runs the scripts, shuttles TPM I/O, reports back; the CEO runs no commands. Why it is never trust-critical: the execution model above. Choice of tool is preference, not architecture. |
 | **TPM (CEO-assigned seat)** | Authors the spec + test suite, answers escalation batches. Who holds the seat per session is the CEO's call (D-139). Never touches the repo — output enters only via `scripts/refreeze.sh`. |
-| **EM (mid-tier LLM)** | One `llm-call.sh` completion, no tools: decomposes the frozen spec into `tasks/plan.json`, diagnoses failures on consult. Advisory — the shell validates, decides, and writes. |
+| **EM (mid-tier LLM)** | One `llm-call.sh` completion, no tools: plans the parts of the frozen spec whose split the TPM left open (D-133), diagnoses failures on consult. Advisory — the shell validates, decides, and writes. |
 | **Coder (local LLM)** | One `llm-call.sh` completion, no tools; must pass the Rule 1 seat check (complete artifact in `content`). Replies with the one file its task names, sentinel-wrapped; the shell writes it. Model identity lives outside this repo — see Model Configuration. |
 | **pytest / CI** | The test harness = **binding automated completion evidence**, machine-readable via `.cache/test-report.json`. The suite is TPM-authored and frozen; the shell runs it. |
 | **The docs** | The memory layer for stateless LLMs (this file + CLAUDE.md + CONVENTIONS.md + docs/ + tasks/). |
@@ -625,7 +625,7 @@ via `./scripts/swbp refreeze --app ../NAME`, and builds via
 | Tier | Model class | Why |
 |------|-------------|-----|
 | TPM | Frontier (CEO-assigned seat, D-139) | Spec authorship and test authorship are the highest-leverage, hardest-to-verify work — concentrate the strongest human-approved model there, at conversation cadence (no API cost) |
-| EM | Mid-tier | Decomposition and diagnosis need reasoning but are schema-validated — a mechanical gate catches what the model gets wrong |
+| EM | Mid-tier | Open decomposition and diagnosis need reasoning but are schema-validated — a mechanical gate catches what the model gets wrong |
 | Coder | Local (LM Studio, CEO-chosen model) | Free, fast; atomic one-file tasks with exact briefs are exactly what coder-class local models do well |
 | Tests | None (shell runs pytest) | Running tests requires no judgment; authoring them does (TPM) |
 

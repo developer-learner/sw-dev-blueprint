@@ -89,3 +89,53 @@ pinned, not revoked).
 - Not retroactive: pre-M2 history is `pre-m2`, never re-attested.
 - Not a replacement for the release gate: provenance verifies WHO/WHAT
   made a pipeline commit; the release gate verifies the SUITE is green.
+
+## Who wrote the code: what the checks can and cannot say (D-319, D-320)
+
+`scripts/authorship.py` compares each file the coder wrote with what its prompts
+held. `scripts/finished_code.py` judges a brief before the coder sees it. Both
+compare text. Neither proves authorship or intent.
+
+**Tuning set** (568 first-attempt briefs of four apps, each once; "measured" is what
+authorship.py found in the finished file): 161 of 201 supplied briefs refused, 6 of
+244 independent ones wrongly refused, 0 of 10 approved prototypes.
+
+**Unseen evaluation 1** (rules frozen at `b45e7d8`, run once; `docs/evaluation/finished-code-unseen.py`):
+
+| Material | Should be | Result |
+|---|---|---|
+| independent briefs | accepted | 5 of 200 refused (false alarms 2.5%) |
+| supplied briefs, 3 lines or more | refused | 50 of 57 (missed 12%) |
+| supplied briefs, under 3 lines | below the limit | 5 of 37 refused |
+| real functions, 3 statements up, 6 layouts the tests know | refused | 221 of 258 (missed 14%) |
+| the same in 10 layouts the tests did not know | refused | 48 of 258 (missed 81%) |
+| document sections | accepted | 45 of 377 refused; 44 held a code block, 1 held none |
+
+The layouts were then improved on tuning material only, and frozen again at `d3037f5`.
+
+**Unseen evaluation 2** (other repositories, new draw, ten layouts thought up after
+the freeze, run once): known layouts 179 of 194 refused (missed 8%); unknown layouts 51 of
+194 (missed 74%); document sections 27 of 348 refused, all holding real code. The briefs of
+evaluation 1 gave almost the same counts again, which is a regression check, not validation.
+
+So the check before the build stops careless and habitual supplying. **It does not
+stop someone who disguises code on purpose.** After the build, authorship.py compares
+the file with the prompt line by line. On 198 functions it recognised 15 of 16
+layouts every time, and code written as JSON strings 105 times. It cannot see code told in
+prose, or copied with other names.
+
+## Enforced, reported, or left to the agent (D-319 to D-329)
+
+| Protection | Kind |
+|---|---|
+| Finished code in spec, plan or revised brief | enforced before the build, for recognised layouts |
+| Code by another role in an open milestone | enforced: the build stops without a recorded yes |
+| A success without evidence that checks ran | enforced |
+| App guidance that recommends supplying code | enforced at the freeze, for known wording |
+| A confirmed breach without the CEO's yes, or an audit that did not finish | enforced: no acceptance (`--gate`), no publication (guard before a push and in CI) |
+| Tests and rules as two verdicts | recorded in `.pipeline-adherence.json`; printed at the end of a build, at landing and first in the closing report |
+| A closing report confirmed false, about another revision, or missing for a milestone built since D-333 | enforced: no publication until a true one is recorded |
+| Supplied code in disguise, cosmetic freezes, edits inside a coder commit, a report with a second reading, an earlier milestone without one | reported by the audit, not stopped |
+| Which model held a seat | reported when given; else "not recorded" |
+| Asking the CEO first, quoting their words truthfully, reporting a local failure at once, obeying the order of instructions | depends on the agent |
+| Forged commits, approvals, evidence, or edits to Blueprint itself | not prevented: everything runs as one user |

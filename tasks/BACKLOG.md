@@ -30,6 +30,15 @@
 - D-213 through D-217 field check closed. Testchat attachments exercised large existing files, including T7 on app.js. Both runs recorded eight post-success fixes at v139 and zero on the next two freezes. This is field evidence for ordinary app work. Unusual build lanes and failure paths still rely on selftests.
 - Silent-halt check closed. Four exhausted retry budgets reached escalation in the Testchat logs. Qwen4 reached it on T1 v135, T2 v136 and T5 v137. Qwen3.8 reached it on T5 v135.
 
+### Role integrity: noncritical findings (2026-12-28, D-333)
+**Priority:** P3
+**Why:** Small gaps seen while verifying; none lets a confirmed breach through.
+**Rough size:** Small
+**Depends on:** The role-integrity merge.
+
+1. **The closing report is read by fixed phrases.** Only known ways to state or deny a stopped run are recognised; other wording is not checked. Add a phrase when a real report shows one.
+2. **Six older planted faults do not name the tests that catch them.** Four in `test-verdict.tsv` need `selftest_acceptance_boundaries.py`; the two about an oversized request need `selftest_phase2_instruction_quality.py`. Add a `# Suite:` line to those lists.
+
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
 **Priority:** all P1 items (1, 4, 5, 9, 19, 23) are fixed, see Status; P3 for item 28; P2 for the rest
 **Why:** Each one cost Everything one or more failed or wasted freezes.

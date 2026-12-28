@@ -289,6 +289,7 @@ COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 FLAKE_LEDGER=".pipeline-flakes.json"
 FLAKE_LEDGER_TOOL="$PLANE_DIR/scripts/flake-ledger.py"
 METRICS_REPORT_TOOL="$PLANE_DIR/scripts/metrics-report.py"
+ADHERENCE_RECORD=".pipeline-adherence.json"
 FLAKE_ESCALATION_THRESHOLD="${SWBP_FLAKE_ESCALATION_THRESHOLD:-3}"
 APPROVED="scripts/.approved"
 mkdir -p "$STATE_DIR" "$TASK_STATE" "$BRIEF_DIR" "$LOG_DIR" "$ESC_DIR"
@@ -766,6 +767,7 @@ finalize_success() {
   record_measurement 0 "" ""
   git add tasks/CURRENT.md "$COMPLETION_LEDGER"
   [ ! -f "$FLAKE_LEDGER" ] || git add "$FLAKE_LEDGER"
+  [ ! -f "${ADHERENCE_RECORD:-}" ] || git add "$ADHERENCE_RECORD"
   # bare (not local): the P3-5 span below is extracted and run at top level by
   # selftest_gates' metrics-guard test, where `local` outside a function errs.
   # P3-5: the metrics row must bind to THIS milestone's [success] commit —
@@ -795,6 +797,15 @@ finalize_success() {
   # A failed [success] commit surfaces (exit 3, checkpoint kept) instead of
   # exiting 0 with the runtime state already deleted.
   if ! git diff --cached --quiet; then
+    # D-333: the closing report goes into the same commit, bound to the candidate that was
+    # tested. Without it the build still counts, but nothing can be released.
+    report_rc=0
+    python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --propose-report "$success_subject" || report_rc=$?
+    if [ "$report_rc" -le 1 ] && [ -f .pipeline-reports.json ]; then
+      git add .pipeline-reports.json
+    else
+      echo "WARNING: the closing report was not recorded, so this milestone cannot be released yet. Run: scripts/swbp report --app <app>" >&2
+    fi
     if ! swbp_commit pipeline "$success_subject"; then
       echo "orchestrate: validation PASSED for v$FROZEN_V but FINALIZATION FAILED — the [success] commit did not land (signing/identity/hook). Durable results were persisted (completion ledger, measurement, evidence); runtime state kept at $STATE_DIR for recovery. Re-run finalization or commit the staged changes manually." >&2
       SUCCESS_RECORDED=1
@@ -819,11 +830,70 @@ finalize_success() {
     if ! python3 "$METRICS_REPORT_TOOL" --milestone HEAD --feature "v$FROZEN_V"; then
       echo "orchestrate: metrics row NOT recorded for v$FROZEN_V (non-fatal report; see error above)" >&2
     fi
+    # D-328: reads the history, and now the report above too. adherence_gate has
+    # already judged the work; what is new here is whether the report is true.
+    echo; python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --milestone HEAD \
+      || echo "READ THIS: the audit above found a breach or did not finish. It is not a clean result (D-329)." >&2
   else
     echo "orchestrate: [success] commit produced no new HEAD for v$FROZEN_V (nothing staged) — metrics row SKIPPED (report-only, never fails a run)" >&2
   fi
   exit 0
 }
+
+# BEGIN role gate (selftest extracts this function)
+# role_gate — D-319: in a milestone the coder writes the code. A commit that
+# changed the app's code since the first freeze, and that the coder did not
+# make, needs the CEO's recorded yes. Without it a hand-written file passed its
+# tests and was reported as the pipeline's own work.
+role_gate() {
+  local found rc=0
+  found=$(python3 "$PLANE_DIR/scripts/role_exceptions.py" direct --lanes "${BUILD_DIRS[*]}") || rc=$?
+  [ "$rc" != 0 ] || return 0
+  [ "$rc" = 1 ] || die "cannot read who changed the app's code in this milestone"
+  FAULT_ROLE="tpm"
+  STOP_CLASS="role"
+  echo "Code of this milestone was not written by the coder:"
+  printf '%s\n' "$found" | sed 's/^/  /'
+  echo "Say this to the CEO, with why and the other choices. Only on their yes, record their words:"
+  echo "  scripts/swbp exception --app <app> -- --kind direct-change --files <file>... --why <text> --by <role and model> --approved <their words>"
+  die "code written outside the coder needs the CEO's approval (D-319): $(printf '%s' "$found" | cut -d' ' -f1 | tr '\n' ' ')"
+}
+
+# adherence_gate — D-329: green tests say what the code does, not how it came
+# about. The two verdicts are recorded apart, before anything counts as
+# accepted. A confirmed breach without the CEO's yes, or an audit that did not
+# finish, ends here: no [success], no completion row, and a committed record.
+adherence_gate() {  # adherence_gate <the tests' verdict>
+  local rc=0 said proposed="$STATE_DIR/completions-proposed.json"
+  rm -f "$proposed" "$ADHERENCE_RECORD.tmp"
+  [ ! -f "$COMPLETION_LEDGER" ] || cp "$COMPLETION_LEDGER" "$proposed"
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    && python3 "$COMPLETION_LEDGER_TOOL" record --spec-version "$FROZEN_V" --ledger "$proposed" \
+      --plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE" \
+    || die "full suite passed, but durable completion history could not be recorded"
+  echo ""
+  python3 "$PLANE_DIR/scripts/adherence_audit.py" --gate --tests "$1" --ledger "$proposed" || rc=$?
+  [ "$rc" != 0 ] || return 0
+  if [ "$rc" = 1 ]; then said="Blueprint rules broken"; else said="Blueprint rules not audited"; fi
+  if [ -f "$ADHERENCE_RECORD" ]; then
+    git add "$ADHERENCE_RECORD"
+    git diff --cached --quiet \
+      || swbp_commit pipeline "[compliance] spec v$FROZEN_V — tests passed, $said" \
+      || echo "WARNING: the verdict could not be committed; it stays in $ADHERENCE_RECORD" >&2
+  fi
+  STOP_CLASS="role"
+  if [ "$rc" = 1 ]; then
+    FAULT_ROLE="tpm"
+    echo "The tests passed. The milestone is NOT accepted. Tell the CEO what is listed above, why, and the choices."
+    echo "Either the coder does that work itself, or, only on the CEO's yes, record their words and run again:"
+    echo "  scripts/swbp exception --app <app> -- --kind <supplied-code|direct-change|method> --files <file>... --why <text> --by <role and model> --approved <their words>"
+    die "a confirmed role breach needs the CEO's approval (D-319, D-329); passing tests do not settle it"
+  fi
+  FAULT_ROLE="environment"
+  STOP_CLASS="infrastructure"
+  die "the adherence audit did not finish (exit $rc): not judged is not compliant (D-329)"
+}
+# END role gate
 
 check_budget() {  # check_budget <checkpoint> — between-phase gate, fail-closed
   [ "$SWBP_RUN_BUDGET" -gt 0 ] || return 0
@@ -1991,7 +2061,7 @@ Rules:
 - If the file already satisfies the brief, reply with exactly this line and nothing else: === NO CHANGES ===
 - If the brief cannot be done as written (it contradicts the file or itself, names something that does not exist, or could only pass by faking a result), reply with exactly one line and nothing else: === SPEC PROBLEM: <one sentence naming the problem> === — reporting is always better than working around the brief, and is never counted against you.
 - Verify each SEARCH against the file one more time before answering.
-- Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything — every design decision is already made in the brief. Prose before the blocks burns your output budget and truncates the edit mid-block.
+- Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything in the reply — the brief says what must change; how the code does it is yours to write. Prose before the blocks burns your output budget and truncates the edit mid-block.
 - Every block must be COMPLETE working code — never a stub, placeholder, or '...' body. If the brief needs a new function, write its full body in the block."
   else
     printf '%s' "$brief${conventions:+
@@ -2007,8 +2077,8 @@ cannot be done as written: then reply with exactly one line and nothing else,
 === SPEC PROBLEM: <one sentence naming the problem> ===, which is always
 better than working around the brief and is never counted against you.
 Do not analyze,
-plan, or explain anything — every design decision is already made in the
-brief; transcribe it into working code immediately."
+plan, or explain anything in the reply — the brief says what the file must do;
+how the code does it is yours to write."
   fi
 }
 
@@ -2978,6 +3048,10 @@ package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
     echo "**Failure class:** $esc_class"
     echo
     if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ]; then
+      echo "**Already tried:** $(counter "$id" attempts) attempt(s), $(counter "$id" revisions) brief revision(s), coder ${SWBP_CODER_MODEL:-as set in models.env}. The failed replies are in .coder-archive/ of this copy."
+      echo
+    fi
+    if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ]; then
       echo "### Task entry (tasks/plan.json)"
       echo '```json'
       python3 -c "
@@ -3151,6 +3225,19 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
     echo ">     scripts/refreeze.sh scripts/.approved/incoming"
     echo "> and re-run scripts/orchestrate.sh. Only the affected subtree resumes."
     echo
+    echo "## Before you answer (D-321)"
+    echo
+    echo "Name the cause of each item from its evidence, not from the class above, which is a guess:"
+    echo "the specification, a test, missing context, a milestone too large, the coder model's ability,"
+    echo "the way edits are applied, or Blueprint itself. If you cannot tell, say so."
+    echo
+    echo "Correct what is yours: requirements, tests, boundaries, context. Do not put the finished"
+    echo "code in the brief and do not write the file yourself; the freeze and the build refuse both."
+    echo "If the same task fails again after a correction, stop and tell the CEO: what failed and how"
+    echo "often, the likely cause, the choices (a smaller milestone, another coder model, another"
+    echo "design, supplied code, waiting) and your recommendation. Another role doing the coder's work"
+    echo "is one of those choices only with the CEO's yes, recorded with scripts/swbp exception."
+    echo
     echo "---"
     echo
     # Finding-7: the milestone slice is shared by every item, so it is emitted
@@ -3177,6 +3264,7 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
 
 # ==============================================================================
 echo "=== Phase: plan ==="
+role_gate
 ensure_plan
 
 # Compute once per validated plan, fail closed, then share the exact result
@@ -3317,7 +3405,7 @@ reset_active_delta_tasks() {
       fi
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{accepted,strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       if grep -Fxq -- "$id" <<< "${LOCK_TASKS:-}"; then
         # D-264: accepted bytes, untouched by the new freeze: keep the file
         # unless its current acceptance fails, even when the re-plan changed
@@ -3392,6 +3480,18 @@ while read -r id digest; do
   printf 'lock\n' > "$TASK_STATE/$id.recheck"
   echo "  accepted before this rebuild, rechecking first: $id"
 done <<< "$REBUILD_KEEP"
+# D-325: a row without a record of its checks proves only that these bytes once
+# finished. Their checks run now, before any coder call; until then the file is
+# not accepted.
+for f in "$TASK_STATE"/*.unverified; do
+  [ -f "$f" ] || continue
+  id=$(basename "$f" .unverified)
+  rm -f "$f"
+  [ "$(tstat "$id")" = done ] || continue
+  cp "$TASK_STATE/$id.fp" "$TASK_STATE/$id.recheck"
+  set_tstat "$id" pending
+  echo "  no record that its checks ran, running them now: $id"
+done
 write_state spec_version "$FROZEN_V"
 
 # --- Delta-scoped edit permission (inverts D-65's default) -------------------
@@ -3451,8 +3551,19 @@ deferred_field() {  # one field of every waiting task, without repeats
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$d" --field "$1" || return 1
   done | awk 'NF && !seen[$0]++'
 }
+# tests_passed <nodeid...> — how many of them the last run's report shows as
+# passed. Fails unless all of them did (D-325).
+tests_passed() { python3 "$PLANE_DIR/scripts/test-verdict.py" passed "$@"; }
+# note_acceptance <id> <file digest> <tests that passed> <1 if its smoke check passed>
+# — what accepted these bytes, now. The completion ledger refuses a success
+# without it (D-321), and nothing else may write it (D-325).
+note_acceptance() {
+  printf '{"file_sha256": "%s", "how": "ran", "smoke": %s, "spec": %s, "tests": %s}\n' \
+    "$2" "$([ "$4" = 1 ] && echo true || echo false)" "$FROZEN_V" "$3" > "$TASK_STATE/$1.accepted"
+  rm -f "$TASK_STATE/$1.smoked"
+}
 accept_deferred() {
-  local id file waiting="$DEFERRED"
+  local id file waiting="$DEFERRED" line ids ran
   DEFERRED=""
   for id in $waiting; do
     file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
@@ -3462,6 +3573,11 @@ accept_deferred() {
     if [ -f "$STATE_DIR/repair-history.json" ]; then
       repair_history green || die "unexpected blocked green check"
     fi
+    ids=()
+    while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
+      < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
+    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
+    note_acceptance "$id" "$(cat "$TASK_STATE/$id.sha256")" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3524,7 +3640,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{accepted,strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -3652,6 +3768,8 @@ while :; do
   CODER_RECEIPT="$untested_receipt"
   CODER_BLOCK=""
   task_catch=""   # D-207: the gate that rejected this attempt, if any
+  tests_ran=0     # D-321: how many of its tests ran and passed
+  smoke_ran=0
   if [ "$recheck" = 1 ]; then
     coder_ok=1
   elif [ "$no_edit" = "1" ]; then
@@ -3750,6 +3868,7 @@ while :; do
       smoke_gate "$smoke"
       if [ "$pass" = 1 ]; then
         printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+        if [ -n "$smoke" ]; then echo 1; else echo 0; fi > "$TASK_STATE/$id.smoked"
         DEFERRED="$DEFERRED $id"
         echo "  file checks pass; its ${#mapped[@]} test(s) run with the other rechecks"
         continue
@@ -3770,7 +3889,8 @@ while :; do
         *.py) MYPY_TASK_FILE="$file" RUN_TESTS_AFTER_TYPES=1 RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
         *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
-      [ "$TESTS_RC" -eq 0 ] || { pass=0; }
+      if [ "$TESTS_RC" -ne 0 ]; then pass=0
+      else tests_ran=$(tests_passed "${mapped[@]}") || die "task $id has no proof that its tests ran — needs TPM review (D-325)"; fi
       if [ "$TESTS_RC" -eq 1 ]; then
         case "$FAILING" in mypy:*) task_catch="mypy" ;; *) task_catch="test-verdict" ;; esac
       fi
@@ -3779,6 +3899,7 @@ while :; do
       evidence=""
     fi
     [ "$pass" = "1" ] && smoke_gate "$smoke"
+    [ "$pass" != "1" ] || [ -z "$smoke" ] || smoke_ran=1
   else
     pass=0; evidence="$CODER_EVIDENCE"; task_catch="$CODER_CATCH"
   fi
@@ -3789,6 +3910,9 @@ while :; do
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
+    [ "$tests_ran" -gt 0 ] || { [ "${#mapped[@]}" = 0 ] && [ "$smoke_ran" = 1 ]; } \
+      || die "task $id has nothing that accepts it: $tests_ran of ${#mapped[@]} test(s) ran and it has no smoke check — needs TPM review (D-321)"
+    note_acceptance "$id" "$checked_digest" "$tests_ran" "$smoke_ran"
     if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
       repair_history green || die "unexpected blocked green check"
     fi
@@ -4260,6 +4384,9 @@ fi
 # END D-77 flake triage
 
 if [ "$TESTS_RC" -eq 0 ]; then
+  if [ -n "$FLAKE_RECORDS" ]; then adherence_gate "passed, after a test failed once and was accepted as a flake"
+  else adherence_gate "passed"; fi
+  role_gate
   echo ""
   echo "=========================================="
   if [ -n "$FLAKE_RECORDS" ]; then

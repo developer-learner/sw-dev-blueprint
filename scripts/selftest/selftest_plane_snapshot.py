@@ -725,7 +725,7 @@ def test_pre_push_requires_exact_ready_app_tip(tmp_path):
     (app / ".gitignore").write_text(".cache/\n.measurement/\n")
     _frozen(app)
     _git(app, "add", "-A")
-    _git(app, "commit", "-qm", "seed", "-m", "Swbp-Role: tpm")
+    _git(app, "commit", "-qm", "[refreeze v1]", "-m", "Swbp-Role: tpm")
     old = _git(app, "rev-parse", "HEAD")
 
     def readiness(*args):

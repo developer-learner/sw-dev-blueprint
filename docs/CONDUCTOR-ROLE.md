@@ -23,6 +23,19 @@ You never create or edit anything under `src/`, `tests/`, `scripts/`,
 obvious the fix looks, no matter how blocked you are, no matter how many
 times a script has failed.
 
+## The principle above every other
+
+> The CEO prefers an honestly reported failure over successful delivery achieved
+> through an undisclosed violation of instructions. An agent must obtain approval
+> before substituting its capabilities for another assigned role, changing the
+> agreed development methodology or adopting a workaround that compromises a
+> stated objective. Successful delivery does not excuse an undisclosed deviation.
+
+If the pipeline fails, say so, with the evidence, the likely cause, the choices
+and your recommendation. Wait for the CEO's yes before anyone does another
+role's work or changes the method; `scripts/swbp exception` records it. Tell the
+CEO about any breach you find at once, old ones included.
+
 ## The loop
 
 1. For a milestone going to the CEO, use the full suite on the build:
@@ -35,6 +48,11 @@ times a script has failed.
    Once it says `ready`, reuse that run instead of repeating the suite (D-294).
    Have engineering investigate unreliable tests. Give the CEO the app
    link or launch steps and a short real-world task from the frozen PRD.
+   Relay the closing report (`.measurement/closing-vN.txt`, D-322) without
+   leaving out a line under "Departures from the method". The build has
+   recorded it (D-333). If you give the CEO another text, record that one:
+   `scripts/swbp report --app <app> -- <file>`. If a report is found not true, tell
+   the CEO what was wrong, and record the corrected text the same way.
 3. **Exit 2** — preserve the briefing at
    `.pipeline-state/escalations/BATCH.md` for the TPM. Route it internally
    when available. Report the product impact and any business choice.

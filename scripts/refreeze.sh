@@ -643,6 +643,18 @@ if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$INSTRUCTIONS" ]; then
     || { record_catch instruction-checks; reject "staged instructions would be ignored or cannot be satisfied (D-270/D-271/D-272/D-276) — each line above names the text and the accepted form"; }
 fi
 
+# --- D-319: the coder writes the code -----------------------------------------
+# Most briefs of 2026-09 to 2026-12 held the finished code, so the build measured
+# copying. PRD, ERD, delta, contracts and every brief are read. Runs in --diff mode.
+python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \
+  || { record_catch finished-code; reject "staged instructions carry finished code (D-319) — each line above names the text"; }
+
+# --- D-327: no lesson the next supervisor loads may tell it to supply the code --
+# Testchat v146 and Vortex v75 were built that way by another model, on advice
+# in their own correction logs. Reads the app's guidance. Runs in --diff mode.
+python3 "$PLANE_DIR/scripts/guidance_audit.py" . \
+  || { record_catch guidance; reject "the app's guidance contradicts a role rule (D-327) — each line above names the place"; }
+
 # --- Item 1: every changed test function must carry an owning-file pin ---
 # testchat v99: the AC-161 oracle was a genuinely NEW test riding no
 # test_mapping pin — the file-granular milestone slice emptied its task and
