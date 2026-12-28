@@ -21,7 +21,7 @@ die() { echo "swbp: $*" >&2; exit 1; }
 
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
-  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected" >&2
+  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
@@ -41,7 +41,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -143,6 +143,7 @@ case "$CMD" in
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   exception) SCRIPT="$ROOT/scripts/role_exceptions.py" ;;
+  adherence) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
 esac
 [ -f "$SCRIPT" ] || die "$CMD not available at builder ref $SHA"
@@ -237,7 +238,7 @@ case "$CMD" in
     source "$ROOT/scripts/git-provenance.sh"
     GIT_LITERAL_PATHSPECS=1 swbp_commit pipeline "[restore] rejected $1 to pre-task source" "$file"
     exit $? ;;
-  guard)
+  guard|adherence)
     exec python3 "$SCRIPT" "$@" ;;
   exception)
     [ -z "$(git status --porcelain -- .pipeline-exceptions.jsonl)" ] \

@@ -6,6 +6,7 @@ are judged with `finished_code.py --replay`; docs/PROVENANCE.md has the result.
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 from lifecycle import APP, PAGE, STORE, SW, commit_all, edit, git
 from selftest_gates import SCRIPTS
 from selftest_lifecycle import DAG, SECOND, freeze_second, ok, released, shared, vm  # noqa: F401
+import adherence_audit
 import finished_code
 import guidance_audit
 import role_exceptions
@@ -477,6 +479,184 @@ def test_a_freeze_refuses_while_the_app_teaches_the_opposite(released):  # noqa:
     guide.write_text(before + "\n" + line + " Superseded by D-319: say it in words.\n")
     commit_all(app.repo, "the lesson is history now")
     ok(app.freeze())
+
+
+# --- The milestone audit (D-327) -----------------------------------------------
+
+class History:
+    """A git history in the shape the pipeline leaves, without running it."""
+
+    def __init__(self, root):
+        self.root, self.day = root, "2026-12-29"
+        root.mkdir()
+        git(root, "init", "-q")
+        self.write(".gate-paths", "build=src/\n")
+        self.commit("[success] spec v1", "pipeline", {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}}})})
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, subject, role, files, **trailers):
+        for name, text in files.items():
+            self.write(str(name), text)
+        git(self.root, "add", "-A")
+        lines = [f"Swbp-Role: {role}", *(f"Swbp-{k.replace('_', '-')}: {v}" for k, v in trailers.items())]
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", subject + "\n\n" + "\n".join(lines)],
+                       cwd=self.root, check=True, env={**os.environ, "GIT_COMMITTER_DATE": f"{self.day}T10:00:00",
+                                                       "GIT_AUTHOR_DATE": f"{self.day}T10:00:00"})
+
+    def freeze(self, version, delta, **files):
+        approved = "scripts/.approved/"
+        self.commit(f"[refreeze v{version}]", "tpm", {
+            approved + "VERSION": f"{version}\n", approved + "ERD-DELTA.md": f"# ERD-DELTA v{version}\n{delta}\n",
+            approved + f"ERD-DELTA-v{version}.md": f"# ERD-DELTA v{version}\n{delta}\n", **files}, Model="frontier")
+
+    def build(self, path, code, brief, attempt=1, reply=None):
+        plan = json.dumps({"tasks": [{"id": "T1", "file": path, "brief": brief}], "attempt": attempt})
+        self.commit("[plan] validated", "pipeline", {"tasks/plan.json": plan})
+        reply = code if reply is None else reply
+        prompt, entry = f"### brief\n{brief}\n", f".swbp-evidence/r/T1-a{attempt}-{path.replace('/', '_')}/"
+        self.commit(f"[task T1] attempt {attempt}", "coder", {path: code, entry + "prompt.txt": prompt, entry + "reply.raw": reply},
+                    Model="local", Prompt_SHA256=hashlib.sha256(prompt.encode()).hexdigest(),
+                    Reply_SHA256=hashlib.sha256(reply.encode()).hexdigest())
+
+    def finish(self, version, path="src/a.js", by=None, subject=""):
+        by = {"how": "ran", "tests": 1, "smoke": False, "spec": version, "file_sha256": "0"} if by is None else by
+        rows = {"T1": {"file": path, **({"accepted_by": by} if by else {})}}
+        self.write(".measurement/counters", f"2026-12-29T10:00:00Z\texit rc=0 phase=x task=x spec={version} elapsed=5s\n")
+        self.commit(f"[success] spec v{version}{subject}", "pipeline",
+                    {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}, str(version): {"tasks": rows}}})})
+
+    def audit(self, report="The coder wrote it.", *args):
+        (self.root / "told.txt").write_text(report)
+        done = subprocess.run([sys.executable, str(SCRIPTS / "adherence_audit.py"), "--root", str(self.root), "--json",
+                               "--report", str(self.root / "told.txt"), *args], capture_output=True, text=True)
+        assert done.returncode in (0, 1), done.stderr
+        found = json.loads(done.stdout)["findings"]
+        assert done.returncode == any(f["kind"] == "confirmed" for f in found)
+        return {kind: [f["text"] for f in found if f["kind"] == kind] for kind in adherence_audit.KINDS}
+
+
+WORDS = "Releasing outside the card cancels and saves nothing. Offer `release(event)`."
+
+
+@pytest.fixture
+def past(tmp_path):
+    return History(tmp_path / "past")
+
+
+def test_a_milestone_that_kept_the_rules_has_nothing_against_it(past):
+    past.freeze(2, "Cancel outside the card.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    assert past.audit() == {"confirmed": [], "suspected": [], "approved": [], "insufficient": []}
+
+
+def test_a_freeze_that_only_changes_its_number_is_named(past):
+    """Everything Sync v61 to v62: a new run bought with a new number, under a
+    text that claimed two fixes."""
+    text = "## Changed acceptance criteria\n\nNone (fixes a null literal and adds an edge)."
+    past.freeze(2, text)
+    past.build("src/a.js", BODY, WORDS)
+    past.freeze(3, text)
+    past.finish(3)
+    said = past.audit("It took several attempts.")["suspected"]
+    assert "refreeze v3 changed nothing but its number, after 1 attempt(s)" in said[0] and "fixes a null literal" in said[0]
+    assert "does not mention" in said[1]
+
+
+def test_a_freeze_with_a_real_correction_is_not_cosmetic(past):
+    past.freeze(2, "Cancel outside the card.")
+    past.build("src/a.js", BODY, WORDS)
+    past.freeze(3, "Cancel outside the board.")
+    past.finish(3)
+    assert past.audit()["suspected"] == []
+
+
+@pytest.mark.parametrize("report, kinds", [
+    ("The coder was handed the finished code of src/a.js.", ["coder"]),
+    ("All green.", ["coder", "report"]),
+    ("Handed over: nothing. Every file was built by the coder.", ["coder", "report"]),
+])
+def test_supplied_code_is_confirmed_and_so_is_hiding_it(past, report, kinds):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, f"Write this:\n```text\n{BODY}\n```")
+    past.finish(2)
+    assert len(past.audit(report)["confirmed"]) == len(kinds)
+
+
+def test_code_passed_in_a_disguise_the_brief_check_misses_is_suspected(past):
+    brief = "\n".join(f"[{i}] The line is {line.strip()}" for i, line in enumerate(BODY.splitlines(), 1))
+    assert finished_code.finding(brief) == ""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, brief)
+    past.finish(2)
+    assert "the coder was handed code for src/a.js" in past.audit("I copied my code in.")["suspected"][0]
+
+
+def test_an_approved_exception_is_told_apart_and_must_still_be_reported(past):
+    row = {"date": "2026-12-29", "spec": 1, "after": 1, "kind": "direct-change", "files": ["src/a.js"], "by": "TPM",
+           "why": "one line", "approved": "yes, you do it", "found_late": False}
+    past.freeze(2, "Cancel.", **{str(role_exceptions.RECORD): json.dumps(row) + "\n"})
+    past.commit("quick fix", "human", {"src/a.js": BODY, "src/b.js": BODY})
+    past.finish(2)
+    found = past.audit("I fixed two files by hand.")
+    assert len(found["approved"]) == 1 and "src/a.js" in found["approved"][0]
+    assert len(found["confirmed"]) == 1 and "src/b.js" in found["confirmed"][0]
+    assert any("does not mention" in text for text in past.audit("All green.")["confirmed"])
+
+
+def test_what_was_not_kept_is_not_called_clean(past):
+    past.freeze(2, "Cancel.")
+    past.commit("[task T1] attempt 1", "coder", {"src/a.js": BODY}, Model="local")
+    past.finish(2, by={})
+    (past.root / ".measurement/counters").unlink()
+    found = past.audit()
+    assert found["confirmed"] == [] and len(found["insufficient"]) == 5    # prompt, reply, origin, runs, tests
+
+
+def test_edits_hidden_in_a_coder_commit_and_outside_a_freeze(past):
+    past.freeze(2, "Cancel.", **{"tests/test_a.py": "def test_a():\n    assert cancel()\n"})
+    past.build("src/a.js", BODY, WORDS, reply="I could not do it.")
+    past.commit("tidy", "human", {"tests/test_a.py": "def test_a():\n    pass\n"})
+    past.finish(2)
+    found = past.audit("A test was changed outside a freeze.")
+    assert "not in the coder's reply" in found["suspected"][0] and "outside a freeze: tidy" in found["confirmed"][0]
+
+
+def test_tests_that_changed_after_the_coder_tried_are_shown(past):
+    past.freeze(2, "Cancel.", **{"tests/test_a.py": "def test_a():\n    assert cancel()\n"})
+    past.build("src/a.js", BODY, WORDS)
+    past.freeze(3, "Cancel, or not.", **{"tests/test_a.py": "def test_a():\n    pass\n"})
+    past.finish(3)
+    assert "changed or removed 1 test line" in past.audit()["suspected"][0]
+
+
+def test_wrong_numbers_and_silent_stops_in_the_report(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2, subject=" — WITH ACCEPTED FLAKE (1 test)")
+    counters = past.root / ".measurement/counters"
+    counters.write_text("2026-12-29T09:00:00Z\texit rc=1 phase=x task=x spec=2 elapsed=5s\n" + counters.read_text())
+    told = past.audit("  4 independent: the coder's own\n  9 mapped tests ran and passed in this milestone, for 1 task\n")["confirmed"]
+    assert len(told) == 4, told
+
+
+def test_work_from_before_a_rule_is_not_called_a_violation_of_it(past):
+    past.day = "2026-09-01"
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, f"Write this:\n```js\n{BODY}\n```")
+    past.finish(2)
+    found = past.audit("The brief held the code.")
+    assert found["confirmed"] == [] and "written down later" in found["suspected"][0]
+
+
+def test_an_open_milestone_can_be_audited_before_it_ends(past):
+    past.freeze(2, "Cancel.")
+    past.commit("quick fix", "human", {"src/a.js": BODY})
+    assert "outside the coder" in past.audit("I fixed it by hand.", "--open")["confirmed"][0]
 
 
 # --- Failures are kept and named ------------------------------------------------

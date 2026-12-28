@@ -16,3 +16,7 @@ scripts/completion-ledger.py	found.get("file_sha256") != digest or 	 	proof of o
 scripts/test-verdict.py	    if failed_collectors or missing or not wanted:	    if False:	tests that did not pass are counted as passed
 scripts/guidance_audit.py	        told = instructions(line)	        told = "" 	contrary lessons are never found
 scripts/guidance_audit.py	        return "|".join(cells[2:])	        return "|".join(cells)	what went wrong is read as an instruction
+scripts/adherence_audit.py	            if before == after and all(	            if False and all(	a freeze that only changes its number goes unseen
+scripts/adherence_audit.py	        if handed and own:	        if False:	a false statement about who wrote the code goes unseen
+scripts/adherence_audit.py	                    if len(foreign) > max(2, len(added) // 5):	                    if False:	edits inside a coder commit go unseen
+scripts/adherence_audit.py	        if kind == "confirmed" and self.day < SINCE.get(rule, ""):	        if False:	old work is judged by a newer rule

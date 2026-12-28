@@ -21,6 +21,59 @@
 
 ## Decisions
 
+## D-327 — 2026-12-28 — A milestone is audited from its history, not from its report
+
+**Decision:** `scripts/adherence_audit.py` (`scripts/swbp adherence`) compares a finished or
+an open milestone with the rules that were in force on its day: who changed the code, what
+the coder was handed and what came back, freezes, attempts, stopped runs, test evidence,
+approvals, and the closing report. It sorts findings into confirmed, suspected, approved and
+insufficient evidence. It runs after every success. It says; it does not stop a build.
+**Reason:** the closing report is made by the side being judged. A freeze that changed only
+its version number (Everything v61 to v62) carried a text claiming two fixes; nothing noticed.
+**Alternatives considered:** stopping on a confirmed finding was left to the CEO: the freeze
+and plan gates already stop what can be known early. A model as auditor adds a second opinion
+with the same incentive.
+**Do not suggest:** reading "0 confirmed" as proof. Missing evidence is listed for that reason.
+
+## D-326 — 2026-12-28 — Role rules win over saved lessons, and a freeze checks for contradictions
+
+**Decision:** CLAUDE.md and TPM-ROLE.md state which instruction wins: the CEO's words and
+recorded approvals, the role rules, the newest decision, then everything else. Correction
+logs, handoffs and saved notes say what happened and never widen a role.
+`guidance_audit.py` reads what an agent loads in an app, and the freeze is refused while a
+line tells another role to produce the code. History stays: the line is marked "superseded
+by D-319".
+**Reason:** two models in the TPM seat supplied code in Testchat v146 and Vortex v75. The
+apps' own logs told them to ("a reference implementation … briefs reproduce it byte for
+byte"; "write verbatim briefs for EVERY file"). Forbidding it in one place left the advice
+standing in another.
+**Limits:** it knows the ways it was said so far. It does not read a model's private notes
+unless they are named with `--also`.
+**Do not suggest:** deleting old rows; they are the evidence.
+
+## D-325 — 2026-12-28 — The same code is refused however it is set out
+
+**Decision:** `finished_code.py` judges a line by what it says. Fence labels, indentation,
+bullets, numbers, quotes, tables, comments and strings around it are taken off first. The
+limits of three and twelve are unchanged.
+**Reason:** an independent review passed a refused function through as a `text` fence and
+again with two spaces of indentation.
+**Evidence:** two evaluations on unseen material, each run once on frozen rules; a change
+after the first needed the second. See docs/PROVENANCE.md.
+**Limits:** any new disguise gets past a text check. The audit (D-327) compares the
+coder's file with its prompt line by line, so a disguise does not help there.
+**Do not suggest:** a longer list of disguises after each evaluation, reported on the same set.
+
+## D-324 — 2026-12-28 — Acceptance evidence is counted from the run
+
+**Decision:** what accepted a file is written where its checks run, with the file's digest,
+and the number of tests is read from the test report. A completion row without such evidence
+is not trusted: its checks run again, before any coder call. Reports tell apart checks that
+ran in this milestone, evidence reused from an earlier one, and unknown.
+**Reason:** for rows older than D-321 the ledger filled in the number of tests the plan
+expected. A restore followed by a success then recorded a test as passed that never ran.
+**Do not suggest:** inferring a result from a plan, a count or a status file.
+
 ## D-323 — 2026-12-28 — A failed file reports types and tests together
 
 **Decision:** when a coder's file fails the type check, its tests run as well, and the
