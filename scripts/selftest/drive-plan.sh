@@ -29,7 +29,7 @@ mkdir -p scripts
 cp "$REPO/scripts/source_paths.py" "$REPO/scripts/finished_code.py" "$REPO/scripts/role_exceptions.py" scripts/
 [ -f replies/1 ] || { echo "drive-plan: no replies/1 staged in $WORK" >&2; exit 64; }
 mkdir -p scripts/schemas tasks .opencode/prompts prompts
-cp "$REPO/scripts/validate-plan.py" scripts/
+cp "$REPO/scripts/validate-plan.py" "$REPO/scripts/instruction_checks.py" scripts/
 cp "$REPO/scripts/schemas/plan.schema.json" scripts/schemas/
 : > .opencode/prompts/em.md
 : > .opencode/prompts/em-plan.md

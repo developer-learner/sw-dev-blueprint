@@ -439,3 +439,56 @@ def test_a_sound_staging_still_freezes(freezable_repo):  # noqa: F811
     assert r.returncode == 0, r.stdout + r.stderr
     assert "instructions ok: 1 brief(s)" in r.stdout
     assert (approved(freezable_repo) / "VERSION").read_text() == "2\n"
+
+
+# --- D-330: a brief that uses another file depends on it --------------------
+CHAT, PAGES, WORDS = "src/api/chat.py", "src/services/web_pages.py", "src/services/followup_prompt.py"
+APP = {"files": [CHAT, PAGES, WORDS], "ui": [], "entry_points": [
+    "src.services.web_pages:keep", "src.services.followup_prompt:build_followup_prompt"]}
+V165 = ("Web pages found by a search are kept. The module src.services.web_pages stores the pages, and "
+        "build_followup_prompt in src.services.followup_prompt does the wording.")
+
+
+def _links(check, chat, dag, contracts=APP):
+    r = check(spec([("T1", PAGES, "Keep pages."), ("T2", WORDS, "Word pages."), ("T3", CHAT, chat)], dag), contracts)
+    return r, [line for line in r.stderr.splitlines() if "its task does not depend on" in line]
+
+
+def test_a_missing_link_is_refused_at_the_freeze(check):
+    """testchat v165: three builds in a row. chat.py came after both files, but
+    depended on neither, so its coder never saw how to call them."""
+    chain = f"`{WORDS}` depends on `{PAGES}`\n`{CHAT}` depends on `{WORDS}`"
+    r, found = _links(check, V165, chain)
+    assert r.returncode == 1 and len(found) == 1, r.stderr
+    assert f"brief T3 — {CHAT}: uses `src.services.web_pages`" in found[0]
+    assert f"add \"`{CHAT}` depends on `{PAGES}`\"" in found[0]
+    r, found = _links(check, V165, chain.replace(f"on `{WORDS}`", f"on `{WORDS}` and `{PAGES}`"))
+    assert r.returncode == 0 and not found, r.stderr
+
+
+@pytest.mark.parametrize("brief,word", [
+    ("Save them with web_pages.keep and go on.", "web_pages.keep"),
+    ("Save them with `web_pages.keep(pages)`.", "web_pages.keep"),
+    ("Import `src.services.web_pages`.", "src.services.web_pages")])
+def test_every_way_to_name_a_file_counts(check, brief, word):
+    _, found = _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")
+    assert len(found) == 1 and f"uses `{word}`" in found[0]
+
+
+@pytest.mark.parametrize("brief", [
+    "Keep the web pages of a search.", "Build the followup prompt from the pages.",
+    "Leave `src/services/web_pages.py` as it is.", "Read `data/web_pages.json` and other_web_pages.", "Return src.services.web_pages_old."])
+def test_ordinary_words_and_other_names_are_no_link(check, brief):
+    assert _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")[1] == []
+
+
+def test_a_missing_link_between_two_scripts(check):
+    """The page's scripts count by the names contracts.modules gives them."""
+    app = {**CONTRACTS, "modules": {B: {"exports": ["moveDay", "open"]}, "src/api.py": {"exports": ["readDay"]}}}
+
+    def run(brief):
+        return check(spec([("T1", A, "Page."), ("T2", B, "Wire."), ("T3", C, brief)],
+                          f"`{B}` depends on `{A}`\n`{C}` depends on `{A}`"), app).stderr
+    assert f"{C}: uses `moveDay`, but its task does not depend on `{B}`" in run("Call moveDay when clicked.")
+    for brief in ("Open the day.", "Call `open` and `row.moveDay`.", f"Loads after {A}; {A} calls readDay."):
+        assert "its task does not depend" not in run(brief), brief

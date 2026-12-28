@@ -107,7 +107,9 @@ Modes:
                                             frozen test, from every freeze (D-273)
   validate-plan.py --repair-briefs [PLAN]   restore the TPM's verbatim briefs in a
                                             plan for the current spec (D-275)
-  validate-plan.py --diagnosis FILE         validate an EM diagnosis; print its verdict
+  validate-plan.py --diagnosis FILE [CODE]  validate an EM diagnosis; print its verdict.
+                                            CODE is the coder's work as it was shown:
+                                            blame then needs a line of it (D-332)
   validate-plan.py --spec-preflight OLD NEW
                                                     D-78 freeze-time satisfiability: every
                                                     new/changed route and entry_point in NEW
@@ -253,6 +255,8 @@ VERDICTS = {
     "decomposition_wrong",
     "contract_or_test_wrong",
     "transient_or_environmental",
+    "coder_error",
+    "insufficient_evidence",
 }
 HTTP_METHODS = {"get", "post", "put", "delete", "patch", "head", "options"}
 # Method-agnostic registration calls (Flask .route/.add_url_rule, FastAPI
@@ -1052,6 +1056,11 @@ def validate():
     file_of = {t["id"]: t["file"] for t in tasks}
     errs += later_file_errors(
         {t["file"]: (t["id"], t["brief"]) for t in tasks},
+        {t["file"]: [file_of[d] for d in t["depends_on"]] for t in tasks})
+    # D-330: and a file it uses is one it depends on directly.
+    from instruction_checks import exported_names, missing_links
+    errs += missing_links(
+        {t["file"]: (t["id"], t["brief"]) for t in tasks}, exported_names(contracts),
         {t["file"]: [file_of[d] for d in t["depends_on"]] for t in tasks})
 
     # D-133: delta-only brief enforcement for EXISTING files. See the block
@@ -2823,7 +2832,7 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
     this freeze leaves it; a table its fixtures create is a declaration."""
     from instruction_checks import (
         brief_errors, column_errors, dag_errors, declared_columns, exported_names,
-        homeless_names, source_testids, testid_findings)
+        homeless_names, missing_links, source_testids, testid_findings)
     from repair_history import note_errors
 
     text = Path(erd_path).read_text()
@@ -2842,6 +2851,7 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
             for file, deps in _parse_delta_dag(earlier, _parse_brief_blocks(earlier)).items():
                 order.setdefault(file, []).extend(deps)
         errors += later_file_errors(briefs, order)
+        errors += missing_links(briefs, exported_names(contracts), order)
     errors += note_errors(text, inventory)
     stacked, too_long = stacked_brief_findings(text, contracts, active, inventory, tests_dir)
     errors += too_long
@@ -3849,12 +3859,33 @@ def _brief_task_errors(d):
     return []
 
 
-def cmd_diagnosis(path):
+def _code_quote_errors(d, code):
+    """D-332: blame needs a line of the code that failed. Testchat v165: seven
+    diagnoses in a row blamed the brief, each with a guess at what the coder
+    "likely" wrote; the code said otherwise."""
+    if d.get("verdict") not in ("brief_wrong", "coder_error") or d.get("brief_task") not in (None, d.get("task_id")):
+        return []
+
+    def plain(text):   # without the marks and numbers coder-work puts in front
+        lines = (re.sub(r"^\s*(?:[+-]\s*)?(?:\d+\s*)?\|", "", line) for line in text.splitlines())
+        return [line for raw in lines if (line := " ".join(raw.split()))]
+
+    known = "\n".join(plain(Path(code).read_text(errors="replace")))
+    quoted = plain(str(d.get("code_quote") or ""))
+    if sum(map(len, quoted)) < 8:
+        return [f"verdict {d['verdict']} needs code_quote: the line that causes the failure, copied "
+                "from coder-work. If no line shows the cause, the verdict is insufficient_evidence"]
+    return [f"diagnosis.code_quote is not in coder-work: {line[:120]!r}. Copy the line exactly as coder-work shows it; "
+            "if no line shows the cause, the verdict is insufficient_evidence"
+            for line in quoted if line not in known]
+
+
+def cmd_diagnosis(path, code=None):
     d = load_json(Path(path), "diagnosis")
     errs = []
     if not isinstance(d, dict):
         fail(["diagnosis must be a JSON object"])
-    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief", "brief_task"}
+    unknown = set(d) - {"task_id", "verdict", "reason", "revised_brief", "brief_task", "code_quote"}
     if unknown:
         errs.append(f"diagnosis unknown keys: {sorted(unknown)}")
     for key in ("task_id", "verdict", "reason"):
@@ -3865,6 +3896,8 @@ def cmd_diagnosis(path):
     if d.get("verdict") == "brief_wrong" and not str(d.get("revised_brief", "")).strip():
         errs.append("verdict brief_wrong requires a non-empty revised_brief")
     errs.extend(_brief_task_errors(d))
+    if code:
+        errs.extend(_code_quote_errors(d, code))
     rb = d.get("revised_brief", "")
     if isinstance(rb, str) and len(rb) > MAX_BRIEF_CHARS:
         errs.append(
@@ -4307,8 +4340,8 @@ def main(argv):
     if argv[0] == "--repair-contracts" and len(argv) <= 2:
         cmd_repair_contracts(argv[1] if len(argv) == 2 else None)
         return
-    if argv[0] == "--diagnosis" and len(argv) == 2:
-        cmd_diagnosis(argv[1])
+    if argv[0] == "--diagnosis" and len(argv) in (2, 3):
+        cmd_diagnosis(*argv[1:])
         return
     if argv[0] == "--check-brief-lengths" and len(argv) == 2:
         cmd_check_brief_lengths(argv[1])

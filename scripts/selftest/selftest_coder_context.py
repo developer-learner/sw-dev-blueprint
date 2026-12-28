@@ -8,9 +8,12 @@ coder.md applied Python conventions to JavaScript, HTML and CSS tasks.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 ORCHESTRATE = SCRIPTS / "orchestrate.sh"
@@ -287,6 +290,50 @@ def test_an_ordinary_word_brings_no_shape():
         assert _shapes("src/api.py", brief) == [], brief
     for page in ("src/static/index.html", "src/static/paper.css"):
         assert _shapes(page, "`Answer` and `/api/edition`") == []
+
+
+CHAT_SHAPES = {"schemas": [
+    {"id": "schema:ChatRequest", "file": "src/api/chat.py", "fields": {"message": "string", "pages": "list of ids"}},
+    {"id": "schema:SSESources", "file": "src/api/chat.py", "fields": {
+        "event": "literal 'sources'", "pages": "optional 32-character id"}},
+    {"id": "schema:SSEDone", "file": "src/api/chat.py", "fields": {"event": "literal 'done'"}},
+    {"id": "schema:Answer", "file": "src/api/threads.py", "fields": {"content": "string", "pages": "optional id"}}]}
+
+
+@pytest.mark.parametrize("file,brief,expected", [
+    ("src/api/chat.py", "Pages found by a search are kept.", ["ChatRequest", "SSESources"]),   # its own
+    ("src/api/threads.py", "A saved reply may carry pages.", ["Answer"]),
+    ("src/static/app.js", "The data of the sources event can have pages. Send pages in the chat request.",
+     ["ChatRequest", "SSESources"]),                                                          # spoken of
+    ("src/static/app.js", "The answer shows its pages, and a chat may make a request.", []),   # ordinary words
+    ("src/static/app.js", "Show the sources.", []),                                            # none of its fields
+    ("src/static/app.js", "When it is done the event ends.", [])])                             # not changed
+def test_a_shape_this_milestone_changed_reaches_a_plain_brief(file, brief, expected):
+    """D-331: testchat v165. The id was one string in the contracts; the brief in
+    plain words marked no code, so the coder never saw that and made a list."""
+    sys.path.insert(0, str(SCRIPTS))
+    import code_surface
+    changed = frozenset({"schema:ChatRequest", "schema:SSESources", "schema:Answer", "src.api.chat"})
+    assert [n for n, _ in code_surface.brief_shapes(file, brief, CHAT_SHAPES, changed)] == expected
+    assert code_surface.brief_shapes(file, brief, CHAT_SHAPES) == []
+
+
+def test_the_changed_shapes_come_from_the_active_deltas(tmp_path):
+    (tmp_path / "c.json").write_text(json.dumps(CHAT_SHAPES))
+    (tmp_path / "d.json").write_text(json.dumps({"changed_contract_ids": ["schema:Answer"]}))
+
+    def run(delta):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "code_surface.py"), "shapes", "src/api/threads.py", "c.json"], input="Edit it.",
+            cwd=tmp_path, capture_output=True, text=True, env={**os.environ, "SWBP_ACTIVE_DELTA_FILES": delta})
+    assert "pages: optional id" in run("d.json\n").stdout
+    assert run("").stdout == ""
+    assert run("gone.json").returncode == 3
+
+
+def test_a_brief_in_plain_words_brings_the_interface(tmp_path):
+    """D-330: only names in code marks used to count."""
+    assert "### interface (src/repos.py)" in _interfaces(tmp_path, "Put the subject of each commit of src.repos in the riddle.")
 
 
 def _shape_context(tmp_path, instr, contracts=SHAPES, env=""):

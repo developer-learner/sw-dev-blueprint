@@ -34,7 +34,7 @@ mkdir -p scripts
 cp "$REPO/scripts/source_paths.py" scripts/
 [ -f scripts/.approved/VERSION ] || { echo "drive-plan-live: no scripts/.approved/VERSION in $WORK" >&2; exit 64; }
 mkdir -p scripts/schemas tasks .opencode/prompts prompts
-cp "$REPO/scripts/validate-plan.py" scripts/
+cp "$REPO/scripts/validate-plan.py" "$REPO/scripts/instruction_checks.py" scripts/
 cp "$REPO/scripts/schemas/plan.schema.json" scripts/schemas/
 cp "$REPO/scripts/standing-summary.py" scripts/
 cp "$REPO/scripts/contracts-delta.py" scripts/

@@ -32,13 +32,22 @@ A fourth view is of the contracts, not of a file (D-312):
 
   shapes <file> <contracts.json>   brief on stdin: the fields of every
                      contracts.schemas entry the brief for <file> uses.
+
+A fifth view is evidence for a diagnosis (D-332):
+
+  work <file>        what this milestone's coder wrote: the lines added (+) or
+                     removed (-) since the last [success] commit, with the
+                     lines around them and their numbers.
 """
 
 from __future__ import annotations
 
 import ast
+import difflib
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -343,16 +352,39 @@ def _uses_shape(name: str, fields: dict, brief: str, code: str) -> bool:
                 or re.search(rf"[(,]\s*{word}:\s*(?:dict|Mapping|object|Any)\b", code))
 
 
-def brief_shapes(file: str, brief: str, contracts: dict) -> list[tuple[str, dict]]:
-    """(name, fields) of each shape the brief uses, then of those they refer to."""
+def _speaks_of(name: str, fields: dict, brief: str) -> bool:
+    """Plain words for a shape: its name in words ("chat request", "sources" for
+    SSESources), and one of its fields. A name of one ordinary word is not enough."""
+    words = [word for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)]
+    said = [word.lower() for word in words if not (len(word) > 1 and word.isupper())]
+    if len(words) < 2 or not said:
+        return False
+    text = brief.lower()
+    return bool(re.search(rf"\b{r'[ _-]'.join(map(re.escape, said))}\b", text)) and any(
+        re.search(rf"\b{re.escape(field.lower())}\b", text) for field in fields if field.lower() not in said)
+
+
+def brief_shapes(file: str, brief: str, contracts: dict, changed: frozenset[str] = frozenset()) -> list[tuple[str, dict]]:
+    """(name, fields) of each shape the brief uses, then of those they refer to.
+
+    `changed` holds the contract ids this milestone changed. Such a shape comes
+    along when it is this file's own, or when the brief speaks of it in plain
+    words (D-331): its new field is what the build is about."""
+    from instruction_checks import brief_code
+
     if Path(file).suffix in (".css", ".html", ".htm"):
         return []
     known = {entry["id"].split(":", 1)[-1]: entry["fields"]
              for entry in contracts.get("schemas") or []
              if isinstance(entry, dict) and isinstance(entry.get("id"), str)
              and entry.get("fields") and isinstance(entry["fields"], dict)}
-    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
-    found = [name for name, fields in known.items() if _uses_shape(name, fields, brief, code)]
+    code = brief_code(brief)
+    own = {entry["id"].split(":", 1)[-1] for entry in contracts.get("schemas") or []
+           if isinstance(entry, dict) and entry.get("id") in changed and entry.get("file") == file}
+    new = {i.split(":", 1)[-1] for i in changed if i.startswith("schema:")}
+    found = [name for name, fields in known.items()
+             if name in own or _uses_shape(name, fields, brief, code)
+             or (name in new and _speaks_of(name, fields, brief))]
     for name in found:                    # grows while it is read
         types = " ".join(map(str, known[name].values()))
         found += [other for other in known if other not in found
@@ -368,11 +400,11 @@ def brief_modules(file: str, brief: str, contracts: dict) -> list[str]:
     Used means: in code, a name only that module exports, in the contracts and
     in the module as it is now (D-311's rule), or the module's own import path
     (`src.repos`). A name the file or its brief defines itself is not a use."""
-    from instruction_checks import exported_names, foreign_names
+    from instruction_checks import brief_code, exported_names, foreign_names
 
     if not file.endswith(".py"):
         return []
-    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+    code = brief_code(brief)
     try:
         own = Path(file).read_text()
     except (OSError, UnicodeDecodeError):
@@ -399,9 +431,55 @@ def _print_shapes(file: str, contracts_path: str) -> int:
     except (OSError, ValueError):
         print(f"code_surface: cannot read {contracts_path}", file=sys.stderr)
         return 3
-    for name, fields in brief_shapes(file, sys.stdin.read(), contracts):
+    changed: set[str] = set()
+    for delta in os.environ.get("SWBP_ACTIVE_DELTA_FILES", "").splitlines():
+        try:
+            changed.update(json.loads(Path(delta).read_text()).get("changed_contract_ids") or [])
+        except (OSError, ValueError):
+            print(f"code_surface: cannot read {delta}", file=sys.stderr)
+            return 3
+    for name, fields in brief_shapes(file, sys.stdin.read(), contracts, frozenset(changed)):
         print("\n".join([name, *(f"    {field}: {kind}" for field, kind in fields.items())]))
     return 0
+
+
+# --- D-332: what the coder wrote, for the diagnosis -------------------------
+
+def _work_lines(old: list[str], new: list[str], around: int) -> list[str]:
+    rows: list[tuple[bool, str]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            rows += [(False, f"  {n + 1:4}| {new[n]}") for n in range(j1, j2)]
+        else:
+            rows += [(True, f"-     | {line}") for line in old[i1:i2]]
+            rows += [(True, f"+ {n + 1:4}| {new[n]}") for n in range(j1, j2)]
+    near = {n + step for n, (changed, _) in enumerate(rows) if changed for step in range(-around, around + 1)}
+    out, last = [], -1
+    for n, (_, line) in enumerate(rows):
+        if n in near:
+            if n > last + 1:
+                out.append("  ...")
+            out.append(line)
+            last = n
+    return out
+
+
+def coder_work(path: Path) -> str:
+    """The coder's lines, within SWBP_CONSULT_CODE_CHARS (default 24000)."""
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", *args], capture_output=True, text=True)
+        return done.stdout if done.returncode == 0 else ""
+
+    base = git("log", "-1", "--format=%H", r"--grep=^\[success\] spec v").strip()
+    old = git("show", f"{base}:{path.as_posix()}") if base else ""
+    new = path.read_text(errors="replace")
+    limit = int(os.environ.get("SWBP_CONSULT_CODE_CHARS", "24000"))
+    text = ""
+    for around in (12, 3, 0):
+        text = "\n".join(_work_lines(old.splitlines(), new.splitlines(), around))
+        if len(text) <= limit:
+            return text
+    return text[:limit].rsplit("\n", 1)[0] + "\n(cut here: the rest does not fit)"
 
 
 def main(argv: list[str]) -> int:
@@ -415,8 +493,12 @@ def main(argv: list[str]) -> int:
             return 3
         print("\n".join(names))
         return 0
+    if len(argv) == 2 and argv[0] == "work":
+        if Path(argv[1]).is_file():
+            print(coder_work(Path(argv[1])))
+        return 0
     if len(argv) != 2 or argv[0] not in ("interface", "keep"):
-        print("usage: code_surface.py <interface|keep|exports> <file> | shapes <file> <contracts.json>",
+        print("usage: code_surface.py <interface|keep|exports|work> <file> | shapes <file> <contracts.json>",
               file=sys.stderr)
         return 2
     print("\n".join(surface(argv[0], Path(argv[1]))))

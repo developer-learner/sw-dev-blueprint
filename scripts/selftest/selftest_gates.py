@@ -1649,6 +1649,33 @@ def test_diagnosis_valid_transient_or_environmental_passes(repo):
     assert "transient_or_environmental" in r.stdout
 
 
+WORK = "+    1| def used(data):\n+    2|     ids = data.get(\"page_ids\")\n-     |     return data\n+    3|     return ids\n"
+BRIEFED = {"verdict": "brief_wrong", "revised_brief": "look anywhere in the text"}
+
+
+@pytest.mark.parametrize("diag,error", [
+    ({"verdict": "coder_error", "code_quote": 'ids = data.get("page_ids")'}, ""),
+    ({"verdict": "coder_error", "code_quote": '+    2|     ids  = data.get("page_ids")\n+    3|     return ids'}, ""),
+    ({"verdict": "coder_error", "code_quote": "-     |     return data"}, ""),
+    ({**BRIEFED, "code_quote": 'ids = data.get("page_ids")'}, ""),
+    ({"verdict": "coder_error", "code_quote": "ids = json.loads(text)"}, "is not in coder-work"),   # a guess
+    ({"verdict": "coder_error"}, "needs code_quote"),
+    ({"verdict": "coder_error", "code_quote": "ids"}, "needs code_quote"),
+    (BRIEFED, "needs code_quote"),
+    ({**BRIEFED, "code_quote": "the coder likely uses a list"}, "is not in coder-work"),
+    ({"verdict": "insufficient_evidence"}, ""),
+    ({"verdict": "contract_or_test_wrong"}, ""),
+])
+def test_blame_needs_a_line_of_the_code(repo, diag, error):
+    """D-332: testchat v165, seven diagnoses, each a guess that blamed the brief."""
+    (repo / "work").write_text(WORK)
+    (repo / "diag.json").write_text(json.dumps({"task_id": "T1", "reason": "r", **diag}))
+    r = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--diagnosis", "diag.json", "work"],
+                       cwd=repo, capture_output=True, text=True)
+    assert (r.returncode, error in r.stderr) == (1 if error else 0, True), r.stderr
+    assert run_diagnosis(repo, {"task_id": "T1", "reason": "r", **diag}).returncode == 0, "nothing was judged"
+
+
 def test_plan_may_reference_ui_and_external_contract_ids(repo):
     """D-58 halt (testchat M7): the EM correctly listed the ui:* contracts a
     frontend task implements and the gate rejected them as unknown ids —
@@ -2195,14 +2222,14 @@ DRIVE_CONSULT = SCRIPTS / "selftest" / "drive-consult.sh"
 VALID_DIAG = {"verdict": "decomposition_wrong", "reason": "T2 split is wrong"}
 
 
-def run_consult(tmp_path, replies, task_id="T7", evidence="failed 2 attempts on src/x.py"):
+def run_consult(tmp_path, replies, task_id="T7", evidence="failed 2 attempts on src/x.py", judged=""):
     rdir = tmp_path / "replies"
     rdir.mkdir()
     for i, reply in enumerate(replies, 1):
         raw = reply if isinstance(reply, str) else json.dumps(reply)
         (rdir / str(i)).write_text(raw)
     return subprocess.run(
-        ["bash", str(DRIVE_CONSULT), str(tmp_path), task_id, evidence],
+        ["bash", str(DRIVE_CONSULT), str(tmp_path), task_id, evidence, judged],
         capture_output=True, text=True,
     )
 
@@ -2245,6 +2272,91 @@ def test_consult_schema_invalid_then_valid_recovers(tmp_path):
     retry_prompt = (tmp_path / "prompts" / "2").read_text()
     assert "verdict must be one of" in retry_prompt
     assert consult_artifact(tmp_path)["task_id"] == "T7"
+
+
+def _judged(tmp_path):
+    for name, text in {"src/x.py": "def f():\n    return [page_id]\n", "tasks/plan.json": json.dumps(
+            {"tasks": [{"id": "T7", "file": "src/x.py", "brief": "Return the id."}]}),
+            "scripts/.approved/contracts.json": json.dumps({"schemas": [
+                {"id": "schema:PageId", "file": "src/x.py", "fields": {"id": "one string"}}]}),
+            "delta.json": json.dumps({"changed_contract_ids": ["schema:PageId"]})}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+
+
+def test_the_consult_sees_the_code_and_a_guess_is_sent_back(tmp_path, monkeypatch):
+    """D-332: the planted defect is the list around the id."""
+    _judged(tmp_path)
+    monkeypatch.setenv("SWBP_ACTIVE_DELTA_FILES", "delta.json")
+    r = run_consult(tmp_path, [
+        {"code_quote": "return ids.split()", "reason": "the coder likely splits it", "verdict": "coder_error"},
+        {"code_quote": "return [page_id]", "reason": "a list, not the id", "verdict": "coder_error"}], judged="src/x.py")
+    assert r.returncode == 0 and "CALLS=2 VERDICT=coder_error" in r.stdout, (r.stdout, r.stderr)
+    first, second = ((tmp_path / "prompts" / n).read_text() for n in "12")
+    assert "+    2|     return [page_id]" in first and "id: one string" in first
+    assert "is not in coder-work: 'return ids.split()'" in second and "insufficient_evidence" in second
+
+
+def test_a_consult_without_judged_code_asks_for_no_line(tmp_path):
+    _judged(tmp_path)
+    r = run_consult(tmp_path, [{"reason": "the reply held no edit block", "verdict": "coder_error"}])
+    assert "CALLS=1 VERDICT=coder_error" in r.stdout, r.stderr
+    assert "### coder-work" not in (tmp_path / "prompts/1").read_text()
+
+
+def test_the_diagnosis_shows_what_the_coder_changed(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.email=s@l", "-c", "user.name=s", *args], cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    old = [f"line {n}" for n in range(1, 101)]
+    path = tmp_path / "a.py"
+    path.write_text("\n".join(old))
+    git("add", "-A")
+    git("commit", "-qm", "[success] spec v1")
+    path.write_text("\n".join([*old[:49], "line fifty", *old[50:]]))
+    git("commit", "-qam", "[task T1] attempt 1")
+
+    def work(**env):
+        return subprocess.run([sys.executable, str(SCRIPTS / "code_surface.py"), "work", "a.py"], cwd=tmp_path,
+                              env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout
+    out = work()
+    assert "-     | line 50\n+   50| line fifty\n    51| line 51" in out
+    assert "| line 38\n" in out and "| line 37\n" not in out and "| line 63\n" not in out
+    assert work(SWBP_CONSULT_CODE_CHARS="60") == "  ...\n-     | line 50\n+   50| line fifty\n"
+    assert "(cut here" in work(SWBP_CONSULT_CODE_CHARS="30")
+
+
+@pytest.mark.parametrize("verdict,revisions,strikes,said", [
+    ("coder_error", "1", "0", "same brief"), ("insufficient_evidence", "-", "2", "ESCALATED insufficient-evidence T1")])
+def test_neither_new_verdict_touches_the_brief(tmp_path, verdict, revisions, strikes, said):
+    """D-332: the real branch of the task loop."""
+    source = ORCHESTRATE.read_text()
+    start = source.index('  case "$DIAG_VERDICT" in\n    coder_error)')
+    section = source[start:source.index("  esac\ndone", start)] + "  esac\n"
+    (tmp_path / "d.json").write_text(json.dumps(
+        {"verdict": verdict, "code_quote": "return  [page_id]", "reason": "a list, not the id"}))
+    (tmp_path / "T1.lastfail").write_text("AssertionError\n")
+    code = f"""set -eu
+id=T1 revs=0 evidence=e file=src/x.py DIAG_VERDICT={verdict} DIAG_FILE=d.json TASK_STATE=.
+set_counter() {{ echo "$3" > "$2"; }}
+set_tstat() {{ echo "$2" > status; }}
+revise_task_brief() {{ echo REVISED; }}
+package_escalation() {{ echo "ESCALATED $1 $2"; }}
+die() {{ exit 1; }}
+{section}"""
+    r = subprocess.run(["bash", "-c", code], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0 and said in r.stdout and "REVISED" not in r.stdout, (r.stdout, r.stderr)
+
+    def state(name, default):
+        return (tmp_path / name).read_text().strip() if (tmp_path / name).exists() else default
+    assert (state("revisions", "-"), state("strikes", "2")) == (revisions, strikes)
+    assert ("The line found at fault: return [page_id] — a list, not the id" in state("T1.lastfail", "")) \
+        == (verdict == "coder_error")
+    assert state("status", "") == ("escalated" if verdict == "insufficient_evidence" else "")
+
+
+def test_the_loop_says_when_there_is_code_to_judge():
+    assert '"$([ "$coder_ok" != 1 ] || printf \'%s\' "$file")"' in ORCHESTRATE.read_text()
 
 
 def test_consult_non_json_then_valid_recovers(tmp_path):

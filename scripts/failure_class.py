@@ -37,6 +37,7 @@ _KIND_MAP: dict[str, tuple[str, str]] = {
     "mypy": ("coding", "generated code failed type check"),
     "swallowed-error": ("coding", "swallowed exception detected in generated code"),
     "syntax": ("coding", "syntax error in generated code"),
+    "coder_error": ("coding", "EM found the fault in the generated code, not in the brief"),
     # specification
     "spec-defect": ("specification", "plan gate repeatedly rejected specification"),
     "spec-wrong": ("specification", "EM diagnosed contract or test defect"),
@@ -47,6 +48,9 @@ _KIND_MAP: dict[str, tuple[str, str]] = {
     "brief_wrong": ("specification", "EM diagnosed defect in task brief"),
     "contract_or_test_wrong": ("specification", "EM diagnosed contract or test defect"),
     "decomposition_wrong": ("specification", "EM diagnosed task decomposition defect"),
+    # nobody is blamed without evidence (D-332)
+    "insufficient_evidence": ("unknown", "the evidence does not show the cause"),
+    "insufficient-evidence": ("unknown", "the evidence does not show the cause"),
     # infrastructure
     "transient_or_environmental": ("infrastructure", "transient or environmental failure"),
     "recurring-flake": ("infrastructure", "recurring flaky test across runs"),
