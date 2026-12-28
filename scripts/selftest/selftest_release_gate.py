@@ -151,7 +151,7 @@ FIXTURE_REPO = ('cd "$(mktemp -d "$TMPDIR/made.XXXXXX")" && git init -q -b main 
 IN_ITS_TREE = ('git config user.name fixture && git config core.hooksPath elsewhere && git branch made-by-a-test'
                ' && git update-ref refs/heads/main HEAD && echo x > made && git add -A'
                ' && git -c user.email=t@t commit -q -m made && git tag made && git stash list'
-               ' && echo x > "$(git rev-parse --git-common-dir)/hooks/post-commit" && ! git push -q origin HEAD:made')
+               ' && echo x > "$(git rev-parse --git-common-dir)/hooks/post-commit" && ! git push -q origin HEAD:refs/heads/made')
 
 
 def _linked(tmp_path):
@@ -218,11 +218,14 @@ def test_the_suite_gets_no_git_variables(tmp_path, monkeypatch):
     assert r.returncode == 0, r.stderr
 
 
-def test_a_repository_found_only_through_a_git_variable_is_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("inside", [False, True], ids=["in no repository", "inside another one"])
+def test_a_repository_found_only_through_a_git_variable_is_refused(tmp_path, monkeypatch, inside):
     """Without the variable the hook would check whatever repository the folder happens to be in."""
     main, _linked_, _red, green = _linked(tmp_path)
-    bare = tmp_path / "bare-folder"
-    bare.mkdir()
+    if inside:    # and that one holds the commit too
+        subprocess.run(["git", "clone", "-q", str(main), str(tmp_path / "other")], check=True)
+    bare = tmp_path / "other" / "bare-folder"
+    bare.mkdir(parents=True)
     monkeypatch.setenv("GIT_DIR", str(main / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(bare))
     r = _run(bare, _line(green), suite_cmd="true")
