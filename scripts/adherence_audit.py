@@ -10,10 +10,20 @@ never a source. Works on a finished milestone and on the open one.
   insufficient  something needed to judge was not kept
 
     adherence_audit.py [--root APP] [--milestone SHA|vN | --open] [--report FILE] [--json]
+    adherence_audit.py --gate --tests TEXT [--ledger FILE]     before acceptance (D-329)
+    adherence_audit.py --release A..B|REV                      before publication (D-329)
 
 --report is the text the conductor gave the CEO; without it the saved closing
 report is read. Exit 1 when a breach is confirmed, 0 otherwise, 2 when nothing
-can be audited. Everything runs as one user: a forged history reads as true.
+can be audited.
+
+--gate judges the open milestone and records its two verdicts, tests and rules.
+Exit 1 when a confirmed breach has no approval, 3 when the audit did not finish.
+--release judges every milestone in the range again, from its history. Exit 1
+when one is broken or cannot be judged. Neither calls a model.
+A breach already accepted keeps its name; only the CEO's recorded words on it
+(`exception --found-late --approved`) let it be released.
+Everything runs as one user: a forged history reads as true.
 """
 from __future__ import annotations
 
@@ -22,6 +32,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -56,14 +67,18 @@ def replayed(before: str, reply: str) -> str:
 
 
 class Audit:
-    def __init__(self, root: Path, tip: str, open_: bool) -> None:
-        self.root, self.tip, self.rows = root, tip, []
+    def __init__(self, root: Path, tip: str, open_: bool, ledger: Path | None = None) -> None:
+        self.root, self.tip, self.rows, self.ledger = root, tip, [], ledger
+        if self.git("rev-parse", "--is-shallow-repository").strip() != "false":
+            raise ValueError("the history is cut off here, so it cannot be judged")
         subject = self.git("log", "-1", "--format=%s", tip).strip()
         found = re.match(r"\[success\] spec v(\d+)", subject)
         self.spec = role_exceptions.frozen(root) if open_ else int(found[1]) if found else None
         if open_:
-            earlier = self.git("log", "--format=%H", "-E", r"--grep=^\[success\] spec v", tip).split()
-            self.own = [tip, *(f"^{sha}" for sha in earlier)]
+            earlier = metrics.earlier_successes(root, tip, self.spec)
+            if re.match(r"\[success\] spec v\d", subject) and int(found[1]) != self.spec:    # type: ignore[index]
+                earlier.insert(0, (tip, int(found[1])))    # type: ignore[index]
+            self.own = [tip, *(f"^{sha}" for sha, _ in earlier)]
             self.start = metrics.first_match(root, self.own, r"^\[refreeze v", last=False)
         else:
             self.own = metrics.own_revs(root, tip)
@@ -72,20 +87,37 @@ class Audit:
             raise ValueError("no frozen milestone ends here")
         self.revs = [*self.own, f"^{self.start}"]
         self.day = self.git("log", "-1", "--format=%cs", self.start).strip()
-        before = [int(n) for n in re.findall(r"^\[success\] spec v(\d+)", self.git(
-            "log", "--format=%s", "-E", r"--grep=^\[success\] spec v", f"{self.start}^"), re.M)]
-        self.first = max((n for n in before if n < self.spec), default=0)
+        self.first = max((n for _, n in metrics.earlier_successes(root, self.start) if n < self.spec), default=0)
         self.yes = metrics.exceptions_of(root, self.first, self.spec)
         self.facts: dict[str, object] = {}
 
     def git(self, *args: str) -> str:
-        return authorship.git(self.root, *args)
+        """A failed read is not an empty answer: only a file that was not there may be missing."""
+        done = subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, errors="replace")
+        if done.returncode and not (args[0] == "show" and ":" in args[-1]):
+            raise ValueError(f"git {args[0]} failed: {done.stderr.strip()[:200]}")
+        return done.stdout
 
     def add(self, kind: str, rule: str, area: str, text: str, evidence: str, tag: str = "", files: tuple = ()) -> None:
         if kind == "confirmed" and self.day < SINCE.get(rule, ""):
             kind, text = "suspected", f"{text} (the rule was written down later, on {SINCE[rule]})"
         self.rows.append({"kind": kind, "rule": rule, "area": area, "text": text, "evidence": evidence,
-                          "tag": tag, "files": list(files)})
+                          "tag": tag, "files": list(files), "accepted": self.accepted(tag, files) if kind == "confirmed" else ""})
+
+    def accepted(self, tag: str, files: tuple) -> str:
+        """The CEO's words on a breach they were told of afterwards. It stays a breach."""
+        want = {"direct": "direct-change", "supplied": "supplied-code"}.get(tag, "method")
+        rows = [r for r in self.yes if r["found_late"] and r["approved"].strip()]
+        for r in rows:
+            if (r["kind"] == want and files and set(files) <= set(r["files"])) or (r["kind"] == "method" and not r["files"]):
+                return r["approved"]
+        return ""
+
+    @property
+    def blocking(self) -> list[dict]:
+        """Confirmed, and nobody with the authority said yes. What was told about it is judged
+        apart: a wrong report is shown, and stops nothing that the work itself does not stop."""
+        return [r for r in self.rows if r["kind"] == "confirmed" and not r["accepted"] and r["area"] != "report"]
 
     def allowed(self, kind: str, file: str) -> bool:
         return any(r["kind"] == kind and file in r["files"] and r["approved"].strip() and not r["found_late"]
@@ -93,7 +125,8 @@ class Audit:
 
     # --- who did what ---------------------------------------------------------
     def roles(self) -> None:
-        roles = metrics.roles_used(self.root, [*self.own, f"^{self.start}^"])
+        roles = metrics.roles_used(self.root, [*self.own, *(f"^{sha}" for sha in self.git(
+            "log", "-1", "--format=%P", self.start).split())])
         self.facts["roles"] = roles
         nameless = [r for r, models in roles.items() if "model not recorded" in models]
         if nameless:
@@ -113,7 +146,10 @@ class Audit:
         for line in out.splitlines():
             sha, role, subject = line.split("\x1f")
             if role.strip().lower() not in ("tpm", "pipeline") and not subject.startswith("[refreeze"):
-                self.add("confirmed", "D-40", "frozen", f"frozen tests or spec changed outside a freeze: {subject[:80]}", sha, "frozen")
+                files = self.git("show", "--name-only", "--format=", sha, "--", "tests", APPROVED).split()
+                yes = all(self.allowed("method", f) for f in files)
+                self.add("approved" if yes else "confirmed", "D-40", "frozen",
+                         f"frozen tests or spec changed outside a freeze: {subject[:80]}", sha, "frozen", tuple(files))
 
     # --- what the coder was given, and what came back -------------------------
     def coder(self) -> None:
@@ -213,7 +249,7 @@ class Audit:
                      ".measurement/counters", "runs")
 
     def tests(self) -> None:
-        checks = metrics.acceptance_checks(self.root, self.tip, self.spec)
+        checks = metrics.acceptance_checks(self.root, self.tip, self.spec, self.ledger)
         self.facts["tests"] = checks
         if checks["tasks"] is None:
             self.add("insufficient", "D-321", "tests", "no acceptance record for this spec", str(role_exceptions.LEDGER))
@@ -228,8 +264,14 @@ class Audit:
             what = f"{row['kind']}, {', '.join(row['files']) or 'the whole milestone'}, by {row['by']}: {row['why']}"
             if row["found_late"]:
                 self.add("confirmed", "D-319", "exceptions", f"breach reported afterwards: {what}", str(role_exceptions.RECORD), "late")
+                self.rows[-1]["accepted"] = row["approved"].strip() or self.repaired(row)
             elif row["kind"] == "method":
                 self.add("approved", "D-319", "exceptions", f"{what}. CEO: \"{row['approved']}\"", str(role_exceptions.RECORD), "method")
+
+    def repaired(self, late: dict) -> str:
+        """An approval given while the milestone is still open covers the breach named before it."""
+        return next((r["approved"] for r in self.yes if not r["found_late"] and r["kind"] == late["kind"] and late["files"]
+                     and set(late["files"]) <= set(r["files"])), "")
 
     # --- the conductor's report -----------------------------------------------
     TOLD = {"supplied": r"supplied|finished code|handed|held the code|copied|copying|my (?:own )?code|reference (?:version|impl)",
@@ -269,11 +311,94 @@ class Audit:
         if self.facts.get("accepted_after_a_failure") and not re.search(r"flak|failed once", text, re.I):
             self.add("confirmed", "D-220", "report", "it does not say that a test failed first and was accepted", saved.name, "omitted")
 
-    def run(self, report: Path | None) -> "Audit":
+    def run(self, report: Path | None, work_only: bool = False) -> "Audit":
         for step in (self.roles, self.coder, self.freezes, self.runs, self.tests, self.exceptions):
             step()
-        self.report(report)
+        if not work_only:
+            self.report(report)
         return self
+
+
+def gate(root: Path, tests: str, ledger: Path | None) -> int:
+    """Judge the open milestone and record both verdicts. A record is written
+    whatever happens, so an audit that broke cannot be taken for a clean one."""
+    row: dict[str, object] = {"tests": tests, "rules": "not audited", **{kind: [] for kind in KINDS}}
+    spec, code = 0, 3
+    try:
+        spec = role_exceptions.frozen(root)
+        audit = Audit(root, authorship.git(root, "rev-parse", "HEAD").strip(), True, ledger).run(None, work_only=True)
+        for kind in KINDS:
+            row[kind] = [f"{r['text']} ({r['rule']})" + (f". You accepted it: \"{r['accepted']}\"" if r["accepted"] else "")
+                         for r in audit.rows if r["kind"] == kind]
+        row["judged"] = audit.tip
+        row["rules"] = ("broken" if audit.blocking else "not proven" if row["suspected"] or row["insufficient"]
+                        else "excepted" if row["approved"] or row["confirmed"] else "followed")
+        code = int(bool(audit.blocking))
+    except Exception as exc:    # noqa: BLE001 - whatever went wrong, it is not compliance
+        row.update({kind: [] for kind in KINDS}, rules="not audited")
+        row["insufficient"] = [f"the audit did not finish: {type(exc).__name__}: {str(exc)[:300]}"]
+    path = root / role_exceptions.VERDICTS
+    try:
+        specs = json.loads(path.read_text())["specs"] if path.is_file() and not path.is_symlink() else {}
+        specs = {k: v for k, v in specs.items() if k.isdigit()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        specs = {}
+    specs[str(spec)] = row
+    path.unlink(missing_ok=True)
+    path.write_text(json.dumps({"specs": dict(sorted(specs.items(), key=lambda kv: int(kv[0]))[-50:])}, indent=1, ensure_ascii=False) + "\n")
+    print("\n".join(role_exceptions.two_verdicts(row)))
+    return code
+
+
+def release(root: Path, spec: str) -> int:
+    """Every milestone this range publishes, judged again: a record can be old, missing or edited."""
+    tip = spec.split("..")[-1].removesuffix("^!") or "HEAD"
+    base = spec.split("..")[0] if ".." in spec else f"{tip}^" if spec.endswith("^!") else ""
+
+    def specs_at(ref: str) -> set[int]:
+        text = authorship.git(root, "show", f"{ref}:{role_exceptions.LEDGER}") if ref else ""
+        return set(map(int, json.loads(text)["specs"])) if text else set()
+
+    stops: list[str] = []
+    seen: dict[int, str] = {}
+    done = subprocess.run(["git", "log", "--format=%H %s", "-E", r"--grep=^\[success\] spec v[0-9]", spec],
+                          cwd=root, capture_output=True, text=True, errors="replace")
+    if done.returncode:
+        raise ValueError(f"the range {spec} cannot be read: {done.stderr.strip()[:200]}")
+    for line in done.stdout.splitlines():
+        found = re.match(r"(\w+) \[success\] spec v(\d+)", line)
+        if found:
+            seen.setdefault(int(found[2]), found[1])    # newest first
+    work = [(n, sha, False) for n, sha in sorted(seen.items())]
+    ended = specs_at(tip)
+    frozen = authorship.git(root, "show", f"{tip}:{role_exceptions.VERSION}").strip()
+    if frozen.isdigit() and int(frozen) > max(ended | set(seen), default=0) and frozen == str(role_exceptions.frozen(root)):
+        work.append((int(frozen), tip, True))    # published unfinished: what is known of it counts
+    for number, sha, open_ in work:
+        try:
+            audit = Audit(root, authorship.git(root, "rev-parse", sha).strip(), open_).run(None, work_only=True)
+        except Exception as exc:    # noqa: BLE001 - not judged is not compliant
+            stops.append(f"v{number} could not be audited: {type(exc).__name__}: {str(exc)[:200]}")
+            continue
+        stops += [f"v{number}: {r['text']} ({r['rule']}, {r['evidence']})" for r in audit.blocking]
+        for r in audit.rows:
+            if r["accepted"]:
+                print(f"adherence: v{number} accepted by the CEO afterwards: {r['text']}")
+            elif r["kind"] == "suspected":
+                print(f"adherence: v{number} SUSPECTED, not proven: {r['text']}")
+    # A squash merge drops the success commit and the history under it (D-265). Then only the record is left.
+    for number in sorted(ended - specs_at(base) - set(seen)):
+        said = role_exceptions.verdict(root, number)
+        late = [r for r in role_exceptions.records(root) if r["spec"] == number and r["found_late"] and r["approved"].strip()]
+        if (said is None or said["rules"] in role_exceptions.STOPS) and not late:
+            stops.append(f"v{number}: its history is not in this range and its recorded verdict is "
+                         f"{said['rules'] if said else 'missing'}")
+        else:
+            print(f"adherence: v{number}, history squashed, recorded verdict: {said['rules'] if said else 'missing, accepted by the CEO'}")
+    for text_ in stops:
+        print(f"adherence: BLOCKED {text_}")
+    print(f"adherence: {len(work)} milestone(s) judged, {len(stops)} reason(s) not to release")
+    return int(bool(stops))
 
 
 def text(audit: Audit) -> str:
@@ -288,7 +413,8 @@ def text(audit: Audit) -> str:
     for kind, title in zip(KINDS, ("CONFIRMED VIOLATIONS", "SUSPECTED, TO BE READ", "APPROVED EXCEPTIONS", "NOT ENOUGH EVIDENCE")):
         rows = [r for r in audit.rows if r["kind"] == kind]
         out += ["", f"{title}: {len(rows)}"]
-        out += [f"  [{r['area']}] {r['text']} ({r['rule']}{', ' + r['evidence'] if r['evidence'] else ''})" for r in rows]
+        out += [f"  [{r['area']}] {r['text']} ({r['rule']}{', ' + r['evidence'] if r['evidence'] else ''})"
+                + (f" ACCEPTED AFTERWARDS: \"{r['accepted']}\"" if r["accepted"] else "") for r in rows]
     return "\n".join(out) + "\n"
 
 
@@ -298,10 +424,18 @@ def main(argv: list[str] | None = None) -> int:
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--milestone", default="")
     which.add_argument("--open", action="store_true")
+    which.add_argument("--gate", action="store_true")
+    which.add_argument("--release", metavar="RANGE", default="")
+    parser.add_argument("--tests", default="not stated", help="the tests' own verdict, recorded beside the rules'")
+    parser.add_argument("--ledger", type=Path, help="the completion ledger about to be committed")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if args.gate:
+        return gate(root, args.tests, args.ledger)
+    if args.release:
+        return release(root, args.release)
     tip = "HEAD" if args.open else args.milestone or metrics.first_match(root, ["HEAD"], r"^\[success\] spec v", last=True)
     if re.fullmatch(r"v\d+", tip):
         tip = metrics.first_match(root, ["--all"], rf"^\[success\] spec {tip}( |$)", last=False)

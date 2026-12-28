@@ -289,6 +289,7 @@ COMPLETION_LEDGER_TOOL="$PLANE_DIR/scripts/completion-ledger.py"
 FLAKE_LEDGER=".pipeline-flakes.json"
 FLAKE_LEDGER_TOOL="$PLANE_DIR/scripts/flake-ledger.py"
 METRICS_REPORT_TOOL="$PLANE_DIR/scripts/metrics-report.py"
+ADHERENCE_RECORD=".pipeline-adherence.json"
 FLAKE_ESCALATION_THRESHOLD="${SWBP_FLAKE_ESCALATION_THRESHOLD:-3}"
 APPROVED="scripts/.approved"
 mkdir -p "$STATE_DIR" "$TASK_STATE" "$BRIEF_DIR" "$LOG_DIR" "$ESC_DIR"
@@ -766,6 +767,7 @@ finalize_success() {
   record_measurement 0 "" ""
   git add tasks/CURRENT.md "$COMPLETION_LEDGER"
   [ ! -f "$FLAKE_LEDGER" ] || git add "$FLAKE_LEDGER"
+  [ ! -f "${ADHERENCE_RECORD:-}" ] || git add "$ADHERENCE_RECORD"
   # bare (not local): the P3-5 span below is extracted and run at top level by
   # selftest_gates' metrics-guard test, where `local` outside a function errs.
   # P3-5: the metrics row must bind to THIS milestone's [success] commit —
@@ -819,8 +821,10 @@ finalize_success() {
     if ! python3 "$METRICS_REPORT_TOOL" --milestone HEAD --feature "v$FROZEN_V"; then
       echo "orchestrate: metrics row NOT recorded for v$FROZEN_V (non-fatal report; see error above)" >&2
     fi
-    # D-328: reads the history, not the report above. It says, it never stops.
-    echo; python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --milestone HEAD || true
+    # D-328: reads the history, and now the report above too. adherence_gate has
+    # already judged the work; what is new here is whether the report is true.
+    echo; python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --milestone HEAD \
+      || echo "READ THIS: the audit above found a breach or did not finish. It is not a clean result (D-329)." >&2
   else
     echo "orchestrate: [success] commit produced no new HEAD for v$FROZEN_V (nothing staged) — metrics row SKIPPED (report-only, never fails a run)" >&2
   fi
@@ -844,6 +848,41 @@ role_gate() {
   echo "Say this to the CEO, with why and the other choices. Only on their yes, record their words:"
   echo "  scripts/swbp exception --app <app> -- --kind direct-change --files <file>... --why <text> --by <role and model> --approved <their words>"
   die "code written outside the coder needs the CEO's approval (D-319): $(printf '%s' "$found" | cut -d' ' -f1 | tr '\n' ' ')"
+}
+
+# adherence_gate — D-329: green tests say what the code does, not how it came
+# about. The two verdicts are recorded apart, before anything counts as
+# accepted. A confirmed breach without the CEO's yes, or an audit that did not
+# finish, ends here: no [success], no completion row, and a committed record.
+adherence_gate() {  # adherence_gate <the tests' verdict>
+  local rc=0 said proposed="$STATE_DIR/completions-proposed.json"
+  rm -f "$proposed" "$ADHERENCE_RECORD.tmp"
+  [ ! -f "$COMPLETION_LEDGER" ] || cp "$COMPLETION_LEDGER" "$proposed"
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+    && python3 "$COMPLETION_LEDGER_TOOL" record --spec-version "$FROZEN_V" --ledger "$proposed" \
+      --plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE" \
+    || die "full suite passed, but durable completion history could not be recorded"
+  echo ""
+  python3 "$PLANE_DIR/scripts/adherence_audit.py" --gate --tests "$1" --ledger "$proposed" || rc=$?
+  [ "$rc" != 0 ] || return 0
+  if [ "$rc" = 1 ]; then said="Blueprint rules broken"; else said="Blueprint rules not audited"; fi
+  if [ -f "$ADHERENCE_RECORD" ]; then
+    git add "$ADHERENCE_RECORD"
+    git diff --cached --quiet \
+      || swbp_commit pipeline "[compliance] spec v$FROZEN_V — tests passed, $said" \
+      || echo "WARNING: the verdict could not be committed; it stays in $ADHERENCE_RECORD" >&2
+  fi
+  STOP_CLASS="role"
+  if [ "$rc" = 1 ]; then
+    FAULT_ROLE="tpm"
+    echo "The tests passed. The milestone is NOT accepted. Tell the CEO what is listed above, why, and the choices."
+    echo "Either the coder does that work itself, or, only on the CEO's yes, record their words and run again:"
+    echo "  scripts/swbp exception --app <app> -- --kind <supplied-code|direct-change|method> --files <file>... --why <text> --by <role and model> --approved <their words>"
+    die "a confirmed role breach needs the CEO's approval (D-319, D-329); passing tests do not settle it"
+  fi
+  FAULT_ROLE="environment"
+  STOP_CLASS="infrastructure"
+  die "the adherence audit did not finish (exit $rc): not judged is not compliant (D-329)"
 }
 # END role gate
 
@@ -4299,6 +4338,8 @@ fi
 # END D-77 flake triage
 
 if [ "$TESTS_RC" -eq 0 ]; then
+  if [ -n "$FLAKE_RECORDS" ]; then adherence_gate "passed, after a test failed once and was accepted as a flake"
+  else adherence_gate "passed"; fi
   role_gate
   echo ""
   echo "=========================================="

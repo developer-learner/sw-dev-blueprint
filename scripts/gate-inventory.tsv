@@ -48,4 +48,5 @@ module-contract	scripts/orchestrate.sh	hard	proven
 js-check	scripts/orchestrate.sh	hard	proven
 finished-code	scripts/validate-plan.py	hard	proven
 guidance	scripts/guidance_audit.py	hard	proven
+adherence	scripts/adherence_audit.py	hard	proven
 role-exceptions	scripts/role_exceptions.py	hard	proven

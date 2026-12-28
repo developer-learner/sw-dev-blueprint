@@ -16,6 +16,8 @@ build ask for it. The roles count, not which model holds them.
       Exit 1 and name each commit of the open milestone that changed the app's
       code, was not made by the coder, and has no approval.
   list [--spec N]
+  verdict [--spec N]
+      The two verdicts of a milestone, as recorded at its acceptance (D-329).
 
 The record says what the CEO was reported to have said. It cannot prove it:
 everything here runs as one user. It turns a silent substitution into a stopped
@@ -34,6 +36,9 @@ from pathlib import Path
 RECORD = Path(".pipeline-exceptions.jsonl")
 KINDS = ("supplied-code", "direct-change", "method")
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
+VERDICTS = Path(".pipeline-adherence.json")   # written by adherence_audit.py --gate, committed with the app
+RULES = ("followed", "excepted", "not proven", "broken", "not audited")
+STOPS = ("broken", "not audited")   # neither accepted nor released
 VERSION, LEDGER = Path("scripts/.approved/VERSION"), Path(".pipeline-completions.json")
 FIELDS = {"kind": str, "files": list, "why": str, "by": str, "approved": str, "found_late": bool,
           "spec": int, "after": int, "date": str}   # after: the last finished spec when it was written
@@ -65,6 +70,34 @@ def records(root: Path) -> list[dict]:
         if not isinstance(row, dict) or any(type(row.get(k)) is not t for k, t in FIELDS.items()):
             raise ValueError(f"unreadable row in {RECORD}: {row}")
     return rows
+
+
+def verdict(root: Path, spec: int | None) -> dict | None:
+    """What was recorded when `spec` was judged, or None. Never a guess."""
+    path = root / VERDICTS
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        row = json.loads(path.read_text())["specs"].get(str(spec))
+        return row if row is None or (row["rules"] in RULES and isinstance(row["tests"], str) and all(
+            isinstance(row[k], list) for k in ("confirmed", "suspected", "insufficient", "approved"))) else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def two_verdicts(row: dict | None) -> list[str]:
+    """Tests and rules, apart: the one says nothing about the other."""
+    if row is None:
+        return ["Two verdicts", "  TESTS: see below", "  BLUEPRINT RULES: NOT AUDITED. No verdict was recorded; this is not compliance"]
+    says = {"followed": "followed, as far as the record shows", "excepted": "followed, with exceptions you approved",
+            "not proven": "NOT PROVEN. Nothing confirmed, but read what follows",
+            "broken": "BROKEN. Not accepted, whatever the tests say",
+            "not audited": "NOT AUDITED. The audit did not finish; this is not compliance"}
+    out = ["Two verdicts", f"  TESTS: {row['tests']}", f"  BLUEPRINT RULES: {says[row['rules']]}"]
+    for kind, title in (("confirmed", "CONFIRMED BREACH"), ("suspected", "SUSPECTED"), ("insufficient", "EVIDENCE MISSING"),
+                        ("approved", "approved exception")):
+        out += [f"    {title}: {text}" for text in row[kind]]
+    return out
 
 
 def approved_files(root: Path, kind: str) -> set[str]:
@@ -135,12 +168,17 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--spec", type=int)
     direct = commands.add_parser("direct")
     direct.add_argument("--lanes", default="src/")
+    said = commands.add_parser("verdict")
+    said.add_argument("--spec", type=int)
     show = commands.add_parser("list")
     show.add_argument("--spec", type=int)
     args = parser.parse_args(argv)
     try:
         if args.command == "record":
             record(args.root, args)
+        elif args.command == "verdict":
+            spec = frozen(args.root) if args.spec is None else args.spec
+            print("\n".join([f"spec v{spec}", *two_verdicts(verdict(args.root, spec))]))
         elif args.command == "list":
             print(json.dumps([r for r in records(args.root) if args.spec in (None, r["spec"])], indent=2))
         else:

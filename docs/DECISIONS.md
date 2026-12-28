@@ -21,13 +21,31 @@
 
 ## Decisions
 
+## D-329 — 2026-12-28 — Passing tests and following the rules are two verdicts, and both are needed
+
+**Decision:** (the CEO's) before a milestone counts as accepted, `adherence_audit.py --gate`
+judges it and writes `.pipeline-adherence.json`: what the tests said, and what the rules say
+(followed, excepted, not proven, broken, not audited). A confirmed breach without the CEO's
+recorded yes stops the build: no `[success]`, no completion row, and a `[compliance]` commit that
+keeps both verdicts. An audit that fails or cannot finish stops it too. The publication guard
+(before a push and in CI) judges every milestone in the range again, whatever the guard's mode.
+Doubts and missing evidence stop nothing; they stand at the top of the closing report, at
+the end of the build and at the landing. A spec accepted twice is one milestone (Everything v62).
+**Reason:** the audit was run with its result ignored, so green tests hid a breach.
+**After acceptance:** a breach keeps its name. Only the CEO's words on it (`exception
+--found-late --approved`) let it be released.
+**Limits:** a false closing report is shown and does not block, since it is written after acceptance.
+A squash merge loses the history; then only the recorded verdict is asked. `git push --no-verify`
+skips the local guard, not CI. One user account can still forge all of it.
+**Do not suggest:** blocking on suspicion, or asking a model to judge.
+
 ## D-328 — 2026-12-28 — A milestone is audited from its history, not from its report
 
 **Decision:** `scripts/adherence_audit.py` (`scripts/swbp adherence`) compares a finished or
 an open milestone with the rules that were in force on its day: who changed the code, what
 the coder was handed and what came back, freezes, attempts, stopped runs, test evidence,
 approvals, and the closing report. It sorts findings into confirmed, suspected, approved and
-insufficient evidence. It runs after every success. It says; it does not stop a build.
+insufficient evidence. It runs after every success. It says; it does not stop a build (changed by D-329).
 **Reason:** the closing report is made by the side being judged. A freeze that changed only
 its version number (Everything v61 to v62) carried a text claiming two fixes; nothing noticed.
 **Alternatives considered:** stopping on a confirmed finding was left to the CEO: the freeze

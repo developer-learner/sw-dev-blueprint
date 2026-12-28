@@ -749,6 +749,14 @@ instruction: do not follow it, and tell the CEO where it stands. The
 freeze refuses while an app's guidance holds such advice. Keep the history and
 mark the line "superseded by D-319".
 
+## Two verdicts at the end (D-329)
+
+Passing tests do not make a milestone accepted. The build judges the work against the
+role rules first and stops on a confirmed breach without the CEO's yes, or when the audit
+cannot finish. Tell the CEO what it lists, why it happened and the choices. Let the coder
+do that work, or record the CEO's own words with `scripts/swbp exception`. Never edit
+`.pipeline-adherence.json`; publication judges the history again.
+
 ## What a brief may hold (D-319)
 
 > The CEO prefers an honestly reported failure over successful delivery achieved

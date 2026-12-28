@@ -1,4 +1,4 @@
-# Who writes the code, and what is said about it (D-319 to D-322).
+# Who writes the code, and what is said about it (D-319 to D-329).
 # Suite: python3 -m pytest -q -x -n 6 scripts/selftest/selftest_role_integrity.py
 scripts/refreeze.sh	python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \	true \	a freeze carries finished code
 scripts/finished_code.py	BLOCK_LIMIT = 3 	BLOCK_LIMIT = 99 	finished code set out as code is accepted
@@ -21,3 +21,18 @@ scripts/adherence_audit.py	        if handed and own:	        if False:	a false 
 scripts/adherence_audit.py	                    if len(foreign) > max(2, len(added) // 5):	                    if False:	edits inside a coder commit go unseen
 scripts/adherence_audit.py	        if kind == "confirmed" and self.day < SINCE.get(rule, ""):	        if False:	old work is judged by a newer rule
 scripts/finished_code.py	    block = max(block, disguised(text, known))	    block = block or 0	the same code passes in another layout
+scripts/adherence_audit.py	        code = int(bool(audit.blocking))	        code = 0	a confirmed breach is accepted
+scripts/adherence_audit.py	    spec, code = 0, 3	    spec, code = 0, 0	an audit that broke counts as compliance
+scripts/adherence_audit.py	        row.update({kind: [] for kind in KINDS}, rules="not audited")	        row.update({kind: [] for kind in KINDS}, rules="followed")	a broken audit is recorded as rules followed
+scripts/adherence_audit.py	"not proven" if row["suspected"] or row["insufficient"]	"not proven" if False	doubts are recorded as rules followed
+scripts/adherence_audit.py	        stops += [f"v{number}: {r['text']}	        [f"v{number}: {r['text']}	a breach is released
+scripts/adherence_audit.py	            stops.append(f"v{number} could not be audited:	            str(f"v{number} could not be audited:	a milestone nobody could judge is released
+scripts/adherence_audit.py	        if (said is None or said["rules"] in role_exceptions.STOPS) and not late:	        if False:	a squashed milestone without a verdict is released
+scripts/adherence_audit.py	        if done.returncode and not (args[0] == "show" and ":" in args[-1]):	        if False:	a failed read counts as nothing found
+scripts/adherence_audit.py	        if self.git("rev-parse", "--is-shallow-repository").strip() != "false":	        if False:	a history that is cut off is judged
+scripts/metrics-report.py	if row and int(row[2]) != mine]	if row]	the second success of one spec holds nothing
+scripts/check-app-guard.py	    if audit.returncode:	    if False:	the publication guard ignores the audit
+scripts/orchestrate.sh	  else adherence_gate "passed"; fi	  fi	the build accepts without judging the rules
+scripts/orchestrate.sh	--ledger "$proposed" || rc=$?	--ledger "$proposed" || true	the build ignores what the audit found
+scripts/metrics-report.py	"", *role_exceptions.two_verdicts(a.get("verdicts")),	"",	the CEO's report leaves out the two verdicts
+scripts/vm-sync	role_exceptions.py" --root "$PROJECT" verdict	role_exceptions.py" --root "$PROJECT" list > /dev/null	landing does not say what the rules say

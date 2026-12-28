@@ -107,7 +107,7 @@ of stopped runs and of which checks ran. "Nothing found" does not mean clean.
 | Testchat `CLAUDE.md:334` (13 Dec) | build a reference version first; briefs reproduce it exactly | mark superseded by D-319 |
 | Testchat `CLAUDE.md:332` (22 Dec), `:331` (27 Dec) | compare the coder's files with that reference | same |
 | Testchat `CLAUDE.md:340` (2 Sep) | when a task fails, land the fix directly | same; only outside a milestone |
-| Vortex `CLAUDE.md:250` (30 Sep) | "write verbatim briefs for EVERY file"; the oldest found, and the likely origin | same |
+| Vortex `CLAUDE.md:250` (30 Sep) | "write verbatim briefs for EVERY file" (superseded by D-319); the oldest found, and the likely origin | same |
 | Vortex `CLAUDE.md:251` (29 Sep) | check the coder's output against the brief's code | same |
 
 Until those rows are marked, the new Blueprint would refuse the next freeze of Testchat and

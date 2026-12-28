@@ -15,7 +15,7 @@ import pytest
 
 from lifecycle import APP, PAGE, STORE, SW, commit_all, edit, git
 from selftest_gates import SCRIPTS
-from selftest_lifecycle import DAG, SECOND, freeze_second, ok, released, shared, vm  # noqa: F401
+from selftest_lifecycle import DAG, SECOND, freeze_second, ok, released, shared, vm, vm_build  # noqa: F401
 import adherence_audit
 import finished_code
 import guidance_audit
@@ -503,7 +503,7 @@ class History:
             self.write(str(name), text)
         git(self.root, "add", "-A")
         lines = [f"Swbp-Role: {role}", *(f"Swbp-{k.replace('_', '-')}: {v}" for k, v in trailers.items())]
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", subject + "\n\n" + "\n".join(lines)],
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", subject + "\n\n" + "\n".join(lines)],
                        cwd=self.root, check=True, env={**os.environ, "GIT_COMMITTER_DATE": f"{self.day}T10:00:00",
                                                        "GIT_AUTHOR_DATE": f"{self.day}T10:00:00"})
 
@@ -667,6 +667,219 @@ def test_an_open_milestone_can_be_audited_before_it_ends(past):
     past.freeze(2, "Cancel.")
     past.commit("quick fix", "human", {"src/a.js": BODY})
     assert "outside the coder" in past.audit("I fixed it by hand.", "--open")["confirmed"][0]
+
+
+# --- A breach stops acceptance and release, whatever the tests say (D-329) -------
+
+HANDED = f"Write this:\n```text\n{BODY}\n```"
+LATE = {"date": "2026-12-30", "spec": 2, "after": 2, "kind": "supplied-code", "files": ["src/a.js"], "by": "TPM",
+        "why": "the brief held it", "approved": "leave it in", "found_late": True}
+
+
+def judge(past, *args):
+    return subprocess.run([sys.executable, str(SCRIPTS / "adherence_audit.py"), "--root", str(past.root), *args],
+                          capture_output=True, text=True)
+
+
+def gate(past, tests="passed", spec=2):
+    ledger = past.root / ".measurement/proposed.json"
+    past.write(".measurement/counters", f"2026-12-29T10:00:00Z\texit rc=0 phase=x task=x spec={spec} elapsed=5s\n")
+    ledger.write_text(json.dumps({"specs": {str(spec): {"tasks": {"T1": {"file": "src/a.js", "accepted_by": {
+        "how": "ran", "tests": 1, "smoke": False, "spec": spec, "file_sha256": "0"}}}}}}))
+    done = judge(past, "--gate", "--tests", tests, "--ledger", str(ledger))
+    past.commit(f"[compliance] spec v{spec}", "pipeline", {})    # as the build does
+    return done.returncode, role_exceptions.verdict(past.root, spec), done.stdout
+
+
+def test_a_spec_accepted_twice_is_still_one_milestone(past):
+    """Everything v62 has two [success] commits. The second one held no freeze and
+    no code, so its audit judged nothing."""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    once = past.audit()
+    past.commit("[plan] constructed mechanically", "pipeline", {"tasks/plan.json": "{}"})
+    past.finish(2, subject=" (plane abc)")
+    assert past.audit() == once and len(once["confirmed"]) == 2
+    metrics = load("metrics-report")
+    assert metrics.previous_spec(past.root, "HEAD") == 1
+    assert [f["file"] for f in metrics.compute_assessment(past.root, "HEAD", "")["coding"]["files"]] == ["src/a.js"]
+    past.freeze(3, "More.")    # and the next milestone holds none of it
+    past.build("src/b.js", BODY, WORDS)
+    past.finish(3, path="src/b.js")
+    assert past.audit()["confirmed"] == [] and metrics.previous_spec(past.root, "HEAD") == 2
+
+
+@pytest.mark.parametrize("tests", ["passed", "passed, after a test failed once and was accepted as a flake"])
+def test_green_tests_do_not_outvote_a_confirmed_breach(past, tests):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    code, said, shown = gate(past, tests)
+    assert code == 1 and said["tests"] == tests and said["rules"] == "broken" and "src/a.js" in said["confirmed"][0]
+    assert f"TESTS: {tests}\n" in shown and "BLUEPRINT RULES: BROKEN" in shown
+
+
+def test_the_rules_verdict_says_followed_only_when_nothing_is_open(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    code, said, _ = gate(past)
+    assert (code, said["rules"]) == (0, "followed")
+    past.freeze(3, "Cancel.")    # only its number changed: a doubt, not a proof
+    code, said, shown = gate(past, spec=3)
+    assert (code, said["rules"]) == (0, "not proven") and "SUSPECTED: refreeze v3 changed nothing" in shown
+    past.commit("[task T2] attempt 1", "coder", {"src/b.js": BODY})
+    code, said, shown = gate(past, spec=3)
+    assert (code, said["rules"]) == (0, "not proven") and "EVIDENCE MISSING: the coder's prompt for src/b.js" in shown
+
+
+def test_the_ceos_yes_opens_the_gate_for_that_file_only(past):
+    row = {**LATE, "after": 1, "found_late": False}
+    past.freeze(2, "Cancel.", **{str(role_exceptions.RECORD): json.dumps(row) + "\n"})
+    past.build("src/a.js", BODY, HANDED)
+    code, said, _ = gate(past)
+    assert (code, said["rules"]) == (0, "excepted")
+    past.commit("quick help", "human", {"src/b.js": BODY})
+    code, said, _ = gate(past)
+    assert (code, said["rules"]) == (1, "broken") and "src/b.js" in said["confirmed"][0]
+
+
+@pytest.mark.parametrize("fault", ["no freeze", "unreadable approvals", "cut history", "lost history", "unreadable ledger"])
+def test_an_audit_that_did_not_finish_is_not_compliance(past, tmp_path, fault):
+    if fault != "no freeze":
+        past.freeze(2, "Cancel.")
+        past.build("src/a.js", BODY, WORDS)
+        assert gate(past)[0] == 0    # a clean verdict stands, and must not survive
+    if fault == "unreadable approvals":
+        past.write(str(role_exceptions.RECORD), "nonsense\n")
+    if fault == "cut history":
+        git(tmp_path, "clone", "-q", "--depth", "3", f"file://{past.root}", "cut")
+        past.root = tmp_path / "cut"
+    if fault == "lost history":    # git answers with an error, which must not read as "nothing found"
+        built = git(past.root, "log", "-1", "--format=%T", "--grep=attempt 1").strip()
+        (past.root / ".git/objects" / built[:2] / built[2:]).unlink()
+        done = judge(past, "--gate", "--tests", "passed")
+        assert done.returncode == 3 and role_exceptions.verdict(past.root, 2)["rules"] == "not audited", done.stdout
+        return
+    if fault == "unreadable ledger":
+        done = judge(past, "--gate", "--tests", "passed", "--ledger", str(tmp_path / "none.json"))
+        assert done.returncode == 3 and role_exceptions.verdict(past.root, 2)["rules"] == "not audited"
+        return
+    past.write("scripts/.approved/VERSION", "2\n")
+    code, said, shown = gate(past)
+    assert code == 3 and said["rules"] == "not audited" and "did not finish" in said["insufficient"][0]
+    assert "TESTS: passed" in shown and "this is not compliance" in shown
+
+
+def test_a_missing_or_damaged_verdict_is_never_read_as_a_good_one(tmp_path):
+    for text in (None, "{", '{"specs": {"2": {"tests": "passed", "rules": "fine"}}}', '{"specs": {}}', "[]"):
+        if text is not None:
+            (tmp_path / role_exceptions.VERDICTS).write_text(text)
+        assert role_exceptions.verdict(tmp_path, 2) is None
+    assert "NOT AUDITED" in "\n".join(role_exceptions.two_verdicts(None))
+
+
+def published(past, spec=None):
+    base = git(past.root, "rev-list", "--max-parents=0", "HEAD").strip()
+    return judge(past, "--release", spec or f"{base}..HEAD")
+
+
+def test_a_breach_stops_the_release_until_the_ceo_has_spoken(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    clean = {"tests": "passed", "rules": "followed", **{kind: [] for kind in adherence_audit.KINDS}}
+    past.commit("a kinder record", "human", {str(role_exceptions.VERDICTS): json.dumps({"specs": {"2": clean}})})
+    done = published(past)    # judged again: the record is not asked
+    assert done.returncode == 1 and "BLOCKED v2: the coder was handed code for src/a.js" in done.stdout
+    # The publication gate and CI both come through here, in report mode too.
+    guard = subprocess.run([sys.executable, str(SCRIPTS / "check-app-guard.py"), "--rev", "HEAD~3..HEAD"], cwd=past.root,
+                           capture_output=True, text=True)
+    assert guard.returncode == 1 and "[report]" in guard.stdout and "whatever the tests say" in guard.stdout
+    for wrong in ({"approved": ""}, {"files": ["src/b.js"]}, {"kind": "direct-change"}, {"spec": 1}):
+        past.commit("told", "human", {str(role_exceptions.RECORD): json.dumps({**LATE, **wrong}) + "\n"})
+        assert published(past).returncode == 1, wrong
+    past.commit("told", "human", {str(role_exceptions.RECORD): json.dumps(LATE) + "\n"})
+    done = published(past)
+    assert done.returncode == 0 and "accepted by the CEO afterwards" in done.stdout
+    assert past.audit("It was handed to the coder, a breach.")["confirmed"]    # it stays a breach
+
+
+def test_a_release_is_stopped_by_what_cannot_be_judged(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    assert published(past).returncode == 0
+    assert "0 milestone(s) judged" in published(past, "HEAD..HEAD").stdout
+    past.finish(4)    # accepted without a freeze
+    assert "v4 could not be audited" in published(past).stdout and published(past).returncode == 1
+    assert published(past, "nowhere..HEAD").returncode != 0
+
+
+def test_an_unfinished_milestone_is_judged_when_it_is_published(past):
+    past.freeze(2, "Cancel.")
+    past.commit("quick help", "human", {"src/a.js": BODY})
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2: code written outside the coder" in done.stdout
+
+
+@pytest.mark.parametrize("rules, code", [(None, 1), ("broken", 1), ("not audited", 1), ("not proven", 0), ("followed", 0)])
+def test_a_squashed_milestone_needs_its_recorded_verdict(past, rules, code):
+    files = {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}, "2": {"tasks": {}}}}), "src/a.js": BODY,
+             "scripts/.approved/VERSION": "2\n"}
+    if rules:
+        files[role_exceptions.VERDICTS] = json.dumps({"specs": {"2": {
+            "tests": "passed", "rules": rules, **{kind: [] for kind in adherence_audit.KINDS}}}})
+    past.commit("The whole feature (#7)", "human", files)
+    assert published(past).returncode == code
+
+
+def test_a_build_with_green_tests_and_a_breach_is_not_accepted(released):  # noqa: F811
+    app = released
+    freeze_second(app)
+    ok(exception(app, "--kind", "supplied-code", "--files", STORE, "--found-late", "--why", "the brief held it", "--by", "the TPM"))
+    app.models.coder = {f: [edit(*change)] for f, change in SECOND.items()}
+    before = json.loads((app.repo / role_exceptions.LEDGER).read_text())
+    stopped = app.build()
+    assert stopped.returncode == 1 and "passing tests do not settle it" in stopped.stderr, stopped.stderr[-800:]
+    said = role_exceptions.verdict(app.repo, 2)
+    assert said["tests"] == "passed" and said["rules"] == "broken" and STORE in said["confirmed"][0]
+    assert app.subjects()[0] == "[compliance] spec v2 \u2014 tests passed, Blueprint rules broken"
+    assert json.loads((app.repo / role_exceptions.LEDGER).read_text()) == before
+    assert not git(app.repo, "status", "--porcelain").strip()
+    assert "class=role" in (app.repo / ".measurement/counters").read_text()
+    asked = len(app.models.log)
+    ok(exception(app, "--kind", "supplied-code", "--files", STORE, *YES))
+    built = ok(app.build())
+    assert app.subjects()[0].startswith("[success] spec v2") and len(app.models.log) == asked, "it cost a model call"
+    said = role_exceptions.verdict(app.repo, 2)
+    assert said["rules"] in ("excepted", "not proven") and YES[-1] in said["confirmed"][0]
+    text = (app.repo / ".measurement/closing-v2.txt").read_text()
+    assert text in built.stdout and "TESTS: passed" in text and "CONFIRMED BREACH: breach reported afterwards" in text
+
+
+def test_landing_says_both_verdicts(released):  # noqa: F811
+    app = released
+    freeze_second(app)
+    app.models.coder = {f: [edit(*change)] for f, change in SECOND.items()}
+    run = ok(vm(app, "start")).stdout.split()[-1]
+    ok(vm_build(app, run))
+    shown = ok(vm(app, "land", run)).stdout
+    # This freeze never named its model, and the landing says so instead of "followed".
+    assert "spec v2\nTwo verdicts\n  TESTS: passed\n  BLUEPRINT RULES: NOT PROVEN" in shown and "not recorded: tpm" in shown, shown
+
+
+def test_a_build_whose_audit_breaks_is_not_accepted(released):  # noqa: F811
+    app = released
+    freeze_second(app)
+
+    def damage():    # the history is cut off while the build runs
+        (app.repo / ".git/shallow").write_text(git(app.repo, "rev-parse", "HEAD").strip() + "\n")
+        return edit(*SECOND[SW])
+    app.models.coder = {**{f: [edit(*change)] for f, change in SECOND.items()}, SW: [damage]}
+    stopped = app.build()
+    assert stopped.returncode != 0 and "not judged is not compliant" in stopped.stderr, stopped.stderr[-800:]
+    assert role_exceptions.verdict(app.repo, 2)["rules"] == "not audited"
+    assert not any(s.startswith("[success] spec v2") for s in app.subjects())
 
 
 # --- Failures are kept and named ------------------------------------------------

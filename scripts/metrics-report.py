@@ -181,11 +181,8 @@ def runs_block(runs: list[dict[str, str]]) -> str:
 def previous_spec(root: Path, milestone: str) -> int | None:
     """The spec version of the last success before `milestone`: a milestone
     owns the runs of every freeze after it, not only of its last freeze."""
-    if not sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^"):
-        return None
-    prev = first_match(root, [f"{milestone}^"], r"^\[success\] spec v", last=True)
-    found = RE_FEATURE.search(sh(root, "git", "log", "-1", "--format=%s", prev)) if prev else None
-    return int(found.group(1)) if found else None
+    earlier = earlier_successes(root, milestone)
+    return earlier[0][1] if earlier else None
 
 
 def newest_timings_copy(meas_dir: Path) -> Path | None:
@@ -362,10 +359,20 @@ def own_revs(root: Path, milestone: str) -> list[str]:
     """What `git log` takes to list the commits of this milestone alone: not
     those of any earlier success, on whichever branch it was built. The newest
     earlier success alone let a merged branch count twice (D-320)."""
+    return [milestone, *(f"^{sha}" for sha, _ in earlier_successes(root, milestone))]
+
+
+def earlier_successes(root: Path, milestone: str, spec: int | None = None) -> list[tuple[str, int]]:
+    """(sha, spec) of the successes before this one, newest first. A spec that
+    was accepted twice is one milestone: its first success ends nothing, or the
+    second would hold no freeze and no code (D-329, Everything v62)."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^"):
-        return [milestone]
-    earlier = sh(root, "git", "log", "--format=%H", "-E", r"--grep=^\[success\] spec v", f"{milestone}^").split()
-    return [milestone, *(f"^{sha}" for sha in earlier)]
+        return []
+    subject = re.match(r"\[success\] spec v(\d+)", sh(root, "git", "log", "-1", "--format=%s", milestone))
+    mine = spec if spec is not None else int(subject[1]) if subject else None
+    out = sh(root, "git", "log", "--format=%H %s", "-E", r"--grep=^\[success\] spec v[0-9]", f"{milestone}^")
+    found = [re.match(r"(\w+) \[success\] spec v(\d+)", line) for line in out.splitlines()]
+    return [(row[1], int(row[2])) for row in found if row and int(row[2]) != mine]
 
 
 def build_revs(root: Path, milestone: str, start: str) -> list[str]:
@@ -377,8 +384,8 @@ def milestone_window(root: Path, milestone: str) -> tuple[str, str]:
     """Return (prev_success_sha, first_refreeze_sha) for `milestone`."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
         return "", ""
-    prev = first_match(root, [f"{milestone}^"], r"^\[success\] spec v", last=True) \
-        if sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^") else ""
+    earlier = earlier_successes(root, milestone)
+    prev = earlier[0][0] if earlier else ""
     start = first_match(root, own_revs(root, milestone), r"^\[refreeze v", last=False)
     return prev, start
 
@@ -410,9 +417,10 @@ def roles_used(root: Path, revs: list[str]) -> dict[str, list[str]]:
             for role, models in sorted(found.items())}
 
 
-def acceptance_checks(root: Path, milestone: str, spec: int | None) -> dict[str, object]:
-    """What accepted each file, from the ledger the milestone committed (D-321)."""
-    text = sh(root, "git", "show", f"{milestone}:{role_exceptions.LEDGER}")
+def acceptance_checks(root: Path, milestone: str, spec: int | None, ledger: Path | None = None) -> dict[str, object]:
+    """What accepted each file, from the ledger the milestone committed (D-321),
+    or from the one it is about to commit."""
+    text = ledger.read_text() if ledger else sh(root, "git", "show", f"{milestone}:{role_exceptions.LEDGER}")
     try:
         tasks = json.loads(text)["specs"][str(spec)]["tasks"].values()
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -989,6 +997,7 @@ def compute_assessment(
         "feature": f"v{feature}" if feature else "",
         "roles": roles_used(root, own_revs(root, milestone)) if full_sha else {},
         "acceptance_checks": acceptance_checks(root, milestone, spec),
+        "verdicts": role_exceptions.verdict(root, spec),
         "exceptions": exceptions_of(root, previous_spec(root, milestone) or 0, spec),
         "model_usage": model_usage(meas_dir, began),
         "duration": {
@@ -1181,7 +1190,8 @@ def closing_report(a: dict, late: list[dict]) -> str:
     direct, supplied = kinds["direct"], kinds["supplied"]
     allowed = {(row["kind"], file) for row in late if row["approved"].strip() and not row["found_late"]
                for file in row["files"]}
-    out = [f"MILESTONE {a['feature'] or a['milestone']}", "", "Who did the work"]
+    out = [f"MILESTONE {a['feature'] or a['milestone']}", "", *role_exceptions.two_verdicts(a.get("verdicts")),
+           "", "Who did the work"]
     out += [f"  {role}: {', '.join(models)}" for role, models in a["roles"].items()] or ["  not recorded"]
     out += ["", f"Where the code came from ({many(len(files), 'file')}; matched by text, an indication and not proof)"]
     for kind, means in (("independent", "the coder's own"), ("guided", "part of it was in the instructions"),

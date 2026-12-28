@@ -75,6 +75,10 @@ to it — the project holds no pipeline code (D-186).
    a short task to try. Use it as you normally would. Tell the TPM what
    worked and what fell short. The milestone closes when the checked
    version delivers the outcome you wanted and you accept it (D-44).
+   - **Read both verdicts at the top of the closing report (D-329).** TESTS says the app
+     does what was agreed. BLUEPRINT RULES says who did the work and how. BROKEN or NOT
+     AUDITED means the milestone is not accepted, however green the tests are: you decide.
+     NOT PROVEN is accepted, with doubts listed for you to read.
    - **Read the audit, not only the report (D-328).** Every success ends with an
      ADHERENCE block. Ask an agent that did not run the milestone for
      `scripts/swbp adherence --app APP -- --report FILE`, where FILE is what you were told.
