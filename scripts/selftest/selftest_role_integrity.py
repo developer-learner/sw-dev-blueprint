@@ -183,6 +183,34 @@ def test_a_contract_may_hold_shapes_but_no_body():
     assert finished_code.contract_errors({"schemas": [{"id": "s", "notes": BODY.splitlines()}]}, "")
 
 
+# A real freeze was refused for this: new names beside standing ones were taken for an edit of the list.
+STANDING = ["src.main:app", "src.services.storage", "src.services.storage:save_snapshot", "src.services.email_file:extract_eml"]
+NEW_NAMES = ["src.services.epub_file", "src.services.epub_file:extract_epub", "src.services.mobi_file",
+             "src.services.mobi_file:extract_mobi", "src.services.plain_text", "src.db", "rich.table:Table.from_rows"]
+KNOWN = json.dumps({"entry_points": STANDING}, indent=1)
+
+
+def test_new_entry_points_beside_standing_ones_are_names_not_finished_code():
+    assert finished_code.contract_errors({"entry_points": STANDING + NEW_NAMES}, KNOWN) == []
+    assert finished_code.contract_errors({"entry_points": NEW_NAMES}, "") == []
+
+
+@pytest.mark.parametrize("entries", [
+    ["color: red", "display: none", "margin: 0"], ["color:red", "display:none", "margin:auto"],    # no module path
+    ["src.a:b;", "src.a:c;", "src.a:d;"], ["src.a:b = 1", "src.a.c = load()", "src.a.d = save()"],
+    ["src.a:run()", "x = src.a.load()", "y = src.a.save(x)"], ["src.a.b c", "src.a:b:c", "src/a.py:b"],
+    ["\n".join(NEW_NAMES)],    # one entry is one name
+    BODY.splitlines(), [BODY]])
+def test_anything_else_beside_the_entry_points_is_still_judged(entries):
+    assert finished_code.contract_errors({"entry_points": STANDING + entries}, KNOWN)
+    assert finished_code.contract_errors({"entry_points": STANDING + NEW_NAMES + entries + NEW_NAMES}, KNOWN)
+
+
+def test_the_form_of_an_entry_point_excuses_nothing_in_another_entry():
+    for key in ("schemas", "routes", "ui"):
+        assert finished_code.contract_errors({key: [{"id": "x", "notes": STANDING + NEW_NAMES}]}, KNOWN)
+
+
 # --- Every way an instruction reaches the coder ------------------------------
 
 def stage_supplied(app):

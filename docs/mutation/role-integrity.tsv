@@ -103,3 +103,8 @@ scripts/role_exceptions.py	    if not others and squash is None:	    if not othe
 scripts/adherence_audit.py	 | changed - set(whole)	 | set()	a second squash under one number is not judged
 scripts/role_exceptions.py	yes_to([r for r in rows[n + 1:] if r["found_late"]], rows[n]["kind"], rows[n]["files"])	""	a yes given after the disclosure does not settle it
 scripts/role_exceptions.py	for r in rows[n + 1:] if	for r in rows if	a yes settles what was told after it
+scripts/finished_code.py	            value = [v for v in value if not (isinstance(v, str) and _ENTRY_POINT.fullmatch(v)) or (len(v) > 11 and v in known)]	            pass	new entry points beside standing ones are taken for code
+scripts/finished_code.py	 or (len(v) > 11 and v in known)]	]	new entry points cover other text beside them
+scripts/finished_code.py	_ENTRY_POINT.fullmatch(v)	_ENTRY_POINT.match(v)	a statement that starts like an entry point passes as one
+scripts/finished_code.py	r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?::	r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::	a style rule passes as an entry point
+scripts/finished_code.py	if key == "entry_points" and isinstance(value, list):	if isinstance(value, list):	the form of an entry point excuses other entries

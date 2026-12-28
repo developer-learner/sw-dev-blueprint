@@ -263,6 +263,9 @@ written by an agent that lies: all of this runs as one user. Work merged from an
 branch is reported, not stopped.
 **Alternatives considered:** forbidding phrases ("find exactly", "replace by") refused
 good briefs and missed bare code. A second model as judge adds a call and an opinion.
+**Entry points (2026-12-29):** a new `module:name` in `contracts.entry_points` is a name. Beside standing ones it was
+counted as an edit of the list, and five of them stopped a real Testchat freeze. Only a whole entry of that form, in that list, is
+left out of the count; anything else beside it is judged as before.
 **Do not suggest:** raising the limit because a brief was refused; an override without
 the CEO's words.
 

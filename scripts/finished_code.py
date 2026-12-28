@@ -314,6 +314,10 @@ def document_errors(name: str, text: str, known: str) -> list[str]:
             for heading, body in _sections(text) if (why := finding(body, known))]
 
 
+# A dotted module, and at most one name in it: `src.services.files:extract`. No statement has this form.
+_ENTRY_POINT = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?::[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)?", re.ASCII)
+
+
 def contract_errors(contracts: dict, known: str) -> list[str]:
     """Finished code inside a contract entry. Checks and maps are not entries."""
     def texts(value: object) -> Iterator[str]:
@@ -329,6 +333,9 @@ def contract_errors(contracts: dict, known: str) -> list[str]:
     for key, value in contracts.items():
         if key in ("smoke_checks", "test_mapping", "files", "changed_files", "no_edit_files", "prototype_refs"):
             continue
+        if key == "entry_points" and isinstance(value, list):
+            # New names beside standing ones are not an edit. The standing ones stay: anything else beside them is.
+            value = [v for v in value if not (isinstance(v, str) and _ENTRY_POINT.fullmatch(v)) or (len(v) > 11 and v in known)]
         for text in texts(value):
             # A string is set out as code when it has lines of its own.
             why = finding(f"```\n{text}\n```" if "\n" in text else text, known)
