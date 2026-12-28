@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-317 — 2026-12-28 — The one-worker comparison run has a clone of its own
+
+**Decision:** `parallel_compare.py` runs the single-worker suite in its own clone and
+the parallel suite in fresh ones.
+**Reason:** the first worker reused the clone of the single run. `.cache` is writable,
+so files left there could hide a test that fails without them, and the comparison
+said "agrees". Which test got that worker depended on timing, so the self-test
+failed only now and then (GitHub, 2026-12-27).
+**Do not suggest:** rerunning or skipping that self-test when it fails.
+
 ## D-316 — 2026-12-27 — GitHub runs the same small check on every app commit
 
 **Decision (CEO):** an app's GitHub check is a fixed core: lint, type check, every
