@@ -40,7 +40,7 @@ scripts/adherence_audit.py	if not role_exceptions.yes_to(late, b["kind"], b["fil
 scripts/adherence_audit.py	            if said["rules"] == "broken" and not named:	            if False:	a broken verdict that names no breach is released
 scripts/adherence_audit.py	        stops += [f"{where}: {point}" for point in open_points]	        [f"{where}: {point}" for point in open_points]	a squashed breach is released
 scripts/role_exceptions.py	for row in rows if row["kind"] == kind and row["approved"].strip()	for row in rows if row["approved"].strip()	a yes to one kind covers another
-scripts/role_exceptions.py	if files and set(files) <= set(named) else ""	if files and set(files) & set(named) else ""	a yes to one file covers its neighbours
+scripts/role_exceptions.py	    return " / ".join(dict.fromkeys(named[file] for file in files)) if files and set(files) <= set(named) else ""	    return " / ".join(dict.fromkeys(named.values())) if files and set(files) & set(named) else ""	a yes to one file covers its neighbours
 scripts/adherence_audit.py	open_, at=tip).run	open_).run	release reads the approvals of the checkout
 scripts/adherence_audit.py	role_exceptions.verdict(root, number, tip)	role_exceptions.verdict(root, number)	release reads the verdict in the folder
 scripts/metrics-report.py	role_exceptions.records(root, rev) if spec	role_exceptions.records(root) if spec	an uncommitted yes counts
