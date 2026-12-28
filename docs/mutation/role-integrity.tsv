@@ -5,9 +5,9 @@ scripts/finished_code.py	BLOCK_LIMIT = 3 	BLOCK_LIMIT = 99 	finished code set ou
 scripts/finished_code.py	TOTAL_LIMIT = 12 	TOTAL_LIMIT = 999 	finished code inside sentences is accepted
 scripts/finished_code.py	    if _EDIT_MARK.search(text):	    if False:	the coder's own edit blocks are accepted in a brief
 scripts/validate-plan.py	errs += [e for e in [finished_brief_error("diagnosis.revised_brief", file, rb)] if e]	pass	a revised brief carries finished code
-scripts/role_exceptions.py	and row["after"] == since		an approval outlives its milestone
-scripts/role_exceptions.py	and not row["found_late"] 		a breach found late becomes a permission
+scripts/role_exceptions.py	and row["after"] == since	 	an approval outlives its milestone
+scripts/role_exceptions.py	and not row["found_late"] 	 	a breach found late becomes a permission
 scripts/role_exceptions.py	        return 1 if open_changes else 0	        return 0	another role writes the code unnoticed
-scripts/completion-ledger.py	 or tests != len(task.get("tests", []))		mapped tests that never ran count as acceptance
-scripts/completion-ledger.py	 or not (tests or smoke)		a file nothing checked is accepted
+scripts/completion-ledger.py	 or tests != len(task.get("tests", []))	 	mapped tests that never ran count as acceptance
+scripts/completion-ledger.py	 or not (tests or smoke)	 	a file nothing checked is accepted
 scripts/metrics-report.py	(False, "NO APPROVAL RECORDED")	(False, "you approved it")	an unapproved departure is reported as approved

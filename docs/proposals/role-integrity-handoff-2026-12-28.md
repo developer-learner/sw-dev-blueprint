@@ -37,9 +37,11 @@ and gives no new check, so it is not proposed; it remains the CEO's choice.
 | 7 Checks must run | `test_no_success_is_recorded_without_checks_that_ran` | none |
 | 8 Substitution blocked | `..._stops_the_build_until_the_ceo_agrees`, `..._while_the_build_runs_...` | none |
 | 9 Approved exceptions | same, `..._ends_with_its_milestone`, `..._added_to_the_saved_report` | none |
-| 10 Old self-tests | whole suite | RESULTS_SUITE |
+| 10 Old self-tests | whole suite | 1,740 passed, 0 failed, 0 skipped (1,681 before) |
 
-RESULTS_MUTATION
+Twelve planted faults were all caught (`docs/mutation/role-integrity.tsv`, and the
+reworded one in `build-guards.tsv`). That last one was missed by
+`selftest_build_guards.py` alone and caught by the suite its list names.
 
 First-attempt acceptance by class, Everything v171 to v223, as now measured (small
 numbers, no controlled comparison):
@@ -52,7 +54,8 @@ numbers, no controlled comparison):
 Existing tests that were changed: the test copies now receive the two new files; five
 fixtures write the new acceptance record; one test that landed a hand edit inside a
 milestone now has to be refused first and approved second; one planted fault was
-reworded to match its line. No assertion was removed.
+reworded to match its line. One test was replaced because it
+asserted the old rule: `test_an_approved_prototype_is_supplied_code` (D-320).
 
 ## Limits
 
