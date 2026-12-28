@@ -1546,6 +1546,115 @@ def test_an_incremental_check_still_stops_on_the_others_false_or_missing_report(
         assert published(past, f"{before}..HEAD").returncode == 1, name
 
 
+def later(past, base):
+    """What is said when only what came after `base` is pushed; all of the history has to agree."""
+    done = published(past, f"{base}..HEAD")
+    assert done.returncode == published(past).returncode, done.stdout
+    return done
+
+
+def here(past):
+    return git(past.root, "rev-parse", "HEAD").strip()
+
+
+def test_a_report_that_turns_false_after_publication_stops_the_later_push(settled):
+    recorded_for(settled, "It works.")
+    base = here(settled)
+    recorded_for(settled, "  7 independent: the coder's own\n")
+    done = later(settled, base)
+    assert done.returncode == 1 and "the closing report is not true" in done.stdout
+    recorded_for(settled, TRUE)
+    assert later(settled, base).returncode == 0
+
+
+def test_an_edited_report_is_judged_by_its_words_in_a_later_push(settled):
+    row = reported(settled, TRUE)
+    base = here(settled)
+    settled.commit("edited", "human", {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": {**row, "accepted": "0" * 64}}})})
+    assert later(settled, base).returncode == 1
+
+
+@pytest.mark.parametrize("found_late", [True, False])
+def test_an_approval_taken_out_after_publication_stops_the_later_push(past, found_late):
+    yes = LATE if found_late else {**LATE, "after": 1, "found_late": False}
+    past.freeze(2, "Cancel.")
+    if not found_late:
+        told(past, yes)
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    if found_late:
+        told(past, yes)
+    base = here(past)
+    assert published(past).returncode == 0
+    told(past)
+    assert later(past, base).returncode == 1
+    told(past, yes)
+    assert later(past, base).returncode == 0
+
+
+def test_a_breach_told_after_publication_stops_the_later_push(settled):
+    base = here(settled)
+    told(settled, {**LATE, "approved": ""})
+    assert later(settled, base).returncode == 1
+    told(settled, LATE)
+    assert later(settled, base).returncode == 0
+
+
+def test_a_later_push_judges_only_the_milestone_whose_records_changed(past):
+    """v2 was published with a breach that nobody settled; v3's report says nothing about v2."""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    past.freeze(3, "More.")
+    past.build("src/b.js", BODY, WORDS)
+    past.finish(3, path="src/b.js")
+    base = here(past)
+    (past.root / "told.txt").write_text("The coder wrote it.")
+    assert judge(past, "--record-report", str(past.root / "told.txt")).returncode == 0
+    past.commit("[report]", "human", {})
+    done = published(past, f"{base}..HEAD")
+    assert done.returncode == 0 and "1 milestone(s) judged" in done.stdout, done.stdout
+    base = here(past)
+    past.commit("notes", "human", {"notes.md": "x"})
+    assert "0 milestone(s) judged" in published(past, f"{base}..HEAD").stdout
+    told(past, {**LATE, "files": ["src/z.js"]})    # v2 again, and with it what was open there
+    assert "BLOCKED v2: the coder was handed code" in published(past, f"{base}..HEAD").stdout
+
+
+def test_a_changed_record_is_judged_for_each_work_with_that_number(past):
+    """The published one's approval goes; the one merged in earlier has nothing against it."""
+    two_branches(past, WORDS, ours=HANDED)
+    yes = {**LATE, "work": work_of(past, "HEAD")}
+    told(past, yes)
+    base = here(past)
+    assert published(past).returncode == 0
+    told(past)
+    done = later(past, base)
+    assert done.returncode == 1 and "2 milestone(s) judged" in done.stdout
+
+
+def test_a_later_push_judges_a_squashed_milestone_by_its_changed_records(past):
+    squashed(past, "broken", BROKEN, {**LATE, "files": ["src/a.js", "src/b.js"]})
+    base = here(past)
+    assert published(past).returncode == 0
+    told(past)
+    assert later(past, base).returncode == 1
+    clean = {"tests": "passed", "rules": "followed", "breaches": [], **{kind: [] for kind in adherence_audit.KINDS}}
+    past.commit("a kinder record", "human", {str(role_exceptions.VERDICTS): json.dumps({"specs": {"2": clean}})})
+    base = here(past)
+    past.commit("a worse one", "human", {str(role_exceptions.VERDICTS): json.dumps({"specs": {"2": {**clean, "rules": "not audited"}}})})
+    assert later(past, base).returncode == 1
+
+
+@pytest.mark.parametrize("name", [role_exceptions.REPORTS, role_exceptions.VERDICTS, role_exceptions.RECORD])
+def test_a_later_push_with_an_unreadable_record_is_not_released(settled, name):
+    base = here(settled)
+    settled.commit("broken", "human", {str(name): "{"})
+    assert published(settled, f"{base}..HEAD").returncode != 0
+    settled.commit("put right", "human", {str(name): "" if name == role_exceptions.RECORD else json.dumps({"specs": {}})})
+    assert published(settled, "HEAD~1..HEAD").returncode == 0
+
+
 @pytest.mark.parametrize("field", ["candidate", "accepted"])
 def test_a_report_counts_for_exactly_the_revision_it_names(settled, field):
     row = reported(settled, TRUE)

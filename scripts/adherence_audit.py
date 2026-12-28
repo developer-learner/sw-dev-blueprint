@@ -541,8 +541,38 @@ def propose_report(root: Path, subject: str) -> int:
         return 3
 
 
+def touched(root: Path, base: str, tip: str, accepted: set[int]) -> set[int]:
+    """The accepted milestones whose report, verdict or approvals are not what they were at `base`. They can be
+    published already: what is recorded about them now is published now, so they are judged again (D-333)."""
+    def by_spec(path: Path, ref: str) -> dict[str, object]:
+        try:
+            return dict(json.loads(role_exceptions.content(root, path, ref) or '{"specs": {}}')["specs"])
+        except (ValueError, KeyError, TypeError) as exc:
+            if ref == tip:
+                raise ValueError(f"{path} cannot be read: {exc}") from exc
+            return {}    # broken before: all that stands there now is new
+
+    def rows(ref: str) -> list[dict]:
+        try:
+            return role_exceptions.records(root, ref)
+        except ValueError:
+            if ref == tip:
+                raise
+            return []
+
+    changed: set[int] = set()
+    for path in (role_exceptions.REPORTS, role_exceptions.VERDICTS):
+        old, new = by_spec(path, base), by_spec(path, tip)
+        changed |= {int(n) for n in old.keys() | new.keys() if old.get(n) != new.get(n)}
+    old_, new_ = rows(base), rows(tip)
+    for row in [r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]:
+        # As the audit reads it: a late one speaks of the milestone that took in its spec, another of the next one finished.
+        changed.add(min((n for n in accepted if (n >= row["spec"] if row["found_late"] else n > row["after"])), default=0))
+    return changed & accepted
+
+
 def release(root: Path, spec: str) -> int:
-    """Every milestone this range publishes, judged again: a record can be old, missing or edited.
+    """Every milestone this range publishes, or changes the records of, judged again: a record can be old, missing or edited.
     Approvals and verdicts come from the revision published, never from the folder (D-333)."""
     tip = spec.split("..")[-1].removesuffix("^!") or "HEAD"
     tip = authorship.git(root, "rev-parse", "--verify", "--quiet", f"{tip}^{{commit}}").strip()
@@ -559,6 +589,14 @@ def release(root: Path, spec: str) -> int:
     aside = parallels(root, spec, seen)
     work = [(n, sha, False) for n, sha in [*sorted(seen.items()), *aside]]
     ended = specs_at(tip)
+    base = authorship.git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip() if base else ""
+    whole = successes(root, tip) if base else {}
+    again = touched(root, base, tip, ended | set(whole)) if base else set()
+    if again:
+        beside = [row for row in parallels(root, tip, whole) if row[0] in again]
+        known = {sha for _, sha, _ in work}
+        work += [(n, sha, False) for n, sha in [*((n, whole[n]) for n in sorted(again & set(whole))), *beside] if sha not in known]
+        aside += [row for row in beside if row not in aside]
     frozen = role_exceptions.frozen(root, tip)
     if frozen > max(ended | set(seen), default=0):
         work.append((frozen, tip, True))    # published unfinished: what is known of it counts
@@ -614,11 +652,10 @@ def release(root: Path, spec: str) -> int:
             elif r["area"] == "report" and r["kind"] == "insufficient":
                 print(f"adherence: v{number} NOT CHECKED: {r['text']}")
     # A squash merge drops the success commit and the history under it (D-265). Then only the record is left.
-    before = max(specs_at(base), default=0)
-    for number in sorted(ended - specs_at(base) - set(seen)):
+    for number in sorted((ended - specs_at(base) | again & ended) - set(seen) - (again & set(whole))):
+        before = max((n for n in ended if n < number), default=0)
         said = role_exceptions.verdict(root, number, tip)
         late = [r for r in told if before < r["spec"] <= number]
-        before = number
         where = f"v{number}, history squashed, recorded verdict {said['rules'] if said else 'missing'}"
         if said is None or said["rules"] == "not audited":
             open_points = ["nobody judged it, and no approval stands in for that"]

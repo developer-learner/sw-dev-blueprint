@@ -85,3 +85,11 @@ scripts/adherence_audit.py	|(?:failed|halted|discarded)\s+(?:build\s+)?runs?)\b"
 scripts/adherence_audit.py	self.OF_TESTS.sub("", text), re.I):	text, re.I):	a word about tests hides a stopped run
 scripts/adherence_audit.py	tip) if row["candidate"] not in rest), None)	tip)), None)	the report of the wrong branch is judged
 scripts/adherence_audit.py	None if rest else role_exceptions.accepted(root, spec_, tip)	role_exceptions.accepted(root, spec_, tip)	the other milestone decides whether a report is needed
+scripts/adherence_audit.py	        changed |= {int(n) for n in old.keys() | new.keys() if old.get(n) != new.get(n)}	        pass	a report changed after publication is not judged
+scripts/adherence_audit.py	    for path in (role_exceptions.REPORTS, role_exceptions.VERDICTS):	    for path in (role_exceptions.REPORTS,):	a squashed verdict changed after publication is not judged
+scripts/adherence_audit.py	[r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]	[r for r in new_ if r not in old_]	an approval taken out after publication is not noticed
+scripts/adherence_audit.py	[r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]	[r for r in old_ if r not in new_]	a breach told after publication is not noticed
+scripts/adherence_audit.py	(n >= row["spec"] if row["found_late"] else n > row["after"])	n >= row["spec"] and row["found_late"]	an approval given during a build belongs to no milestone
+scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(whole)), *beside]	one changed record has every milestone judged again
+scripts/adherence_audit.py	(ended - specs_at(base) | again & ended)	(ended - specs_at(base))	a squashed milestone is not judged again
+scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(again & set(whole)))]	the other work with the number is not judged again
