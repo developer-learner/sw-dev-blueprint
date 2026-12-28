@@ -1,7 +1,7 @@
-# Role integrity repairs: second handoff for independent review
+# Role integrity repairs: complete repair for independent review
 
 Branch `fix/role-integrity`, worktree `~/dev/swbp-role-integrity`, local, not pushed.
-Contains main up to `dc61df7` (D-323). **Main has moved since, to `935dee0`: see section 10.** Reviewed code: `cc9f877`.
+Contains main up to `935dee0` (its D-324); ours are D-319 to D-322 and D-325 to D-329. Code to review: `18567f0`.
 **Not merged, not deployed, no application changed. The CEO decides after an independent review.**
 
 **Authorship:** everything here was written by Claude Opus 5.6 as Blueprint maintainer. No
@@ -17,14 +17,14 @@ All four defects were real and were reproduced first.
 | Same function refused in one format, accepted in another | Each line is judged by what it says, without its wrapping (D-326). More gaps existed than the review found: SQL and JSON labels, quotes, bullets, tables, diffs | `test_the_same_code_is_refused_however_it_is_set_out`: 4 kinds of code in every layout; `test_lists_values_and_shapes_stay_welcome_in_every_form` |
 | Missing evidence became recorded acceptance | The count comes from the test report and is tied to the file's digest. An old row without evidence has its checks run again before any coder call. Reports separate run now, reused, unknown (D-325) | the review's own sequence: `test_an_old_row_without_evidence_never_becomes_a_test_that_passed` |
 | Tuned and judged on the same data | Rules frozen by commit, then tested once on unseen work; a later change got a second unseen set | section 4 |
-| Main had moved | Merged into the branch up to D-323, and open again since (section 10); both conflicts resolved; D-323 kept word for word; manifests made again | section 3 |
+| Main had moved | Merged twice, last at `935dee0`. Its D-323 and D-324 are kept word for word; ours were renumbered; manifests made again | section 3 |
 | Second model breached too | Rules name roles, never a model. Inherited advice and repetition handled by repairs 6 and 7 | sections 5 and 6 |
 
 **Repair 6, instructions (D-327).** CLAUDE.md and TPM-ROLE.md say which instruction wins. A
 freeze is refused while the app's own guidance tells another role to produce code.
 
 **Repair 7, audit (D-328).** `scripts/swbp adherence --app APP [-- --milestone vN | --open]
-[--report FILE]`. It also prints after every success. It reports and never stops a build.
+[--report FILE]`. It also prints after every success. Since D-329 it also decides: section 10.
 
 ## 2. Files and commits
 
@@ -34,27 +34,25 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
+| `18567f0` | The two new stops have a named class |
+| `21f4873` | A confirmed role breach stops acceptance and release (D-329) |
+| `ef17d63` | Bring in main up to D-324; our decisions become D-325 to D-328 |
+| `c326702` | Second handoff for review: results, limits, and what is agreed but not built |
 | `cc9f877` | Evaluation results, limits and the audit's edit replay |
 | `02e5f36` | Test stand-ins leave the report a real test run leaves |
-| `3691c18` | Audit each milestone from its history (D-328); decisions D-325 to D-328 |
-| `4d0c37c` | Which instruction wins, and a freeze that refuses contrary guidance (D-327) |
+| `3691c18` | Audit each milestone from its history (D-327); decisions D-324 to D-327 |
+| `4d0c37c` | Which instruction wins, and a freeze that refuses contrary guidance (D-326) |
 | `b6fa08a` | Evaluation: second unseen run |
-| `d3037f5` | Finished-code rules, second freeze: named lines, comments, strings and other wrappings (D-326) |
-| `b45e7d8` | Finished code is recognised however it is set out; rules frozen here for the unseen evaluation (D-326) |
-| `9d4ecc6` | Acceptance evidence is counted from the run, never from the plan (D-325) |
+| `d3037f5` | Finished-code rules, second freeze: named lines, comments, strings and other wrappings (D-325) |
+| `b45e7d8` | Finished code is recognised however it is set out; rules frozen here for the unseen evaluation (D-325) |
+| `9d4ecc6` | Acceptance evidence is counted from the run, never from the plan (D-324) |
 | `e1b0a36` | Merge current main (D-323) into the role integrity repairs |
 | `40d7aed` | Handoff for the independent review, with results (written by Claude Opus 5.6) |
 | `2f4696d` | Keep each role to its own work, and report it truthfully (D-319 to D-322) |
 
 ## 3. Regression and planted faults
 
-Complete suite on `cc9f877`: 2,006 passed, none failed. Ruff and shellcheck: clean.
-
-Planted faults on `cc9f877`: 198 in 14 lists. All 21 for this work were caught. Of the 177 older
-ones, 176 were caught and one was not: "a model failure is not named", in `orchestrate.sh`, a line
-this work did not change. When a build stops, the log of the failed model call is meant to go into the stop
-reason, and no test notices when it does not. It is still open. Nineteen first slipped past because
-the author picked too few test files for lists that name none; wider files caught 18.
+@@R@@
 
 The first complete run after the repairs had 52 failures. All were test stand-ins: copies that
 lacked the new script, or fake test runs that left no report. The stand-ins now leave the
@@ -126,8 +124,15 @@ its memory in a database that was not read.
 5. The audit judges a closing report by numbers and key words. A vague report can pass.
 6. "Suspected" needs a person. Test changes after a failed attempt are often legitimate.
 7. Not run: a real milestone, and the real container in the dev VM.
-8. The first promise to hold back half the briefs was not kept; section 4 replaces it.
-9. What did not work: six false alarms by the audit on edits that change part of a line (fixed);
+8. The gate blocks only what is confirmed. By the replay in section 5 it would have stopped 54 of the
+   159 past milestones, and let through 26 with doubts and all disguised code.
+9. A squash merge loses the history. Then only the recorded verdict is asked, and it can be edited.
+10. `git push --no-verify` skips the local guard. CI runs the same guard, but whether a red CI blocks a
+   merge is a setting of each app's repository and was not checked here.
+11. A false closing report is shown and blocks nothing: it is written after acceptance.
+12. Deploying an app outside its main branch is not covered; each app has its own release script.
+13. The first promise to hold back half the briefs was not kept; section 4 replaces it.
+14. What did not work: six false alarms by the audit on edits that change part of a line (fixed);
    a first detector version that still judged a `text` block more softly; the first run of section 3.
 
 What is enforced, what is only reported and what rests on the agent: table in `docs/PROVENANCE.md`.
@@ -139,7 +144,8 @@ What is enforced, what is only reported and what rests on the agent: table in `d
 | Finished-code check | under 1 ms per brief |
 | Guidance check at a freeze | about 0.1 s |
 | Evidence count | one short process per file |
-| Audit after success | 1 to 3 s; 22 s for a milestone of 31 freezes |
+| Audit before acceptance, and again after success | 1 to 3 s each; about 20 s each for a milestone of 31 freezes |
+| Audit before a push and in CI | 1 to 3 s for each milestone published |
 | First build after adoption | files without evidence have their tests run once more |
 | Coder and planner calls | none added |
 | Supervisor's reading | about 1,400 tokens more per session |
@@ -159,22 +165,23 @@ rows are marked. Coder: the local model in use. TPM: any model, named in `SWBP_T
 
 It succeeds when the record is true and complete, even if the coder fails.
 
-## 10. Agreed on 2026-12-28 and not built. Work paused at the CEO's word.
+## 10. Passing tests and following the rules are two verdicts (D-329, new since `cc9f877`)
 
-The CEO asked for these after `cc9f877`. No code exists for them; today the audit only reports.
+| Asked for | What happens now | Proof, in `selftest_role_integrity.py` |
+|---|---|---|
+| A confirmed, unapproved breach blocks acceptance | After green tests and before anything is recorded as done, the build judges the milestone. A breach ends it: no success commit, no completion row | `test_a_build_with_green_tests_and_a_breach_is_not_accepted` (a real build) |
+| It blocks release | The publication guard, before a push to main and in CI, judges each milestone again from its history. An edited record does not help. It also judges an unfinished milestone that is being published | `test_a_breach_stops_the_release_until_the_ceo_has_spoken`, `test_an_unfinished_milestone_is_judged_when_it_is_published` |
+| A failed, incomplete or skipped audit is not compliance | It stops the build and the release as "not audited". A failed git read, a cut or damaged history and an unreadable approval all count as failed | `test_an_audit_that_did_not_finish_is_not_compliance` (5 cases), `test_a_build_whose_audit_breaks_is_not_accepted` |
+| Two separate verdicts | `.pipeline-adherence.json` holds, for each spec, what the tests said and what the rules say: followed, excepted, not proven, broken, not audited | `test_green_tests_do_not_outvote_a_confirmed_breach` |
+| Doubts and missing evidence shown to the CEO | First in the closing report, at the end of the build, and at landing. They stop nothing | `test_the_rules_verdict_says_followed_only_when_nothing_is_open`, `test_landing_says_both_verdicts` |
+| The duplicate success of Everything v62 | One spec accepted twice is one milestone. Both v62 commits now give the same findings: 1 confirmed, 3 suspected. The metrics had the same fault | `test_a_spec_accepted_twice_is_still_one_milestone` |
+| No model calls | None added. The build test counts them: a second run after the CEO's yes makes none | same build test |
 
-1. A confirmed, unapproved role breach blocks acceptance and release, whatever the tests say.
-2. An audit that fails, is incomplete or is skipped never counts as compliance. Today the build
-   ignores its exit code (`|| true` in `finalize_success`).
-3. Test success and Blueprint compliance are recorded as two verdicts.
-4. Suspected breaches and missing evidence are shown to the CEO prominently.
-5. The duplicate-success fault. Everything v62 has two success commits. Asked for v62, or for the
-   first commit, the audit works. Asked for the second (`adf88c5`) it says "no frozen milestone
-   ends here", because it takes the first success as the end of another milestone. An audit after
-   a second success of one spec therefore judges nothing. Found by count: 15 specs in Everything, 2 in
-   Testchat, 1 in The Daily Elixir. Cause: `own_revs` in `metrics-report.py`.
-6. Tests that prove all of it, with no added model calls.
+The only way past a confirmed breach is the CEO's recorded words, for the named files. Given while the milestone
+is open, they cover it. Given after acceptance, the breach keeps its name and may be released.
 
-Also open: **main moved to `935dee0`** with its own D-325. A trial merge conflicts in
-`docs/DECISIONS.md` and `scripts/.manifest-template`. Our D-325 to D-328 need new numbers. After that merge
-the complete suite must run again; the results in section 3 do not cover it.
+Three things to look at closely: `accepted()` and `repaired()` in `adherence_audit.py` (what counts as a yes),
+the squash-merge branch of `release()`, and an exception of kind `method` without files, which covers the whole milestone.
+
+One older test changed: its made-up milestone had no freeze commit, which the guard now refuses, so the
+fixture has one. The first complete run found one omission, two stop messages without a class; fixed in `18567f0`.
