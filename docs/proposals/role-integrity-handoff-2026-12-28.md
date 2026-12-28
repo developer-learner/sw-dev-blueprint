@@ -1,6 +1,6 @@
 # Role integrity repairs: for the second re-review
 
-> **Read sections 15 to 17 first.** The three corrections to `004f601`, the safeguard for parallel branches, and
+> **Read section 18 first, then 15 to 17.** The three corrections to `004f601`, the safeguard for parallel branches, and
 > the full verification. Statements further up that something "was not run" describe the version of that time;
 > section 17 replaces them.
 
@@ -378,8 +378,7 @@ Each needs its own true report: the other's came in with its branch and is recog
 number accepted twice on one line is still one milestone.
 Tests: `test_two_milestones_with_one_number_are_both_judged`, `test_two_clean_milestones_with_one_number_pass`,
 `test_the_other_milestone_brings_its_own_report` (3 cases).
-Limit: an approval names a spec number and files, not a branch. A yes for a file in one of the two also covers a breach of the same
-kind in the same file of the other.
+The limit named here before, that a yes for one also covered the other, is closed in section 18.
 
 ## 17. Verification
 
@@ -387,7 +386,7 @@ kind in the same file of the other.
 |---|---|
 | Repair tests, first run ever | 418 passed, 2 failed. One was a fault in the code (section 16: a clean milestone was refused because of the other one's report), one a wrong expectation in a test |
 | Simulated milestone | passes: freeze, build, release check on a copy with no run records (as in CI), a false report stopped there, corrected, merged, squashed, and stopped again without its report. Real commands, scripted stand-in models: `test_a_whole_milestone_from_freeze_to_release` |
-| Complete suite | `fc5dfc5`: 2,180 passed, 0 failed. Only this handoff changed after it |
+| Complete suite | `fc5dfc5`: 2,180 passed, 0 failed. The code changed after it: section 18 |
 | Planted faults, this work | 77 of 77 caught, after two corrections: one gap in the tests, now `test_a_recorded_finding_counts_even_when_nothing_here_repeats_it`; and one planted fault that only crashed the check, which still blocks, rewritten so that it does what it says |
 | Planted faults, older | 177 of 177 caught: 159 by their own small test sets, 12 by a wider set, 6 by the two test files that guard them. No test was changed for these |
 | Historical replay | 161 milestones in four apps since 11 October 2026, read-only: 54 with a confirmed breach, 27 only suspected, 80 with nothing found, none that could not be judged. Before the gap fixes: 159 milestones, 54, 26 and 79 |
@@ -403,3 +402,20 @@ committed code. A fault that the quick tests did not catch was run again on all 
 | Approved | nothing for merging |
 
 Not covered: a real milestone with a real model, a real app moved to this builder, and the timings of section 8, which were not repeated.
+
+## 18. Three findings of the review, corrected
+
+Each was reproduced with a failing test on the reviewed version before anything was changed.
+
+| Finding | Now | Tests |
+|---|---|---|
+| A yes for one of two same-number milestones cleared the other | A yes is bound to the accepted work. A late one records its revision (`--work`, asked for only when there is more than one); one given during a build counts for the build whose record held it; one that does not say counts for neither | `test_an_approval_for_one_milestone_never_clears_the_other_with_its_number`, `test_an_approval_given_during_one_build_is_not_the_others`, `test_the_approval_each_branch_had_when_it_was_accepted_stays_its_own`, `test_a_late_approval_records_which_work_it_means` |
+| "0 failed runs" and "No tests failed" hid a stopped run | The first is read as a false count. Words about tests no longer count as telling of a stopped run | `test_words_that_hide_a_stopped_run_are_false`, `test_words_that_tell_of_the_stopped_run_are_true` |
+| `main..HEAD` judged the wrong branch's report | The report is chosen by asking the whole history which work it names, also work published before the range | `test_an_incremental_check_reads_each_milestones_own_report`, `test_an_incremental_check_still_stops_on_the_others_false_or_missing_report`, `test_one_milestones_need_for_a_report_is_not_the_others` |
+
+Where a number stands for one work, approvals work as before.
+
+Run for this, as the CEO limited it: the repair tests (436 passed, on `81cbc85`); these with the gate, VM and readiness
+tests (1,165 passed, on `d0dca2c`, which has the same code; one test came after); the 8 new planted faults (all caught, one after that
+added test). **Not run again on this version:** the complete suite, the other 254 planted faults, the replay.
+Every older planted fault was checked to still fit the code. Two noncritical findings are in `tasks/BACKLOG.md`.
