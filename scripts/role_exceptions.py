@@ -167,27 +167,16 @@ def blob_of(root: Path, rev: str, name: str) -> str:
 
 
 def merged_spec(root: Path, sha: str) -> list[str]:
-    """Files of the frozen spec that a merge put together itself (D-333). A freeze is one whole:
-    version, checksum list, and the tests and documents on that list. A merge may take one side's,
-    never a mixture, even when each line, or each file, stood on some side. Git's own clean joining
-    of two freezes is a mixture too: nobody froze the result."""
+    """Files of the frozen spec that a merge put together itself (D-333). A freeze is one whole: all of
+    tests/ and scripts/.approved/, on the checksum list or not. A merge may take one side's, never a
+    mixture, even when each line, or each file, stood on some side. Git's own clean joining of two
+    freezes is a mixture too: nobody froze the result. Named are the files that differ from the nearest side."""
     parents = git(root, "log", "-1", "--format=%P", sha).split()
     if len(parents) < 2:
         return []
-
-    def names(*args: str) -> set[str]:
-        return {n for n in git(root, "diff-tree", "-r", "--name-only", "-z", "--no-commit-id", *args, "--",
-                               "tests", f"{VERSION.parent}/").split("\0") if n}
-
-    own = names("-c", sha)    # whole files, unlike code: like no side at all
-    core = [VERSION.as_posix(), (VERSION.parent / "frozen-manifest").as_posix()]
-    now = [blob_of(root, sha, f) for f in core]
-    sides = [p for p in parents if [blob_of(root, p, f) for f in core] == now]
-    if not sides and not own & set(core):
-        own |= set(core)    # the version of one freeze with the list of another
-    listed = {line.split(None, 1)[1] for line in (content(root, Path(core[1]), sha) or "").splitlines() if len(line.split(None, 1)) == 2}
-    apart = [{n for n in names(p, sha) if n.startswith("tests/") or n in listed} for p in sides or parents]
-    return sorted(own | min(apart, key=len))
+    apart = [[n for n in git(root, "diff-tree", "-r", "--name-only", "-z", side, sha, "--",
+                             "tests", VERSION.parent.as_posix()).split("\0") if n] for side in parents]
+    return sorted(min(apart, key=len))
 
 
 def merged_code(root: Path, sha: str, lanes: list[str]) -> list[str]:

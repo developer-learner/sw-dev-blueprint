@@ -59,9 +59,6 @@ scripts/adherence_audit.py	sure = bool(plain and handed[True]) and not named(han
 scripts/adherence_audit.py	                judge(bool(sure), f"the closing report does not mention: {first}")	                judge(False, f"the closing report does not mention: {first}")	hiding a confirmed breach is only a doubt
 scripts/adherence_audit.py	(saved.read_text(errors="replace"), saved.name) if mine else None	(saved.read_text(errors="replace"), saved.name)	the saved report of another milestone counts
 scripts/adherence_audit.py	            frozen = role_exceptions.merged_spec(self.root, sha)	            frozen = []	a test or the spec changed while merging goes unseen
-scripts/role_exceptions.py	    own = names("-c", sha)    # whole files, unlike code: like no side at all	    own = set(merged_code(root, sha, ["tests", f"{VERSION.parent}/"]))	two checksum lists may be joined line by line
-scripts/role_exceptions.py	        own |= set(core)    # the version	        pass    # the version	the version of one freeze passes with the list of another
-scripts/role_exceptions.py	    return sorted(own | min(apart, key=len))	    return sorted(own)	one freeze may be merged with the tests of another
 scripts/adherence_audit.py	                    audit.report(told_)	                    pass	a false closing report is released
 scripts/adherence_audit.py	                elif needed and not kept:	                elif False:	a new milestone is released without a report
 scripts/adherence_audit.py	            if kept is None and needs_report(row):	            if False:	a squashed new milestone is released without a report
@@ -72,3 +69,10 @@ scripts/adherence_audit.py	                    judge(True, found)    # the same	
 scripts/role_exceptions.py	    for at in [rev, *git(root, "log", "--full-history", "--format=%H", rev, "--", REPORTS.as_posix()).split()]:	    for at in [rev]:	taking a false report away settles it
 scripts/completion-ledger.py	{"tasks": records, "closing_report": "required"}	{"tasks": records}	a new milestone does not say that it needs a report
 scripts/orchestrate.sh	      git add .pipeline-reports.json	      :	the build leaves its report out of the commit
+scripts/role_exceptions.py	    return sorted(min(apart, key=len))	    return sorted(set.intersection(*map(set, apart)))	a spec put together from whole files of both sides passes
+scripts/role_exceptions.py	"tests", VERSION.parent.as_posix()).split("\0") if n] for side in parents]	"tests", VERSION.parent.as_posix()).split("\0") if n and "DELTA" not in n] for side in parents]	the scope file of another freeze passes in a merge
+scripts/adherence_audit.py	        if stated and stopped is not None and stated[0] != len(stopped):	        if False:	a report may state that no run stopped when one did
+scripts/adherence_audit.py	            judge(stated[1] and stated[0] < len(stopped),	            judge(True,	a number the record may lack is called false
+scripts/adherence_audit.py	    for line_first in (["--first-parent"], ["--topo-order"]):	    for line_first in (["--topo-order"],):	a merged branch takes the place of this branch's own milestone
+scripts/adherence_audit.py	successes(root, "HEAD").get(int(tip[1:]), "")	successes(root, "--all").get(int(tip[1:]), "")	a correction goes to a milestone of another branch
+scripts/adherence_audit.py	                seen.setdefault(int(found[2]), found[1])    # newest first	                seen[int(found[2])] = found[1]	the oldest acceptance of a spec counts

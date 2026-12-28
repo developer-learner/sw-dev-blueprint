@@ -34,7 +34,7 @@
 6. What a merge itself adds is judged: lines neither side had, or lines every side kept that are
    gone. It counts in the build, before acceptance, and at release for the merge that brings a
    finished milestone home. Choosing between the sides adds nothing. The frozen spec is stricter: a
-   freeze is one whole, so a merge takes one side's version, checksum list and listed files together.
+   freeze is one whole, so a merge takes all of one side's `tests/` and `scripts/.approved/`, listed or not.
    A joined list is a breach even when every line stood on some side, or when git joined it.
 7. (the CEO's) A closing report confirmed false stops the release until a true one is recorded with
    `swbp report`; no approval clears it. Confirmed means: it contradicts, or keeps silent about, what
@@ -44,7 +44,8 @@
    the `[success]` commit. The completion row says that it is needed; earlier rows do not, so nothing is
    asked of earlier milestones.
 9. A report names the tested candidate and the accepted work. At release both must be this milestone's.
-   After a squash only the accepted work can be compared.
+   After a squash only the accepted work can be compared. `vN` means the latest acceptance on this
+   branch's own line, else the latest one merged in; never one of another branch.
 **An audit that did not finish** stops acceptance and release, and no approval clears it (the CEO's
 decision; a kind of approval for that was tried and removed). A squashed milestone without a verdict
 therefore cannot be published by the guard: keep the history, or bring the verdict with it.

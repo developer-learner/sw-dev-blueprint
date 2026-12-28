@@ -306,6 +306,20 @@ class Audit:
     PERHAPS_ALL = re.compile(r"\b(?:all|every|each|everything|entire(?:ly)?)\b.*\b(?:by the (?:local )?coder|independent)\b"
                              r"|\bcoder (?:wrote|built|made)\b.*\b(?:all|every|each|everything|entire)\b", re.I)
 
+    NUMBERS = {word: n for n, word in enumerate(("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"))}
+    # "2 stopped", "no build run failed", "none of the 3 runs stopped". What failed has to be a run; a test is something else.
+    STATED = re.compile(rf"(?P<hedge>\b(?:at least|more than|over|about)\s+)?\b(?P<n>\d+|no|none|{'|'.join(NUMBERS)})\s+"
+                        r"(?:(?:of (?:the )?(?:\d+ )?)?(?:build )?runs?\s+(?:(?:was|were|has|have|had|got)\s+)?(?:stopped|failed|halted|discarded)"
+                        r"|(?:(?:was|were)\s+)?stopped)\b", re.I)
+
+    def stated_stops(self, text: str) -> tuple[int, bool] | None:
+        """How many stopped runs the report states in numbers, and whether that has one reading."""
+        found = list(self.STATED.finditer(text))
+        if not found:
+            return None
+        counts = [int(m["n"]) if m["n"].isdigit() else self.NUMBERS.get(m["n"].lower(), 0) for m in found]
+        return sum(counts), not any(m["hedge"] for m in found) and (len(found) == 1 or not any(counts))
+
     def about_another(self, row: dict) -> str:
         if row["candidate"] == self.candidate and row["accepted"] == role_exceptions.mark(self.accepted):
             return ""
@@ -382,6 +396,10 @@ class Audit:
         stopped = self.facts.get("stopped")
         if stopped and not re.search(r"\b(?:stopped|failed|halted|discarded)\b", text, re.I):
             judge(not perhaps, f"it does not say that {len(stopped)} run(s) stopped")    # type: ignore[arg-type]
+        stated = self.stated_stops(text)
+        if stated and stopped is not None and stated[0] != len(stopped):    # type: ignore[arg-type]
+            # The record can lack a run, never have one too many: only a number below it is surely wrong.
+            judge(stated[1] and stated[0] < len(stopped), f"it says {stated[0]} run(s) stopped; the record shows {len(stopped)}")    # type: ignore[arg-type]
         if self.facts.get("accepted_after_a_failure") and not re.search(r"flak|failed once", text, re.I):
             judge(not perhaps, "it does not say that a test failed first and was accepted (D-220)")
         for row in earlier:
@@ -456,6 +474,22 @@ def told_at(root: Path, spec: int, sha: str, tip: str) -> tuple[str, str] | None
     return (saved.read_text(errors="replace"), saved.name) if mine else None
 
 
+def successes(root: Path, spec: str) -> dict[int, str]:
+    """For each spec accepted in `spec` (a revision or range), the [success] commit that counts: the latest on
+    the branch's own line, and only without one there, the latest that a merge brought in. The release and a
+    correction both ask here, so they mean the same milestone. Other branches are never looked at."""
+    seen: dict[int, str] = {}
+    for line_first in (["--first-parent"], ["--topo-order"]):
+        done = subprocess.run(["git", "log", *line_first, "--format=%H %s", spec], cwd=root, capture_output=True, text=True, errors="replace")
+        if done.returncode:
+            raise ValueError(f"{spec} cannot be read: {done.stderr.strip()[:200]}")
+        for line in done.stdout.splitlines():
+            found = re.match(r"(\w+) \[success\] spec v(\d+)", line)
+            if found:
+                seen.setdefault(int(found[2]), found[1])    # newest first
+    return seen
+
+
 def record_report(root: Path, tip: str, file: Path | None, at: str = "HEAD") -> int:
     """Keep what the CEO was told, with what is wrong in it; without a file, the report the record
     itself gives. A false one is kept too: it stops the release until a true one replaces it."""
@@ -506,15 +540,7 @@ def release(root: Path, spec: str) -> int:
         return set(map(int, json.loads(text)["specs"])) if text else set()
 
     stops: list[str] = []
-    seen: dict[int, str] = {}
-    done = subprocess.run(["git", "log", "--format=%H %s", "-E", r"--grep=^\[success\] spec v[0-9]", spec],
-                          cwd=root, capture_output=True, text=True, errors="replace")
-    if done.returncode:
-        raise ValueError(f"the range {spec} cannot be read: {done.stderr.strip()[:200]}")
-    for line in done.stdout.splitlines():
-        found = re.match(r"(\w+) \[success\] spec v(\d+)", line)
-        if found:
-            seen.setdefault(int(found[2]), found[1])    # newest first
+    seen = successes(root, spec)
     work = [(n, sha, False) for n, sha in sorted(seen.items())]
     ended = specs_at(tip)
     frozen = role_exceptions.frozen(root, tip)
@@ -646,10 +672,12 @@ def main(argv: list[str] | None = None) -> int:
         return release(root, args.release)
     if args.propose_report:
         return propose_report(root, args.propose_report)
-    tip = "HEAD" if args.open else args.milestone or metrics.first_match(root, ["HEAD"], r"^\[success\] spec v", last=True)
-    if re.fullmatch(r"v\d+", tip):
-        tip = metrics.first_match(root, ["--all"], rf"^\[success\] spec {tip}( |$)", last=False)
     try:
+        tip = "HEAD" if args.open else args.milestone or f"v{max(successes(root, 'HEAD'), default=0)}"
+        if re.fullmatch(r"v\d+", tip):
+            number, tip = tip, successes(root, "HEAD").get(int(tip[1:]), "")
+            if not tip:
+                raise ValueError(f"spec {number} was not accepted on this branch. Go to the branch that holds it, or name its commit")
         tip = authorship.git(root, "rev-parse", "--verify", "--quiet", tip or "none").strip()
         if args.record_report is not None:
             return record_report(root, tip, Path(args.record_report) if args.record_report else None)

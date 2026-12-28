@@ -1,6 +1,6 @@
 # Role integrity repairs: for the second re-review
 
-> **Read sections 11 to 14 first; 14 answers the last three concerns.** The five gaps of the last verdict are fixed on top of main
+> **Read section 15 first: the three corrections to `004f601`. Sections 11 to 14 lead up to it.** The five gaps of the last verdict are fixed on top of main
 > `6f40b2a`, the `unaudited` approval is removed, merges are judged, and a false closing report stops the release.
 > **This version has not been tested.** The CEO holds all test runs until an independent code
 > review. The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
@@ -40,7 +40,8 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
-| tip | Reports recorded by the build, required and bound to their revision; a freeze is merged as a whole (section 14) |
+| tip | Three corrections to `004f601` (section 15) |
+| `004f601` | The build records its closing report, bound to its revision; a freeze is merged as a whole (D-333); untested |
 | `6ab6bd3` | A false closing report stops the release; no spec file is skipped in a merge (D-333); untested |
 | `60035b7` | No approval stands in for an audit; code added while merging is judged (D-333); untested |
 | `c16b3ca` | Close the five gaps of the re-review (D-333); not yet tested in full |
@@ -348,18 +349,34 @@ Checked by reading history, not by running the new code: of 77 merges in the thr
 3. For an earlier milestone with no recorded report, a false report saved in this folder stops the release here, but CI cannot see it.
 4. The need for a report rests on the builder that made the completion row. An older builder does not ask for it.
 5. The generated report is judged by the same program that writes it. It is no second opinion.
-6. `merged_spec()` without a checksum list compares only the tests, whole files and the version.
+6. `merged_spec()` compared only listed files, the tests and the version. That was a gap: section 15.
 
-## 15. Where everything stands
+## 15. Three corrections after the review of `004f601`
+
+All three findings were right. Nothing else was changed.
+
+| Finding | Correction | Tests |
+|---|---|---|
+| 1. "0 stopped" passed although a run had stopped, because the word "stopped" was there | A stated number of stopped or failed runs is compared with the record. Below it is false. Above it, hedged ("at least"), or spread over several statements is a doubt, since a record can lack a run | `test_a_stated_number_of_stopped_runs_is_checked` (6 cases, 4 of them false), `test_a_number_that_need_not_be_wrong_is_only_a_doubt` (3), `test_no_test_failed_says_nothing_about_runs` |
+| 2. `DELTA-vN.json` and other unlisted files could come from the other side | `merged_spec()` compares all of `tests/` and `scripts/.approved/` with each side. The whole must be one side's, whether or not the checksum list names a file | `test_a_spec_put_together_from_whole_files_of_both_sides_is_refused` (4 file kinds; it first shows that every file is exactly some parent's), `test_a_scope_file_that_only_one_side_has_belongs_to_its_freeze` |
+| 3. `vN` took the oldest success on any branch | One function, `successes()`, now serves the correction, the audit and the release: the latest on this branch's own line, else the latest that a merge brought in. If this branch has none, it refuses and says so | `test_a_correction_goes_to_the_latest_acceptance_of_the_spec`, `test_a_correction_goes_to_this_branch_and_not_to_another`, `test_after_a_merge_the_branchs_own_acceptance_counts` |
+
+Read from history, without running the new code: of 78 merges in the three apps, the stricter rule of point 2 still finds only the one of 10 August 2026.
+
+**Seen while doing this, not changed, since it is outside the three points:** if two branches each accept *different* work under the same
+spec number and are then merged, the release judges one of the two, the one `successes()` picks. That was so before. The same number
+twice also means two freezes, which point 2 stops when the merge mixes them, but not when it takes one side whole.
+
+## 16. Where everything stands
 
 | | State |
 |---|---|
-| Implemented | sections 1 to 14 |
-| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 to 14: **never executed, neither the code nor its tests. Expect defects** |
-| Independently verified | not this version. Two earlier reviews ended in HOLD, and a later one raised the three concerns of section 14 |
+| Implemented | sections 1 to 15 |
+| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 to 15: **never executed, neither the code nor its tests. Expect defects** |
+| Independently verified | not this version. Two earlier reviews ended in HOLD, and two later ones raised the points of sections 14 and 15 |
 | Approved | nothing for merging |
 
-Not run on this version: the complete suite; the planted faults (72 for this work, of which 37 were written for sections 11 to 14
+Not run on this version: the complete suite; the planted faults (76 for this work, of which 41 were written for sections 11 to 15
 and never run, and one was rewritten; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
 Section 14 also changes how every build finishes (`orchestrate.sh`, `completion-ledger.py`), so the build tests matter most.
 Checked without running tests: the linter and shell checks are clean, and each planted fault for this work matches the code exactly once.

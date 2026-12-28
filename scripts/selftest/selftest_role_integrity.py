@@ -1162,7 +1162,31 @@ def test_the_version_of_one_freeze_with_the_list_of_another_is_a_mixture(past):
     version = "scripts/.approved/VERSION"
     past.freeze(2, "Cancel.")
     merge(past, {version: "3\n", LISTED: "3  x\n"}, {version: "4\n", LISTED: "4  x\n"}, {version: "4\n", LISTED: "3  x\n"})
-    assert role_exceptions.merged_spec(past.root, "HEAD") == [version, LISTED]
+    assert role_exceptions.merged_spec(past.root, "HEAD") == [version]
+
+
+@pytest.mark.parametrize("name", ["DELTA-v2.json", "PRD-DELTA-v2.md", "ERD.md", "contracts.json"])
+def test_a_spec_put_together_from_whole_files_of_both_sides_is_refused(past, name):
+    """Every file is exactly some parent's, and the checksum list does not name this one."""
+    file = "scripts/.approved/" + name
+    past.freeze(2, "Cancel.", **{LISTED: "0  x\n"})
+    past.build("src/b.js", BODY, WORDS)
+    ours, theirs = {LISTED: "1  x\n", file: "ours\n"}, {LISTED: "2  x\n", file: "theirs\n"}
+    merge(past, ours, theirs, {LISTED: ours[LISTED], file: theirs[file]})
+    for path in (LISTED, file):
+        blob = git(past.root, "rev-parse", f"HEAD:{path}")
+        assert blob in [git(past.root, "rev-parse", f"HEAD^{side}:{path}") for side in (1, 2)]
+    assert file not in (past.root / LISTED).read_text()
+    code, said, _ = gate(past)
+    assert code == 1 and said["breaches"][0]["kind"] == "method" and len(said["breaches"][0]["files"]) == 1
+
+
+def test_a_scope_file_that_only_one_side_has_belongs_to_its_freeze(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    file = "scripts/.approved/DELTA-v3.json"
+    merge(past, {LISTED: "1  x\n"}, {LISTED: "2  x\n", file: "{}\n"}, {LISTED: "1  x\n"})
+    assert role_exceptions.merged_spec(past.root, "HEAD") == [file]
 
 
 def test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release(past):
@@ -1261,9 +1285,9 @@ def test_the_report_the_build_saved_counts_for_its_own_milestone_only(settled, m
     assert published(settled).returncode == 0
 
 
-def one_stopped(past):
+def one_stopped(past, hour="09"):
     counters = past.root / ".measurement/counters"
-    counters.write_text("2026-12-29T09:00:00Z\texit rc=1 phase=x task=x spec=2 elapsed=5s\n" + counters.read_text())
+    counters.write_text(f"2026-12-29T{hour}:00:00Z\texit rc=1 phase=x task=x spec=2 elapsed=5s\n" + counters.read_text())
 
 
 def test_a_false_report_stays_false_where_the_evidence_is_not_kept(settled):
@@ -1279,6 +1303,95 @@ def test_a_false_report_stays_false_where_the_evidence_is_not_kept(settled):
     assert published(settled).returncode == 1, "the finding was edited away"
     assert reported(settled, TRUE + " One run stopped.")["false"] == []
     assert published(settled).returncode == 0
+
+
+@pytest.mark.parametrize("said, false", [
+    ("The milestone finished in 2 build runs, 0 stopped.", True), ("No build run failed.", True), ("None of the 2 runs stopped.", True),
+    ("Zero runs were stopped.", True),
+    ("The milestone finished in 2 build runs, 1 stopped.", False), ("One run stopped.", False),
+])
+def test_a_stated_number_of_stopped_runs_is_checked(settled, said, false):
+    one_stopped(settled)
+    row = reported(settled, f"{TRUE} {said}")
+    assert row["false"] == (["it says 0 run(s) stopped; the record shows 1"] if false else []) and row["unclear"] == []
+    (settled.root / ".measurement/counters").unlink()    # as in CI
+    assert published(settled).returncode == int(false)
+
+
+@pytest.mark.parametrize("said", ["3 runs stopped.", "At least 1 run stopped.", "1 stopped on lint. No run failed on tests."])
+def test_a_number_that_need_not_be_wrong_is_only_a_doubt(settled, said):
+    one_stopped(settled)
+    one_stopped(settled, "08")
+    row = reported(settled, f"{TRUE} {said}")
+    assert row["false"] == [] and len(row["unclear"]) == 1
+
+
+def test_no_test_failed_says_nothing_about_runs(settled):
+    one_stopped(settled)
+    assert reported(settled, TRUE + " One run stopped. No tests failed.")["false"] == []
+
+
+def recorded_for(past, text, *args):
+    (past.root / "told.txt").write_text(text)
+    done = judge(past, "--record-report", str(past.root / "told.txt"), *args)
+    (past.root / "told.txt").unlink()
+    if done.returncode == 2:
+        return done.stderr
+    past.commit("[report]", "human", {})
+    return role_exceptions.report_of(past.root, 2, "HEAD")["candidate"]
+
+
+def candidate(past, rev="HEAD"):
+    success = git(past.root, "log", "-1", "--first-parent", "--format=%H", "--grep=^.success. spec v2", rev).strip()
+    return git(past.root, "rev-parse", success + "^").strip()
+
+
+def test_a_correction_goes_to_the_latest_acceptance_of_the_spec(settled):
+    first = candidate(settled)
+    settled.commit("[plan] once more", "pipeline", {"tasks/plan.json": "{}"})
+    settled.finish(2)
+    assert recorded_for(settled, TRUE, "--milestone", "v2") == candidate(settled) != first
+    assert published(settled).returncode == 0
+
+
+def test_a_correction_goes_to_this_branch_and_not_to_another(past):
+    git(past.root, "checkout", "-q", "-b", "other")
+    past.freeze(2, "Another change.")
+    past.build("src/b.js", BODY, WORDS)
+    past.finish(2, path="src/b.js")    # older, and on another branch
+    elsewhere = candidate(past)
+    git(past.root, "checkout", "-q", "-")
+    assert "was not accepted on this branch" in recorded_for(past, "It works.", "--milestone", "v2")
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    mine = candidate(past)
+    assert recorded_for(past, "It works.", "--milestone", "v2") == mine != elsewhere
+    assert published(past).returncode == 0
+
+
+def test_after_a_merge_the_branchs_own_acceptance_counts(past):
+    git(past.root, "checkout", "-q", "-b", "side")
+    past.freeze(2, "Another change.")
+    past.build("src/b.js", BODY, WORDS)
+    past.finish(2, path="src/b.js")
+    git(past.root, "checkout", "-q", "-")
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    mine = git(past.root, "rev-parse", "HEAD").strip()
+    git(past.root, "checkout", "-q", "side")
+    past.day = "2026-12-30"
+    past.finish(2, path="src/b.js")    # the later one by date
+    theirs = git(past.root, "rev-parse", "HEAD").strip()
+    git(past.root, "checkout", "-q", "-")
+    git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
+    assert adherence_audit.successes(past.root, "HEAD")[2] == mine
+    assert recorded_for(past, "It works.") == recorded_for(past, "It works.", "--milestone", "v2") == git(past.root, "rev-parse", mine + "^").strip()
+    assert adherence_audit.successes(past.root, "side")[2] == theirs
+    git(past.root, "checkout", "-q", "-b", "line", mine + "~1")    # a branch that has it only through a merge
+    git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
+    assert adherence_audit.successes(past.root, "HEAD")[2] == theirs
 
 
 @pytest.mark.parametrize("field", ["candidate", "accepted"])
