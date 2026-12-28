@@ -344,6 +344,67 @@ def exported_names(contracts: dict) -> dict[str, set[str]]:
     return homes
 
 
+_NAME = re.compile(r"(?<![\w./-])[A-Za-z_]\w*(?:[./]\w+)*(?![\w/])")
+
+
+def brief_code(brief: str) -> str:
+    """The code a brief speaks of: what it marks as code, then, one to a line,
+    the names in its plain words that cannot be ordinary words (D-330).
+
+    Such a name is a path or a dotted name, or has an underscore or a capital
+    inside. Briefs in plain words mark nothing, and every check that read only
+    the marked code went blind on them without saying so."""
+    marked = re.findall(r"```.*?```|`[^`\n]+`", brief, re.S)
+    plain = re.sub(r"```.*?```|`[^`\n]+`", " ", brief, flags=re.S)
+    return "\n".join([*marked, *(
+        name for name in _NAME.findall(plain) if re.search(r"[./_]|[a-z][A-Z]", name))])
+
+
+_PAGE = {".js", ".mjs", ".html", ".htm", ".css"}
+
+
+def _can_use(file: str, other: str) -> bool:
+    """Whether code in one file can use the other directly: the same language,
+    or both parts of a page. A page that calls the server is not such a use."""
+    pair = {Path(file).suffix, Path(other).suffix}
+    return len(pair) == 1 or pair <= _PAGE
+
+
+def used_files(file: str, brief: str, homes: dict[str, set[str]], others: Iterable[str]) -> dict[str, str]:
+    """{file: the word that names it} for each of `others` this brief uses:
+    its path, its import path, `module.name` for a name it exports, or a name
+    only it exports."""
+    code = brief_code(brief)
+    names = foreign_names(file, brief, homes)
+    found = {}
+    for other in sorted(other for other in set(others) - {file} if _can_use(file, other)):
+        words = [name for name, home in names.items() if home == other]
+        path = re.escape(other)
+        if re.search(rf"(?<![\w/]){path}(?![\w/])", brief):
+            words.insert(0, other)
+        if other.endswith(".py"):
+            dotted = other[:-3].replace("/", ".")
+            stem = Path(other).stem
+            words += re.findall(rf"(?<![\w.]){re.escape(dotted)}(?![\w])", code)
+            words += [f"{stem}.{name}" for name in re.findall(rf"(?<![\w.]){re.escape(stem)}\.(\w+)", code)
+                      if other in homes.get(name, ())]
+        if words:
+            found[other] = words[0]
+    return found
+
+
+def missing_links(briefs: dict[str, tuple[str, str]], homes: dict[str, set[str]],
+                  depends: dict[str, Iterable[str]]) -> list[str]:
+    """D-330: a brief that uses another file of this build must depend on it
+    directly, so that file is finished first and the coder is shown its interface."""
+    return [
+        f"brief {tid} — {file}: uses `{word}`, but its task does not depend on `{other}` "
+        f"({briefs[other][0]}); add \"`{file}` depends on `{other}`\""
+        for file, (tid, brief) in sorted(briefs.items())
+        for other, word in used_files(file, brief, homes, briefs).items()
+        if other not in depends.get(file, ())]
+
+
 def foreign_names(file: str, brief: str, homes: dict[str, set[str]]) -> dict[str, str]:
     """{name: its file} for the names of another module a Python brief uses in code.
 
@@ -351,7 +412,7 @@ def foreign_names(file: str, brief: str, homes: dict[str, set[str]]) -> dict[str
     underscore, exported by one module only."""
     if not file.endswith(".py"):
         return {}
-    code = "\n".join(re.findall(r"```.*?```|`[^`\n]+`", brief, re.S))
+    code = brief_code(brief)
     used = set(re.findall(r"(?<![\w./\"'])[A-Za-z_]\w+(?!\w|\s+[A-Za-z])", code))
     return {name: next(iter(homes[name])) for name in sorted(used & set(homes))
             if len(homes[name]) == 1 and file not in homes[name]

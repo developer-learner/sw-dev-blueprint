@@ -439,3 +439,52 @@ def test_a_sound_staging_still_freezes(freezable_repo):  # noqa: F811
     assert r.returncode == 0, r.stdout + r.stderr
     assert "instructions ok: 1 brief(s)" in r.stdout
     assert (approved(freezable_repo) / "VERSION").read_text() == "2\n"
+
+
+# --- D-330: a brief that uses another file depends on it --------------------
+CHAT, PAGES, WORDS = "src/api/chat.py", "src/services/web_pages.py", "src/services/followup_prompt.py"
+APP = {"files": [CHAT, PAGES, WORDS], "ui": [], "entry_points": [
+    "src.services.web_pages:keep", "src.services.followup_prompt:build_followup_prompt"]}
+V165 = ("Web pages found by a search are kept. The module src.services.web_pages stores the pages, and "
+        "build_followup_prompt in src.services.followup_prompt does the wording.")
+
+
+def _links(check, chat, dag, contracts=APP):
+    r = check(spec([("T1", PAGES, "Keep pages."), ("T2", WORDS, "Word pages."), ("T3", CHAT, chat)], dag), contracts)
+    return r, [line for line in r.stderr.splitlines() if "its task does not depend on" in line]
+
+
+def test_a_missing_link_is_refused_at_the_freeze(check):
+    """testchat v165: three builds in a row. chat.py came after both files, but
+    depended on neither, so its coder never saw how to call them."""
+    chain = f"`{WORDS}` depends on `{PAGES}`\n`{CHAT}` depends on `{WORDS}`"
+    r, found = _links(check, V165, chain)
+    assert r.returncode == 1 and len(found) == 1, r.stderr
+    assert f"brief T3 — {CHAT}: uses `src.services.web_pages`" in found[0]
+    assert f"add \"`{CHAT}` depends on `{PAGES}`\"" in found[0]
+    r, found = _links(check, V165, chain.replace(f"on `{WORDS}`", f"on `{WORDS}` and `{PAGES}`"))
+    assert r.returncode == 0 and not found, r.stderr
+
+
+@pytest.mark.parametrize("brief,word", [
+    ("Save them with web_pages.keep and go on.", "web_pages.keep"),
+    ("Save them with `web_pages.keep(pages)`.", "web_pages.keep"),
+    ("See src/services/web_pages.py for the store.", PAGES),
+    ("Import `src.services.web_pages`.", "src.services.web_pages")])
+def test_every_way_to_name_a_file_counts(check, brief, word):
+    _, found = _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")
+    assert len(found) == 1 and f"uses `{word}`" in found[0]
+
+
+@pytest.mark.parametrize("brief", [
+    "Keep the web pages of a search.", "Build the followup prompt from the pages.",
+    "Read `data/web_pages.json` and other_web_pages.", "Return src.services.web_pages_old."])
+def test_ordinary_words_and_other_names_are_no_link(check, brief):
+    assert _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")[1] == []
+
+
+def test_a_page_that_calls_the_server_is_no_link(check):
+    briefs = [("T1", CHAT, "Send pages."), ("T2", B, f"The event comes from {CHAT}."), ("T3", C, f"Uses {B}.")]
+    r = check(spec(briefs, f"`{B}` depends on `{CHAT}`\n`{C}` depends on `{CHAT}`\n"),
+              {"files": [CHAT, B, C], "entry_points": [], "ui": []})
+    assert f"{C}: uses `{B}`" in r.stderr and f"{B}: uses" not in r.stderr

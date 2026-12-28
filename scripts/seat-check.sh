@@ -62,7 +62,8 @@ EOF
   python3 - "$TMP/reply" <<'PY' || refuse "reply is not a valid diagnosis JSON"
 import json, sys
 d = json.load(open(sys.argv[1]))
-allowed = {"brief_wrong", "decomposition_wrong", "contract_or_test_wrong", "transient_or_environmental"}
+allowed = {"brief_wrong", "decomposition_wrong", "contract_or_test_wrong", "transient_or_environmental",
+           "coder_error", "insufficient_evidence"}
 if d.get("verdict") not in allowed or not str(d.get("reason", "")).strip():
     sys.exit("missing or unknown verdict/reason")
 PY

@@ -13,19 +13,25 @@
    "type": "string",
    "description": "The failing task id (e.g. T3), or the literal string DRIFT for a suite-red/tasks-green consult. NOT requested from the model — the orchestrator stamps it after the reply (D-71); a model-supplied value is overwritten."
   },
-  "verdict": {
-   "enum": [
-    "brief_wrong",
-    "decomposition_wrong",
-    "contract_or_test_wrong",
-    "transient_or_environmental"
-   ],
-   "description": "brief_wrong: the task brief under-specified or mis-specified the work — supply revised_brief. decomposition_wrong: the task split itself is wrong (wrong file boundaries, missing task, bad dependency) — the orchestrator will ask for a plan re-emit. contract_or_test_wrong: the frozen spec (contracts.json entry or TPM test) is wrong — this escalates to the TPM as a batched bundle; `reason` becomes the evidence the human operator carries to the web chat. transient_or_environmental: the supplied evidence affirmatively identifies an external, resource, service, timing, or non-reproducible condition and does not identify a brief, decomposition, contract, or test defect — the shell halts for operator review and never retries or re-probes automatically."
+  "code_quote": {
+   "type": "string",
+   "description": "The line, or few lines, of coder-work that cause the failure, copied exactly. Required for coder_error and brief_wrong when coder-work was supplied; the validator looks it up in the file (D-332)."
   },
   "reason": {
    "type": "string",
    "minLength": 1,
-   "description": "Plain-language explanation of the verdict, written to be read by the tier above (orchestrator log, or the TPM via the escalation bundle)."
+   "description": "Plain-language explanation of the verdict, written to be read by the tier above (orchestrator log, or the TPM via the escalation bundle). Two or three sentences: what the quoted line does, and what the brief or test asks instead."
+  },
+  "verdict": {
+   "enum": [
+    "coder_error",
+    "brief_wrong",
+    "decomposition_wrong",
+    "contract_or_test_wrong",
+    "transient_or_environmental",
+    "insufficient_evidence"
+   ],
+   "description": "coder_error: the brief states what is needed and the coder's code does not do it — the coder tries again with the same brief. brief_wrong: the task brief under-specified or mis-specified the work — supply revised_brief. decomposition_wrong: the task split itself is wrong (wrong file boundaries, missing task, bad dependency) — the orchestrator will ask for a plan re-emit. contract_or_test_wrong: the frozen spec (contracts.json entry or TPM test) is wrong — this escalates to the TPM as a batched bundle; `reason` becomes the evidence the human operator carries to the web chat. transient_or_environmental: the supplied evidence affirmatively identifies an external, resource, service, timing, or non-reproducible condition and does not identify a brief, decomposition, contract, or test defect — the shell halts for operator review and never retries or re-probes automatically. insufficient_evidence: what was supplied does not show the cause — the TPM gets the evidence and nobody is blamed."
   },
   "brief_task": {
    "type": "string",

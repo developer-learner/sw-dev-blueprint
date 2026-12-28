@@ -107,7 +107,9 @@ def plan(state: dict, kind: str) -> str:
 
 def diagnosis(user: str) -> str:
     brief = BRIEF_API if "src/api.py" in user else BRIEF_STORAGE
+    line = re.search(r"^\+ +\d+\| *(\S.{8,})$", user, re.M)   # of coder-work (D-332)
     return json.dumps({
+        **({"code_quote": line[1]} if line else {}),
         "verdict": "brief_wrong",
         "reason": "the brief left out a detail the frozen tests depend on",
         "revised_brief": brief + " Read the database path from LINKBOX_DB on every call.",
