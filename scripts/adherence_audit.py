@@ -101,6 +101,8 @@ class Audit:
         # was put, and the row that says what was accepted, which a squash leaves in place.
         self.candidate = "" if open_ else self.git("rev-parse", f"{tip}^").strip()
         self.accepted = role_exceptions.accepted(root, self.spec, tip)
+        if not open_:
+            self.yes = role_exceptions.for_this_work(root, self.yes, self.spec, tip, at)
 
     def git(self, *args: str) -> str:
         """A failed read is not an empty answer: only a file that was not there may be missing."""
@@ -310,7 +312,9 @@ class Audit:
     # "2 stopped", "no build run failed", "none of the 3 runs stopped". What failed has to be a run; a test is something else.
     STATED = re.compile(rf"(?P<hedge>\b(?:at least|more than|over|about)\s+)?\b(?P<n>\d+|no|none|{'|'.join(NUMBERS)})\s+"
                         r"(?:(?:of (?:the )?(?:\d+ )?)?(?:build )?runs?\s+(?:(?:was|were|has|have|had|got)\s+)?(?:stopped|failed|halted|discarded)"
-                        r"|(?:(?:was|were)\s+)?stopped)\b", re.I)
+                        r"|(?:(?:was|were)\s+)?stopped|(?:failed|halted|discarded)\s+(?:build\s+)?runs?)\b", re.I)
+    # "No tests failed" says nothing about runs.
+    OF_TESTS = re.compile(r"\btests?\s+(?:has\s+|have\s+)?failed\b|\bfailed\s+tests?\b", re.I)
 
     def stated_stops(self, text: str) -> tuple[int, bool] | None:
         """How many stopped runs the report states in numbers, and whether that has one reading."""
@@ -394,7 +398,7 @@ class Audit:
         # Words that could mean it leave it open; no word at all does not.
         perhaps = re.search(r"attempt|retr(?:y|ie)|\bagain\b|abort|crash|gave up|second (?:run|try)|unstable", text, re.I)
         stopped = self.facts.get("stopped")
-        if stopped and not re.search(r"\b(?:stopped|failed|halted|discarded)\b", text, re.I):
+        if stopped and not re.search(r"\b(?:stopped|failed|halted|discarded)\b", self.OF_TESTS.sub("", text), re.I):
             judge(not perhaps, f"it does not say that {len(stopped)} run(s) stopped")    # type: ignore[arg-type]
         stated = self.stated_stops(text)
         if stated and stopped is not None and stated[0] != len(stopped):    # type: ignore[arg-type]
@@ -585,11 +589,11 @@ def release(root: Path, spec: str) -> int:
                           if merge not in inside and 0 < sum(side in after for side in sides) < len(sides)])
             if (spec_, sha, True) not in work:    # an unfinished milestone has no report yet
                 # The row at the tip speaks for the milestone that counts. The report of another one with the same number is not its.
-                needed = [row for row in (audit.accepted, None if (spec_, sha) in aside else role_exceptions.accepted(root, spec_, tip))
-                          if needs_report(row)]
-                rest = [other for n, s, other in audits if n == spec_ and s != sha]
-                kept = next((row for row in role_exceptions.reports_of(root, spec_, tip)
-                             if all(other.about_another(row) for other in rest)), None)
+                # It may be published already, and so outside this range: all of the history at the tip is asked.
+                rest = {role_exceptions.candidate_of(root, other) for other in role_exceptions.acceptances(root, spec_, tip)
+                        if not role_exceptions.contains(root, sha, other)}
+                needed = [row for row in (audit.accepted, None if rest else role_exceptions.accepted(root, spec_, tip)) if needs_report(row)]
+                kept = next((row for row in role_exceptions.reports_of(root, spec_, tip) if row["candidate"] not in rest), None)
                 told_ = (kept["text"], str(role_exceptions.REPORTS)) if kept else saved_report(root, spec_, sha)
                 if kept and audit.about_another(kept):
                     stops.append(f"v{number}: {audit.about_another(kept)}")

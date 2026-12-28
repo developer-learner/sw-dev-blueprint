@@ -94,6 +94,52 @@ def yes_to(rows: list[dict], kind: str, files: list[str]) -> str:
     return " / ".join(dict.fromkeys(named[file] for file in files)) if files and set(files) <= set(named) else ""
 
 
+def contains(root: Path, later: str, earlier: str) -> bool:
+    done = subprocess.run(["git", "merge-base", "--is-ancestor", earlier, later], cwd=root, capture_output=True, text=True)
+    if done.returncode not in (0, 1):
+        raise ValueError(f"the history cannot be read: {done.stderr.strip()[:200]}")
+    return done.returncode == 0
+
+
+def acceptances(root: Path, spec: int, rev: str) -> list[str]:
+    """Every [success] commit of `spec` in the history of `rev`, wherever it was made."""
+    rows = [line.split(" ", 1) for line in git(root, "log", "--topo-order", "--format=%H %s", rev).splitlines()]
+    return [sha for sha, subject in rows if re.match(rf"\[success\] spec v{spec}\b", subject)]
+
+
+def candidate_of(root: Path, success: str) -> str:
+    """The tested revision a [success] commit was put on: what an approval or a report is bound to."""
+    return git(root, "rev-parse", f"{success}^").strip()
+
+
+def rivals(root: Path, spec: int, success: str, rev: str) -> list[str]:
+    """Other work accepted under the same number: neither contains the other."""
+    return [sha for sha in acceptances(root, spec, rev)
+            if not contains(root, success, sha) and not contains(root, sha, success)]
+
+
+def for_this_work(root: Path, rows: list[dict], spec: int, success: str, rev: str) -> list[dict]:
+    """The rows that speak of the work accepted in `success`. Only where a number stands for two
+    works does this matter: then a yes counts for the one it was given for, and one that does not
+    say which counts for neither (D-333)."""
+    others = rivals(root, spec, success, rev)
+    if not others:
+        return rows
+    mine = {candidate_of(root, sha) for sha in acceptances(root, spec, rev)
+            if contains(root, success, sha) and not any(contains(root, other, sha) for other in others)}
+    theirs = {candidate_of(root, sha) for sha in others}
+    had, they_had = records(root, success), [row for sha in others for row in records(root, sha)]
+    out = []
+    for row in rows:
+        if not row["found_late"]:    # given while it was built: it is on record where that build ended
+            out += [row] if row in had and row not in they_had else []
+        elif row.get("work") in mine:
+            out.append(row)
+        elif row.get("work") not in theirs:
+            out.append({**row, "approved": ""})
+    return out
+
+
 def verdict(root: Path, spec: int | None, rev: str = "") -> dict | None:
     """What was recorded when `spec` was judged, or None. Never a guess."""
     try:
@@ -249,9 +295,24 @@ def direct_changes(root: Path, lanes: list[str]) -> list[dict[str, object]]:
     return changes
 
 
+def work_meant(root: Path, args: argparse.Namespace) -> str:
+    """The accepted work a late row speaks of, or "" while nothing was accepted under that number."""
+    spec = frozen(root) if args.spec is None else args.spec
+    known = acceptances(root, spec, "HEAD")
+    known = [sha for sha in known if not any(contains(root, other, sha) for other in known if other != sha)]
+    if args.work:
+        known = [sha for sha in known if sha.startswith(args.work)]
+    if len(known) > 1 or (args.work and not known):
+        raise ValueError(f"v{spec} was accepted on more than one branch, or not in {args.work or 'one place'}: say which with "
+                         f"--work and its [success] commit: {', '.join(sha[:12] for sha in acceptances(root, spec, 'HEAD'))}")
+    return candidate_of(root, known[0]) if known else ""
+
+
 def record(root: Path, args: argparse.Namespace) -> None:
     if not args.found_late and not args.approved.strip():
         raise ValueError("--approved needs the CEO's own words. Ask first; a breach already made is --found-late")
+    if args.work and not args.found_late:
+        raise ValueError("--work is only for a breach found late")
     if args.spec is not None and not args.found_late:
         raise ValueError("--spec is only for a breach found late: an approval covers the open or the next milestone")
     for text in (args.why, args.by):
@@ -263,9 +324,10 @@ def record(root: Path, args: argparse.Namespace) -> None:
         if file.startswith("/") or ".." in Path(file).parts or any(c in file for c in "*?["):
             raise ValueError(f"name one file, not {file}")
     records(root)   # never append to a record that cannot be read
+    work = work_meant(root, args) if args.found_late else ""
     row = {"date": datetime.date.today().isoformat(), "spec": frozen(root) if args.spec is None else args.spec,
            "after": finished(root), "kind": args.kind, "files": sorted(set(args.files)), "by": args.by, "why": args.why,
-           "approved": args.approved, "found_late": args.found_late}
+           "approved": args.approved, "found_late": args.found_late, **({"work": work} if work else {})}
     with (root / RECORD).open("a") as out:
         out.write(json.dumps(row, ensure_ascii=False) + "\n")
     print(f"recorded: {'breach found late' if args.found_late else 'approved exception'}, {args.kind}, "
@@ -284,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--approved", default="", help="the CEO's own words")
     add.add_argument("--found-late", action="store_true")
     add.add_argument("--spec", type=int)
+    add.add_argument("--work", default="", help="with --found-late, where two branches accepted the number: the [success] commit meant")
     direct = commands.add_parser("direct")
     direct.add_argument("--lanes", default="src/")
     said = commands.add_parser("verdict")

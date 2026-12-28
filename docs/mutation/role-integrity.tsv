@@ -77,3 +77,11 @@ scripts/adherence_audit.py	    for line_first in (["--first-parent"], ["--topo-o
 scripts/adherence_audit.py	successes(root, "HEAD").get(int(tip[1:]), "")	successes(root, "--all").get(int(tip[1:]), "")	a correction goes to a milestone of another branch
 scripts/adherence_audit.py	                seen.setdefault(int(found[2]), found[1])    # newest first	                seen[int(found[2])] = found[1]	the oldest acceptance of a spec counts
 scripts/adherence_audit.py	    aside = parallels(root, spec, seen)	    aside = []	the other milestone under one number is released unjudged
+scripts/adherence_audit.py	            self.yes = role_exceptions.for_this_work(root, self.yes, self.spec, tip, at)	            pass	a yes to one milestone clears the other with its number
+scripts/role_exceptions.py	            out.append({**row, "approved": ""})	            out.append(row)	a yes that names no work clears both
+scripts/role_exceptions.py	            out += [row] if row in had and row not in they_had else []	            out.append(row)	a yes given during one build clears the other build
+scripts/role_exceptions.py	    if len(known) > 1 or (args.work and not known):	    if args.work and not known:	a late yes does not have to say which work it means
+scripts/adherence_audit.py	|(?:failed|halted|discarded)\s+(?:build\s+)?runs?)\b", re.I)	)\b", re.I)	no failed runs passes with a stopped run
+scripts/adherence_audit.py	self.OF_TESTS.sub("", text), re.I):	text, re.I):	a word about tests hides a stopped run
+scripts/adherence_audit.py	tip) if row["candidate"] not in rest), None)	tip)), None)	the report of the wrong branch is judged
+scripts/adherence_audit.py	None if rest else role_exceptions.accepted(root, spec_, tip)	role_exceptions.accepted(root, spec_, tip)	the other milestone decides whether a report is needed

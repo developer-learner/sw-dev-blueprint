@@ -1405,19 +1405,28 @@ def test_after_a_merge_the_branchs_own_acceptance_counts(past):
     assert adherence_audit.successes(past.root, "HEAD")[2] == theirs
 
 
-def two_branches(past, theirs, needs=False, report=""):
-    """v2 accepted here, and v2 with other work accepted on a side branch, then merged."""
+def two_branches(past, theirs, needs=False, report="", ours=WORDS, our_report="", path="src/b.js", their_yes=(), our_yes=()):
+    """v2 accepted here, and v2 with other work accepted on a side branch, then merged. Returns this
+    branch before the merge, which is what is already published in an incremental check."""
     git(past.root, "checkout", "-q", "-b", "side")
     past.freeze(2, "Another change.")
-    past.build("src/b.js", BODY, theirs)
-    past.finish(2, path="src/b.js", needs=needs)
+    past.build(path, BODY, theirs)
+    past.finish(2, path=path, needs=needs)
+    if their_yes:
+        told(past, *their_yes)
     if report:
         recorded_for(past, report)
     git(past.root, "checkout", "-q", "-")
     past.freeze(2, "Cancel.")
-    past.build("src/a.js", BODY, WORDS)
+    past.build("src/a.js", BODY, ours)
     past.finish(2)
+    if our_yes:
+        told(past, *our_yes)
+    if our_report:
+        recorded_for(past, our_report)
+    before = git(past.root, "rev-parse", "HEAD").strip()
     git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
+    return before
 
 
 def test_two_milestones_with_one_number_are_both_judged(past):
@@ -1437,6 +1446,101 @@ def test_the_other_milestone_brings_its_own_report(past, report, code):
     two_branches(past, WORDS, needs=True, report=report)
     # What the merge kept is this branch's record; the other report is in the history that came in.
     assert published(past).returncode == code
+
+
+def work_of(past, rev):
+    success = git(past.root, "log", "-1", "--first-parent", "--format=%H", "--grep=^.success. spec v2", rev).strip()
+    return git(past.root, "rev-parse", success + "^").strip()
+
+
+def joined(past, *rows):
+    """Both sides' approvals, as a merge of the record leaves them."""
+    told(past, *rows)
+    return past
+
+
+@pytest.mark.parametrize("bound", [True, False])
+def test_an_approval_for_one_milestone_never_clears_the_other_with_its_number(past, bound):
+    """The same file, the same kind, the same number; only this branch's breach has the CEO's yes."""
+    before = two_branches(past, HANDED, ours=HANDED, path="src/a.js")
+    mine, theirs = work_of(past, before), work_of(past, "side")
+    joined(past, {**LATE, **({"work": mine} if bound else {})})
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2 (accepted on a merged branch" in done.stdout
+    assert ("BLOCKED v2: " in done.stdout) is not bound, "a yes that does not say which work it means settled one"
+    assert published(past, f"{before}..HEAD").returncode == 1, "the published milestone's yes cleared the new one"
+    joined(past, {**LATE, "work": mine}, {**LATE, "work": theirs})
+    assert published(past).returncode == 0 and published(past, f"{before}..HEAD").returncode == 0
+
+
+def test_an_approval_given_during_one_build_is_not_the_others(past):
+    during = {**LATE, "after": 1, "found_late": False}
+    before = two_branches(past, HANDED, ours=WORDS, path="src/a.js")
+    joined(past, during)    # not on record when either was accepted
+    assert published(past).returncode == 1 and published(past, f"{before}..HEAD").returncode == 1
+
+
+def test_the_approval_each_branch_had_when_it_was_accepted_stays_its_own(past):
+    during = {**LATE, "after": 1, "found_late": False, "approved": "yes, on the side branch"}
+    git(past.root, "checkout", "-q", "-b", "side")
+    past.freeze(2, "Another change.")
+    told(past, during)
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    git(past.root, "checkout", "-q", "-")
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
+    told(past, during)
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2: " in done.stdout and "BLOCKED v2 (accepted" not in done.stdout
+
+
+def test_a_late_approval_records_which_work_it_means(past):
+    def approve(*args):
+        return exception_row(past, "--kind", "supplied-code", "--files", "src/a.js", "--found-late", "--spec", "2", "--why", "x",
+                             "--by", "TPM", "--approved", "leave it", *args)
+    before = two_branches(past, HANDED, ours=HANDED, path="src/a.js")
+    refused = approve()
+    assert refused.returncode != 0 and "--work" in refused.stderr
+    assert approve("--work", git(past.root, "rev-parse", "HEAD").strip()).returncode != 0, "it is not an accepted milestone"
+    success = git(past.root, "log", "-1", "--format=%H", "--grep=^.success. spec v2", "side").strip()
+    assert approve("--work", success).returncode == 0
+    past.commit("[exception]", "human", {})
+    assert role_exceptions.records(past.root)[-1]["work"] == work_of(past, "side")
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2: " in done.stdout and "BLOCKED v2 (accepted" not in done.stdout
+    assert published(past, f"{before}..HEAD").returncode == 0
+
+
+@pytest.mark.parametrize("said", ["0 failed runs.", "No failed build runs.", "No tests failed.", "No mapped test failed."])
+def test_words_that_hide_a_stopped_run_are_false(settled, said):
+    one_stopped(settled)
+    assert len(reported(settled, f"{TRUE} {said}")["false"]) == 1
+    assert published(settled).returncode == 1
+
+
+@pytest.mark.parametrize("said", ["1 failed run.", "One run failed. No tests failed."])
+def test_words_that_tell_of_the_stopped_run_are_true(settled, said):
+    one_stopped(settled)
+    row = reported(settled, f"{TRUE} {said}")
+    assert row["false"] == [] and row["unclear"] == [] and published(settled).returncode == 0
+
+
+def test_an_incremental_check_reads_each_milestones_own_report(past):
+    """The record at the tip is this branch's, whose milestone is already published."""
+    before = two_branches(past, WORDS, needs=True, report="The coder wrote it.", our_report="It works.")
+    assert published(past).returncode == 0
+    done = published(past, f"{before}..HEAD")
+    assert done.returncode == 0 and "1 milestone(s) judged" in done.stdout, done.stdout
+
+
+def test_an_incremental_check_still_stops_on_the_others_false_or_missing_report(tmp_path):
+    for name, report in (("false", "  7 independent: the coder's own\n"), ("missing", "")):
+        past = History(tmp_path / name)
+        before = two_branches(past, WORDS, needs=True, report=report, our_report="It works.")
+        assert published(past, f"{before}..HEAD").returncode == 1, name
 
 
 @pytest.mark.parametrize("field", ["candidate", "accepted"])

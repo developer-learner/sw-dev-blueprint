@@ -53,6 +53,11 @@ therefore cannot be published by the guard: keep the history, or bring the verdi
 its number changes. In a merge, the same lines in another order are not seen, nor is a conflict
 settled with new code on a branch that is then squashed after its verdict. An earlier milestone without
 a report is shown as not checked. The recorded text can differ from what the CEO was told.
+**One number, two works:** branches can each accept work under the same spec number. The release judges
+both. An approval is bound to the accepted work, not only to number and file: a late one names the
+revision that was accepted (`--work`, asked for only when there is more than one), one given during a
+build counts for the build whose record held it, and one that does not say counts for neither. A report
+belongs to the milestone whose revision it names, also when the other one is published already.
 **Do not suggest:** a general approval that covers whatever was found.
 
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know

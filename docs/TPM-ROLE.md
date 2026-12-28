@@ -800,6 +800,7 @@ scripts/swbp exception --app APP -- --kind supplied-code --files src/a.js \
 It covers the named files of one milestone, and the closing report says so. Work
 of another role done without asking is a breach. Report it at once, also when it
 is old and also when it worked, and record it with `--found-late`.
+If two merged branches accepted work under that number, add `--work` with the `[success]` commit you mean.
 
 The check cannot see everything (docs/PROVENANCE.md). Passing it does not make a
 brief that dictates the code acceptable.
