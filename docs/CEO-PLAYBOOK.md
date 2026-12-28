@@ -82,6 +82,7 @@ to it — the project holds no pipeline code (D-186).
    - **Read the audit, not only the report (D-328).** Every success ends with an
      ADHERENCE block. Ask an agent that did not run the milestone for
      `scripts/swbp adherence --app APP -- --report FILE`, where FILE is what you were told.
+     A report found not true stops the release until you have been given a true one (D-333).
    - **Record the hand-fix ledger at close-out (D-82).** Have the
      conductor count the live-fix commits made after `[success]`
      (`git log --oneline --grep='live-fix' <success-commit>..HEAD`) and

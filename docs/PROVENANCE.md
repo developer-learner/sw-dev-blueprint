@@ -134,7 +134,8 @@ prose, or copied with other names.
 | App guidance that recommends supplying code | enforced at the freeze, for known wording |
 | A confirmed breach without the CEO's yes, or an audit that did not finish | enforced: no acceptance (`--gate`), no publication (guard before a push and in CI) |
 | Tests and rules as two verdicts | recorded in `.pipeline-adherence.json`; printed at the end of a build, at landing and first in the closing report |
-| Supplied code in disguise, cosmetic freezes, edits inside a coder commit, a wrong closing report | reported by the audit, not stopped |
+| A closing report confirmed false, once recorded with `swbp report` or saved by this folder's build | enforced: no publication until a true one is recorded |
+| Supplied code in disguise, cosmetic freezes, edits inside a coder commit, a report with a second reading or none recorded | reported by the audit, not stopped |
 | Which model held a seat | reported when given; else "not recorded" |
 | Asking the CEO first, quoting their words truthfully, reporting a local failure at once, obeying the order of instructions | depends on the agent |
 | Forged commits, approvals, evidence, or edits to Blueprint itself | not prevented: everything runs as one user |

@@ -17,7 +17,7 @@ scripts/test-verdict.py	    if failed_collectors or missing or not wanted:	    i
 scripts/guidance_audit.py	        told = instructions(line)	        told = "" 	contrary lessons are never found
 scripts/guidance_audit.py	        return "|".join(cells[2:])	        return "|".join(cells)	what went wrong is read as an instruction
 scripts/adherence_audit.py	            if before == after and all(	            if False and all(	a freeze that only changes its number goes unseen
-scripts/adherence_audit.py	        if handed and own:	        if False:	a false statement about who wrote the code goes unseen
+scripts/adherence_audit.py	            if (handed[True] or handed[False]) and (plain or	            if False and (plain or	a false statement about who wrote the code goes unseen
 scripts/adherence_audit.py	                    if len(foreign) > max(2, len(added) // 5):	                    if False:	edits inside a coder commit go unseen
 scripts/adherence_audit.py	        if kind == "confirmed" and self.day < SINCE.get(rule, ""):	        if False:	old work is judged by a newer rule
 scripts/finished_code.py	    block = max(block, disguised(text, known))	    block = block or 0	the same code passes in another layout
@@ -49,8 +49,16 @@ scripts/role_exceptions.py	"HEAD", *before, "--", *lanes)	"HEAD", f"^{start}", "
 scripts/adherence_audit.py	            open_points = ["nobody judged it, and no approval stands in for that"]	            open_points = [] if late else ["nobody judged it"]	any yes clears a squashed milestone nobody judged
 scripts/adherence_audit.py	        self.merged(self.merges)	        pass	code added while merging goes unseen before acceptance
 scripts/adherence_audit.py	if merge not in inside and 0 < sum(	if False and 0 < sum(	code added by the merge that brings a milestone home is released
-scripts/adherence_audit.py	sha, ["tests", APPROVED]) if not	sha, []) if False and not	a test changed while merging goes unseen
 scripts/role_exceptions.py	        files = merged_code(root, sha, lanes)	        files = []	the build does not see code added while merging
 scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line] <= max(joined, *counts):	            if now[line] > max(joined, *counts):	a merge may drop what both sides kept
 scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line]	            if not min(joined, *counts) <= min(now[line], max(joined, *counts))	a merge may add what neither side had
 scripts/role_exceptions.py	        if plain and blob(plain, name) == blob(sha, name):	        if False:	a rename that merged cleanly is taken for new code
+scripts/adherence_audit.py	            frozen = role_exceptions.merged_code(self.root, sha, ["tests", APPROVED])	            frozen = []	a test or the spec changed while merging goes unseen
+scripts/adherence_audit.py	sha, ["tests", APPROVED])    # no exceptions: nothing else guards them	sha, ["tests"])	spec files written while merging go unseen
+scripts/adherence_audit.py	            if (number, sha, True) not in work:	            if False:	a false closing report is released
+scripts/adherence_audit.py	            elif kept.get("sha256") != digest(kept["text"]):	            elif False:	a squashed report may be rewritten after it was judged
+scripts/adherence_audit.py	                open_points += [f"the closing report is not true: {text_}" for text_ in kept["false"]]	                pass	a squashed false report is released
+scripts/adherence_audit.py	sure = bool(plain and handed[True]) and not named(handed[True])	sure = bool(handed[True])	ambiguous wording is called false
+scripts/adherence_audit.py	                judge(bool(sure), f"the closing report does not mention: {first}")	                judge(False, f"the closing report does not mention: {first}")	hiding a confirmed breach is only a doubt
+scripts/adherence_audit.py	(saved.read_text(errors="replace"), saved.name) if mine else None	(saved.read_text(errors="replace"), saved.name)	the saved report of another milestone counts
+scripts/role_exceptions.py	    for at in [rev, *git(root, "log", "--full-history", "--format=%H", rev, "--", REPORTS.as_posix()).split()]:	    for at in [rev]:	taking a false report away settles it

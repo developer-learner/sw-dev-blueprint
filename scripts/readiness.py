@@ -26,7 +26,7 @@ SPEC = Path("scripts/.approved")
 FILE = Path(".measurement/readiness.json")
 HISTORY_FILE = Path(".measurement/readiness-history.jsonl")
 BOOKKEEPING = ["tasks/CURRENT.md", ".pipeline-completions.json", ".pipeline-flakes.json",
-               ".pipeline-exceptions.jsonl", ".pipeline-adherence.json"]
+               ".pipeline-exceptions.jsonl", ".pipeline-adherence.json", ".pipeline-reports.json"]
 SHA = re.compile(r"[0-9a-f]{40,64}")
 IPHONE = "iphone-safari"
 

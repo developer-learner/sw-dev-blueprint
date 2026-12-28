@@ -33,13 +33,19 @@
 5. Code inside the first freeze commit is code by another role, also in the closing report.
 6. What a merge itself adds is judged: lines neither side had, or lines every side kept that are
    gone. It counts in the build, before acceptance, and at release for the merge that brings a
-   finished milestone home. Choosing between the sides adds nothing.
+   finished milestone home. Choosing between the sides adds nothing. No file of the frozen spec is
+   left out: the checksum list covers neither itself, the version nor `DELTA-vN.json`, is checked
+   only when a build starts, and is written anew by the next freeze.
+7. (the CEO's) A closing report confirmed false stops the release until a true one is recorded with
+   `swbp report`; no approval clears it. Confirmed means: it contradicts, or keeps silent about, what
+   is itself confirmed, in words with one reading. Anything else is shown as a doubt and stops nothing.
 **An audit that did not finish** stops acceptance and release, and no approval clears it (the CEO's
 decision; a kind of approval for that was tried and removed). A squashed milestone without a verdict
 therefore cannot be published by the guard: keep the history, or bring the verdict with it.
 **Limits:** a breach by supplied code ends when the coder has really written the file anew, not when
 its number changes. In a merge, the same lines in another order are not seen, nor is a conflict
-settled with new code on a branch that is then squashed after its verdict.
+settled with new code on a branch that is then squashed after its verdict. A report nobody recorded
+is shown as not checked and stops nothing. The recorded text can differ from what the CEO was told.
 **Do not suggest:** a general approval that covers whatever was found.
 
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know
@@ -94,7 +100,7 @@ the end of the build and at the landing. A spec accepted twice is one milestone 
 **Reason:** the audit was run with its result ignored, so green tests hid a breach.
 **After acceptance:** a breach keeps its name. Only the CEO's words on it (`exception
 --found-late --approved`) let it be released.
-**Limits:** a false closing report is shown and does not block, since it is written after acceptance.
+**Limits:** a false closing report is shown and does not block (superseded by D-333: it stops the release).
 A squash merge loses the history; then only the recorded verdict is asked. `git push --no-verify`
 skips the local guard, not CI. One user account can still forge all of it.
 **Do not suggest:** blocking on suspicion, or asking a model to judge.

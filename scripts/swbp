@@ -21,11 +21,12 @@ die() { echo "swbp: $*" >&2; exit 1; }
 
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
-  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence" >&2
+  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence report" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
+  echo "       report -- <file> [vN]             (keep the report the CEO was given, <file> as a full path; a false one stops the release, D-333)" >&2
   echo "       exception -- --kind <kind> --files <file>... --why <text> --by <who> --approved <the CEO's words>" >&2
   echo "                                        (the CEO's yes to a role doing another's work, D-319)" >&2
   exit 2
@@ -41,7 +42,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -65,7 +66,7 @@ top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null || true)"
 # D-258: hold this worktree's writer lock through exec, including cancellation.
 # The durable lock is the refreeze commit, then the runtime checkpoint.
 case "$CMD" in
-  refreeze|orchestrate|cancel|restore-rejected|commit|exception)
+  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report)
     exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
     python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
       || die "another milestone command is active in this worktree" ;;
@@ -143,7 +144,7 @@ case "$CMD" in
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   exception) SCRIPT="$ROOT/scripts/role_exceptions.py" ;;
-  adherence) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
+  adherence|report) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
 esac
 [ -f "$SCRIPT" ] || die "$CMD not available at builder ref $SHA"
@@ -249,6 +250,19 @@ case "$CMD" in
     git add -- .pipeline-exceptions.jsonl
     swbp_commit human "[exception] $(python3 "$SCRIPT" list | python3 -c 'import json, sys; r = json.load(sys.stdin)[-1]; print("breach found late:" if r["found_late"] else "approved by the CEO:", r["kind"], ", ".join(r["files"]))')" .pipeline-exceptions.jsonl
     exit $? ;;
+  report)
+    { [ $# = 1 ] || [ $# = 2 ]; } || die "report needs the text the CEO was given: swbp report --app <path> -- <file> [vN]"
+    [ -z "$(git status --porcelain -- .pipeline-reports.json)" ] \
+      || die "commit or restore .pipeline-reports.json first"
+    said=0
+    python3 "$SCRIPT" --record-report "$1" --milestone "${2:-}" || said=$?
+    [ "$said" -le 1 ] || exit "$said"
+    [ -n "$(git status --porcelain -- .pipeline-reports.json)" ] || exit "$said"   # the same text again
+    # shellcheck disable=SC1091
+    source "$ROOT/scripts/git-provenance.sh"
+    git add -- .pipeline-reports.json
+    swbp_commit human "[report] what the CEO was told${2:+ about $2}$([ "$said" = 0 ] || echo ', NOT TRUE')" .pipeline-reports.json || exit $?
+    exit "$said" ;;
   commit)
     [ $# -ge 1 ] || die "commit needs a subject: swbp commit --app <path> -- <subject> [file...]"
     # shellcheck disable=SC1090

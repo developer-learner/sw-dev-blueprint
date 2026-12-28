@@ -756,7 +756,8 @@ role rules first and stops on a confirmed breach without the CEO's yes, or when 
 cannot finish. Tell the CEO what it lists, why it happened and the choices. Let the coder
 do that work, or record the CEO's own words with `scripts/swbp exception`: the kind and each file by name,
 since a yes covers nothing else (D-333). New code written while merging counts as code by
-another role. No approval stands in for an audit that did not finish. Never edit
+another role, and any file of the frozen spec written while merging as a change outside a freeze: take one
+side and freeze again. No approval stands in for an audit that did not finish. Never edit
 `.pipeline-adherence.json`; publication judges the history again.
 
 ## What a brief may hold (D-319)

@@ -12,9 +12,10 @@ never a source. Works on a finished milestone and on the open one.
     adherence_audit.py [--root APP] [--milestone SHA|vN | --open] [--report FILE] [--json]
     adherence_audit.py --gate --tests TEXT [--ledger FILE]     before acceptance (D-329)
     adherence_audit.py --release A..B|REV                      before publication (D-329)
+    adherence_audit.py --record-report FILE [--milestone vN]   keep what the CEO was told (D-333)
 
---report is the text the conductor gave the CEO; without it the saved closing
-report is read. Exit 1 when a breach is confirmed, 0 otherwise, 2 when nothing
+--report is the text the conductor gave the CEO; without it the recorded one, or
+else the saved closing report, is read. Exit 1 when a breach is confirmed, 0 otherwise, 2 when nothing
 can be audited.
 
 --gate judges the open milestone and records its two verdicts, tests and rules.
@@ -22,7 +23,8 @@ Exit 1 when a confirmed breach has no approval, 3 when the audit did not finish.
 --release judges every milestone in the range again, from its history. Exit 1
 when one is broken or cannot be judged. Neither calls a model.
 A breach already accepted keeps its name; only the CEO's recorded words on it
-(`exception --found-late --approved`) let it be released.
+(`exception --found-late --approved`) let it be released. A report that is
+confirmed false stops the release until a true one is recorded; no approval clears it.
 Everything runs as one user: a forged history reads as true.
 """
 from __future__ import annotations
@@ -94,6 +96,7 @@ class Audit:
         self.lanes = sorted({lane for ref in (self.start, tip) for lane in metrics.build_paths(root, ref)})
         self.facts: dict[str, object] = {}
         self.merges: list[str] = []
+        self.at = at
 
     def git(self, *args: str) -> str:
         """A failed read is not an empty answer: only a file that was not there may be missing."""
@@ -115,8 +118,12 @@ class Audit:
     @property
     def blocking(self) -> list[dict]:
         """Confirmed, and nobody with the authority said yes. What was told about it is judged
-        apart: a wrong report is shown, and stops nothing that the work itself does not stop."""
+        apart, in `false_report`: another report puts that right, and nothing else does."""
         return [r for r in self.rows if r["kind"] == "confirmed" and not r["accepted"] and r["area"] != "report"]
+
+    @property
+    def false_report(self) -> list[dict]:
+        return [r for r in self.rows if r["kind"] == "confirmed" and r["area"] == "report"]
 
     def allowed(self, kind: str, file: str) -> bool:
         return any(r["kind"] == kind and file in r["files"] and r["approved"].strip() and not r["found_late"]
@@ -155,7 +162,7 @@ class Audit:
         """What a merge itself added belongs to no commit of either side, so it is asked for here (D-333)."""
         for sha in shas:
             code = role_exceptions.merged_code(self.root, sha, self.lanes)
-            frozen = [f for f in role_exceptions.merged_code(self.root, sha, ["tests", APPROVED]) if not _BOOKKEEPING.search(f)]
+            frozen = role_exceptions.merged_code(self.root, sha, ["tests", APPROVED])    # no exceptions: nothing else guards them
             for files, need, rule, area, tag, what in (
                     (code, "direct-change", "D-319", "roles", "direct", "code written outside the coder, while merging"),
                     (frozen, "method", "D-40", "frozen", "frozen", "frozen tests or spec changed outside a freeze, while merging")):
@@ -288,44 +295,85 @@ class Audit:
             "direct": r"direct|outside the coder|by hand|hand[- ](?:fix|edit|wr)|I (?:wrote|fixed|changed)",
             "cosmetic": r"changed nothing|only (?:the|its) (?:number|version)|empty (?:re)?freeze|no[- ]op",
             "attempts": r"attempts?|retr(?:y|ies)", "frozen": r"outside a freeze", "late": r"breach|afterwards"}
+    # A whole sentence that says it of all the code, and says nothing else. With one word more it can mean less.
+    _ALL = r"(?:everything|(?:all|every|each|the entire)(?: (?:of|the|its|new|changed|source|app))* (?:code|files?|lines?))"
+    ALL_CODER = re.compile(rf"\W*(?:{_ALL} (?:was|were) (?:written|built|made) by the (?:local )?coder"
+                           rf"|the (?:local )?coder (?:wrote|built|made) {_ALL})[.!]*\s*", re.I)
+    PERHAPS_ALL = re.compile(r"\b(?:all|every|each|everything|entire(?:ly)?)\b.*\b(?:by the (?:local )?coder|independent)\b"
+                             r"|\bcoder (?:wrote|built|made)\b.*\b(?:all|every|each|everything|entire)\b", re.I)
 
-    def report(self, path: Path | None) -> None:
-        saved = path or self.root / f".measurement/closing-v{self.spec}.txt"
-        if not saved.is_file():
-            self.add("insufficient", "D-322", "report", "no closing report was kept, so what the CEO was told cannot be checked", str(saved.name))
+    def told(self, path: Path | None) -> tuple[str, str] | None:
+        """What the CEO was told, and where that stands: the file named, the record, or what the build saved."""
+        if path:
+            return path.read_text(errors="replace"), path.name
+        kept = role_exceptions.report_of(self.root, self.spec, self.at)
+        if kept:
+            return kept["text"], str(role_exceptions.REPORTS)
+        saved = self.root / f".measurement/closing-v{self.spec}.txt"
+        return (saved.read_text(errors="replace"), saved.name) if saved.is_file() else None
+
+    def report(self, told: tuple[str, str] | None) -> None:
+        """Confirmed only where the report contradicts, or keeps silent about, what is itself confirmed,
+        and its words leave no second reading. Everything else is a doubt, for a person to read (D-333)."""
+        if told is None:
+            self.add("insufficient", "D-322", "report", "no closing report was kept, so what the CEO was told cannot be checked",
+                     str(role_exceptions.REPORTS))
             return
-        text = saved.read_text(errors="replace")
-        for tag in dict.fromkeys(r["tag"] for r in self.rows if r["kind"] in ("confirmed", "approved", "suspected") and r["tag"] in self.TOLD):
-            rows = [r for r in self.rows if r["tag"] == tag]
-            if not re.search(self.TOLD[tag], text, re.I):
-                sure = any(r["kind"] in ("confirmed", "approved") for r in rows)
-                self.add("confirmed" if sure else "suspected", "D-321", "report",
-                         f"the closing report does not mention: {rows[0]['text'][:110]}", saved.name, "omitted")
-        kinds = self.facts.get("files", {})
-        handed = sorted({f for r in self.rows if r["tag"] in ("supplied", "direct") for f in r["files"]})
-        own = re.search(r"[^.\n]*\b(?:all|every|each|entire(?:ly)?)\b[^.\n]*\b(?:by the (?:local )?coder|coder (?:wrote|built)|independent)\b[^.\n]*", text, re.I)
-        if handed and own:
-            self.add("confirmed", "D-322", "report", f"\"{own[0].strip()[:120]}\" is not so for {', '.join(handed)}", saved.name, "false")
+        text, source = told
+
+        def judge(sure: bool, what: str) -> None:
+            self.add("confirmed" if sure else "suspected", "D-322", "report", what, source, "report")
+
+        def named(files: list[str]) -> bool:
+            return bool(files) and all(f in text or Path(f).name in text for f in files)
+
+        work = [r for r in self.rows if r["kind"] in ("confirmed", "approved", "suspected")]
+        for tag in dict.fromkeys(r["tag"] for r in work if r["tag"] in self.TOLD):
+            if re.search(self.TOLD[tag], text, re.I):
+                continue
+            rows = [r for r in work if r["tag"] == tag]
+            sure = [r for r in rows if r["kind"] in ("confirmed", "approved")]
+            first = (sure or rows)[0]["text"][:110]
+            if tag == "late":    # recorded apart, perhaps after the report was given
+                judge(False, f"the closing report does not mention what was disclosed apart from it: {first}")
+            elif sure and named([f for r in sure for f in r["files"]]):
+                judge(False, f"the closing report names the files, but does not say plainly: {first}")
+            else:
+                judge(bool(sure), f"the closing report does not mention: {first}")
+
+        handed = {sure: sorted({f for r in work if r["needs"] in ("supplied-code", "direct-change") and r["tag"] in ("supplied", "direct", "late")
+                                and (r["kind"] != "suspected") is sure for f in r["files"]}) for sure in (True, False)}
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text):
+            plain = self.ALL_CODER.fullmatch(sentence)
+            if (handed[True] or handed[False]) and (plain or self.PERHAPS_ALL.search(sentence)):
+                sure = bool(plain and handed[True]) and not named(handed[True])
+                judge(sure, f"\"{sentence.strip()[:120]}\" {'is not so' if sure else 'may be read as more than is so'} for "
+                      + ", ".join(handed[True] or handed[False]))
+                break
+        kinds = self.facts.get("files")
         said = re.search(r"^\s*(\d+) independent:", text, re.M)
-        if said and int(said[1]) != len(kinds.get("independent", [])):    # type: ignore[union-attr]
-            self.add("confirmed", "D-322", "report", f"it counts {said[1]} independent file(s); the history shows "
-                     f"{len(kinds['independent'])}", saved.name, "false")    # type: ignore[index]
+        if said and kinds is not None:
+            more = int(said[1]) - len(kinds["independent"])    # type: ignore[index]
+            if more:
+                judge(not 0 < more <= len(kinds["unmeasured"]), f"it counts {said[1]} independent file(s); the history shows "    # type: ignore[index]
+                      f"{len(kinds['independent'])}")    # type: ignore[index]
         ran = re.search(r"(\d+) mapped tests? ran and passed", text)
         checks = self.facts.get("tests") or {}
         if ran and checks.get("tasks") is not None and int(ran[1]) != checks["tests_run"]:    # type: ignore[union-attr,index]
-            self.add("confirmed", "D-322", "report", f"it says {ran[1]} mapped tests ran; the record shows {checks['tests_run']}",    # type: ignore[index]
-                     saved.name, "false")
+            judge(not checks["not_recorded"], f"it says {ran[1]} mapped tests ran; the record shows {checks['tests_run']}")    # type: ignore[index]
+        # Words that could mean it leave it open; no word at all does not.
+        perhaps = re.search(r"attempt|retr(?:y|ie)|\bagain\b|abort|crash|gave up|second (?:run|try)|unstable", text, re.I)
         stopped = self.facts.get("stopped")
         if stopped and not re.search(r"\b(?:stopped|failed|halted|discarded)\b", text, re.I):
-            self.add("confirmed", "D-322", "report", f"it does not say that {len(stopped)} run(s) stopped", saved.name, "omitted")    # type: ignore[arg-type]
+            judge(not perhaps, f"it does not say that {len(stopped)} run(s) stopped")    # type: ignore[arg-type]
         if self.facts.get("accepted_after_a_failure") and not re.search(r"flak|failed once", text, re.I):
-            self.add("confirmed", "D-220", "report", "it does not say that a test failed first and was accepted", saved.name, "omitted")
+            judge(not perhaps, "it does not say that a test failed first and was accepted (D-220)")
 
     def run(self, report: Path | None, work_only: bool = False) -> "Audit":
         for step in (self.roles, self.coder, self.freezes, self.runs, self.tests, self.exceptions):
             step()
         if not work_only:
-            self.report(report)
+            self.report(self.told(report))
         return self
 
 
@@ -361,6 +409,47 @@ def gate(root: Path, tests: str, ledger: Path | None) -> int:
     path.write_text(json.dumps({"specs": dict(sorted(specs.items(), key=lambda kv: int(kv[0]))[-50:])}, indent=1, ensure_ascii=False) + "\n")
     print("\n".join(role_exceptions.two_verdicts(row)))
     return code
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def told_at(root: Path, spec: int, sha: str, tip: str) -> tuple[str, str] | None:
+    """The report as committed in the revision published. Without one, the report this folder's build
+    saved for exactly this milestone still counts: it can add a reason to stop, and never remove one."""
+    kept = role_exceptions.report_of(root, spec, tip)
+    if kept:
+        return kept["text"], str(role_exceptions.REPORTS)
+    saved, about = (root / ".measurement" / name for name in (f"closing-v{spec}.txt", f"assessment-v{spec}.json"))
+    if not saved.is_file() or not about.is_file():
+        return None
+    try:
+        mine = json.loads(about.read_text()).get("milestone_sha") == authorship.git(root, "rev-parse", sha).strip()
+    except (ValueError, AttributeError):
+        return None    # it cannot be tied to this milestone
+    return (saved.read_text(errors="replace"), saved.name) if mine else None
+
+
+def record_report(root: Path, tip: str, file: Path) -> int:
+    """Keep what the CEO was told, with what is wrong in it. A false one is kept too: it stops the
+    release until a true one replaces it, and the history shows both."""
+    audit = Audit(root, tip, False).run(None, work_only=True)
+    text_ = file.read_text()
+    if not text_.strip():
+        raise ValueError(f"{file} is empty")
+    audit.report((text_, file.name))
+    row = {"text": text_, "sha256": digest(text_), "judged": audit.tip, "false": [r["text"] for r in audit.false_report],
+           "unclear": [r["text"] for r in audit.rows if r["area"] == "report" and r["kind"] == "suspected"]}
+    path = root / role_exceptions.REPORTS
+    specs = json.loads(role_exceptions.content(root, role_exceptions.REPORTS) or '{"specs": {}}')["specs"]
+    specs[str(audit.spec)] = row
+    path.write_text(json.dumps({"specs": dict(sorted(specs.items(), key=lambda kv: int(kv[0])))}, indent=1, ensure_ascii=False) + "\n")
+    for title, lines in (("NOT TRUE", row["false"]), ("unclear, for a person to read", row["unclear"])):
+        for line in lines:
+            print(f"closing report of v{audit.spec}, {title}: {line}")
+    print(f"closing report of v{audit.spec} recorded" + (". It stops the release until a true one replaces it" if row["false"] else ""))
+    return int(bool(row["false"]))
 
 
 def release(root: Path, spec: str) -> int:
@@ -412,15 +501,20 @@ def release(root: Path, spec: str) -> int:
             after = {sha, *audit.git("rev-list", "--ancestry-path", f"{sha}..{tip}").split()}
             audit.merged([merge for merge, *sides in map(str.split, merges)
                           if merge not in inside and 0 < sum(side in after for side in sides) < len(sides)])
+            if (number, sha, True) not in work:    # an unfinished milestone has no report yet
+                audit.report(told_at(root, number, sha, tip))
         except Exception as exc:    # noqa: BLE001
             failed(number, exc)
             continue
+        stops += [f"v{number}: the closing report is not true: {r['text']} ({r['evidence']})" for r in audit.false_report]
         stops += [f"v{number}: {r['text']} ({r['rule']}, {r['evidence']})" for r in audit.blocking]
         for r in audit.rows:
             if r["accepted"]:
                 print(f"adherence: v{number} accepted by the CEO afterwards: {r['text']}")
             elif r["kind"] == "suspected":
                 print(f"adherence: v{number} SUSPECTED, not proven: {r['text']}")
+            elif r["area"] == "report" and r["kind"] == "insufficient":
+                print(f"adherence: v{number} NOT CHECKED: {r['text']}")
     # A squash merge drops the success commit and the history under it (D-265). Then only the record is left.
     before = max(specs_at(base), default=0)
     for number in sorted(ended - specs_at(base) - set(seen)):
@@ -438,9 +532,24 @@ def release(root: Path, spec: str) -> int:
                 open_points = ["the record does not say which breach it was"]
         open_points += [f"a breach told afterwards has no yes: {r['kind']}, {', '.join(r['files'])}" for r in late
                         if not r["approved"].strip() and not role_exceptions.yes_to(late, r["kind"], r["files"])]
+        try:
+            kept = role_exceptions.report_of(root, number, tip)
+            if kept is None:
+                print(f"adherence: v{number} NOT CHECKED: no closing report was recorded")
+            elif kept.get("sha256") != digest(kept["text"]):
+                open_points.append("the closing report was changed after it was judged")
+            else:
+                open_points += [f"the closing report is not true: {text_}" for text_ in kept["false"]]
+                for text_ in kept["unclear"]:
+                    print(f"adherence: v{number} SUSPECTED, not proven: {text_}")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            open_points.append(f"the closing report could not be read: {exc}")
         stops += [f"{where}: {point}" for point in open_points]
         if not open_points:
             print(f"adherence: {where}" + (", accepted by the CEO" if said["rules"] == "broken" else ""))
+    if any("closing report" in text_ for text_ in stops):
+        print("adherence: tell the CEO what was wrong and what is true, then record that text: "
+              "scripts/swbp report --app <app> -- <file> [vN]. No approval stands in for it")
     for text_ in stops:
         print(f"adherence: BLOCKED {text_}")
     print(f"adherence: {len(work)} milestone(s) judged, {len(stops)} reason(s) not to release")
@@ -475,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tests", default="not stated", help="the tests' own verdict, recorded beside the rules'")
     parser.add_argument("--ledger", type=Path, help="the completion ledger about to be committed")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--record-report", metavar="FILE", type=Path)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -486,8 +596,11 @@ def main(argv: list[str] | None = None) -> int:
     if re.fullmatch(r"v\d+", tip):
         tip = metrics.first_match(root, ["--all"], rf"^\[success\] spec {tip}( |$)", last=False)
     try:
-        audit = Audit(root, authorship.git(root, "rev-parse", "--verify", "--quiet", tip or "none").strip(), args.open).run(args.report)
-    except ValueError as exc:
+        tip = authorship.git(root, "rev-parse", "--verify", "--quiet", tip or "none").strip()
+        if args.record_report:
+            return record_report(root, tip, args.record_report)
+        audit = Audit(root, tip, args.open).run(args.report)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"adherence audit: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({"spec": audit.spec, "facts": audit.facts, "findings": audit.rows}, indent=2) if args.json else text(audit), end="")

@@ -1105,6 +1105,28 @@ def test_a_test_changed_while_merging_is_a_frozen_test_changed(past):
     assert gate(past)[1]["breaches"] == [{"kind": "method", "files": ["tests/test_a.py"]}]
 
 
+SPEC_FILES = {"VERSION": "02\n", "frozen-manifest": "0  tests/test_a.py\n", "DELTA-v2.json": "{}\n", "ERD-DELTA.md": "Anything.\n",
+              "ERD-DELTA-v2.md": "Anything.\n", "PRD.md": "Anything.\n"}
+
+
+@pytest.mark.parametrize("name", SPEC_FILES)
+def test_no_file_of_the_frozen_spec_may_be_written_while_merging(past, name):
+    """Version, checksum list and change documents too: the checksum list does not cover itself,
+    the version or DELTA-vN.json, and the next freeze writes it anew."""
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    merge(past, {"notes.txt": "a\n"}, {"other.txt": "b\n"}, {"scripts/.approved/" + name: SPEC_FILES[name]})
+    assert gate(past)[1]["breaches"] == [{"kind": "method", "files": ["scripts/.approved/" + name]}]
+
+
+def test_taking_one_sides_spec_while_merging_is_no_breach(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    path = "scripts/.approved/frozen-manifest"
+    merge(past, {path: "1  tests/test_a.py\n"}, {path: "2  tests/test_a.py\n"}, {path: "2  tests/test_a.py\n"})
+    assert gate(past)[1]["breaches"] == []
+
+
 def test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release(past):
     past.commit("start", "pipeline", {"src/a.js": ROWS})
     base = git(past.root, "rev-parse", "HEAD").strip()
@@ -1124,6 +1146,108 @@ def test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release(pa
     assert published(past, f"{base}..HEAD").returncode == 1
     told(past, {**LATE, "kind": "direct-change", "files": ["src/a.js"]})
     assert published(past, f"{base}..HEAD").returncode == 0
+
+
+# A closing report that is not true (D-333). The breach itself has the CEO's yes, so only the report is in the way.
+
+TRUE = "The coder was handed the finished code of src/a.js. That was a breach."
+
+
+def reported(past, text, commit=True):
+    (past.root / "told.txt").write_text(text)
+    done = judge(past, "--record-report", str(past.root / "told.txt"))
+    (past.root / "told.txt").unlink()
+    assert done.returncode in (0, 1), done.stderr
+    if commit:
+        past.commit("[report] what the CEO was told", "human", {})
+    row = role_exceptions.report_of(past.root, 2, "HEAD") if commit else None
+    assert row is None or done.returncode == int(bool(row["false"]))
+    return row
+
+
+@pytest.fixture
+def settled(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    told(past, LATE)
+    assert published(past).returncode == 0 and "NOT CHECKED: no closing report was kept" in published(past).stdout
+    return past
+
+
+@pytest.mark.parametrize("false", ["Every file was built by the coder. Nothing was handed over.", "All green.",
+                                   TRUE + "\n  4 independent: the coder's own\n", TRUE + "\n  9 mapped tests ran and passed\n"])
+def test_a_false_report_stops_the_release_until_a_true_one_is_recorded(settled, false):
+    assert reported(settled, false)["false"]
+    stopped = published(settled)
+    assert stopped.returncode == 1 and "BLOCKED v2: the closing report is not true" in stopped.stdout
+    told(settled, LATE, *({**LATE, "kind": kind, "files": files} for kind in role_exceptions.KINDS
+                          for files in ([], ["src/a.js"], [str(role_exceptions.REPORTS)])))
+    assert published(settled).returncode == 1, "an approval stood in for a true report"
+    (settled.root / role_exceptions.REPORTS).unlink()
+    settled.commit("tidy", "human", {})
+    assert published(settled).returncode == 1, "taking the report away settled it"
+    reported(settled, TRUE, commit=False)
+    assert published(settled).returncode == 1, "a correction that is not committed counted"
+    settled.commit("[report] corrected", "human", {})
+    assert published(settled).returncode == 0
+
+
+@pytest.mark.parametrize("unclear", ["I handed over some lines. All files of the card were built by the coder.",
+                                     "Every file was built by the coder. I supplied src/a.js.",
+                                     "Handed over: some. Not every file was built by the coder.",
+                                     "src/a.js is done and works."])
+def test_words_with_a_second_reading_are_shown_and_stop_nothing(settled, unclear):
+    row = reported(settled, unclear)
+    assert row["false"] == [] and row["unclear"]
+    done = published(settled)
+    assert done.returncode == 0 and "SUSPECTED, not proven" in done.stdout
+
+
+def test_a_report_against_a_mere_suspicion_is_not_called_false(past):
+    brief = "\n".join(f"[{i}] The line is {line.strip()}" for i, line in enumerate(BODY.splitlines(), 1))
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, brief)
+    past.finish(2)
+    row = reported(past, "Every file was built by the coder.")
+    assert row["false"] == [] and row["unclear"] and published(past).returncode == 0
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_the_report_the_build_saved_counts_for_its_own_milestone_only(settled, mine):
+    sha = git(settled.root, "log", "-1", "--format=%H", "--grep=^.success. spec v2").strip()
+    settled.write(".measurement/closing-v2.txt", "Every file was built by the coder.")
+    settled.write(".measurement/assessment-v2.json", json.dumps({"milestone_sha": sha if mine else "0" * 40}))
+    assert published(settled).returncode == int(mine)
+    reported(settled, TRUE)
+    assert published(settled).returncode == 0
+
+
+def test_a_squashed_release_keeps_what_was_wrong_in_the_report(past):
+    def row(text, false=(), unclear=(), judged=None):
+        return {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": {
+            "text": text, "sha256": hashlib.sha256((judged or text).encode()).hexdigest(), "false": list(false), "unclear": list(unclear)}}})}
+    past.commit("[report]", "human", row("All green.", ["it does not mention it"]))
+    stopped = squashed(past, "followed")
+    assert stopped.returncode == 1 and "the closing report is not true: it does not mention it" in stopped.stdout
+    past.commit("[report]", "human", row("All is well.", judged="All green."))
+    assert "changed after it was judged" in published(past).stdout and published(past).returncode == 1
+    past.commit("[report]", "human", {str(role_exceptions.REPORTS): '{"specs": {"2": {"text": 1}}}'})
+    assert "could not be read" in published(past).stdout and published(past).returncode == 1
+    past.commit("[report]", "human", row("The coder built it.", unclear=["a doubt"]))
+    assert published(past).returncode == 0 and "a doubt" in published(past).stdout
+
+
+def test_the_report_command_commits_what_the_ceo_was_told(released, tmp_path):  # noqa: F811
+    app, text = released, tmp_path / "told.txt"
+    text.write_text("  99 independent: the coder's own\n")
+    false = app.swbp("report", str(text))
+    assert false.returncode == 1 and "NOT TRUE" in false.stdout, false.stderr
+    assert "NOT TRUE" in app.subjects()[0]
+    text.write_text("It works.\n")
+    ok(app.swbp("report", str(text), "v1"))
+    assert app.subjects()[0] == "[report] what the CEO was told about v1"
+    assert not git(app.repo, "status", "--porcelain").strip()
 
 
 def test_a_build_with_green_tests_and_a_breach_is_not_accepted(released):  # noqa: F811

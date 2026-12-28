@@ -32,7 +32,7 @@ self-asserted, and the guard's enforcement claim is bounded by that.
 
 D-329: whatever the mode, a milestone in the range with a confirmed breach of
 the role rules and no recorded yes from the CEO, or one that cannot be
-audited, stops the publication.
+audited, stops the publication. So does a closing report confirmed false (D-333).
 
 Usage (cwd = app root):
   check-app-guard.py [--range A..B | --rev REV] [--enforce]
@@ -201,8 +201,8 @@ def main() -> int:
     audit = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "adherence_audit.py"),
                             "--release", spec])
     if audit.returncode:
-        print("swbp-guard: REFUSED, whatever the tests say: a role breach without the CEO's yes, or an audit "
-              "that did not finish (D-329)")
+        print("swbp-guard: REFUSED, whatever the tests say: a role breach without the CEO's yes, an audit "
+              "that did not finish (D-329), or a closing report that is not true (D-333)")
         return 1
     return 1 if found and mode == "enforce" else 0
 

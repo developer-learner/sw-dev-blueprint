@@ -40,6 +40,7 @@ RECORD = Path(".pipeline-exceptions.jsonl")
 KINDS = ("supplied-code", "direct-change", "method")
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
 VERDICTS = Path(".pipeline-adherence.json")   # written by adherence_audit.py --gate, committed with the app
+REPORTS = Path(".pipeline-reports.json")   # what the CEO was told, by `swbp report`, committed with the app (D-333)
 RULES = ("followed", "excepted", "not proven", "broken", "not audited")
 STOPS = ("broken", "not audited")   # neither accepted nor released
 VERSION, LEDGER = Path("scripts/.approved/VERSION"), Path(".pipeline-completions.json")
@@ -100,6 +101,19 @@ def verdict(root: Path, spec: int | None, rev: str = "") -> dict | None:
             isinstance(row[k], list) for k in ("confirmed", "suspected", "insufficient", "approved"))) else None
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def report_of(root: Path, spec: int, rev: str) -> dict | None:
+    """What the CEO was told about `spec`, as committed at `rev`, or None. A report that was
+    taken out again still counts as it last stood: a correction replaces it, removal does not."""
+    for at in [rev, *git(root, "log", "--full-history", "--format=%H", rev, "--", REPORTS.as_posix()).split()]:
+        row = json.loads(content(root, REPORTS, at) or '{"specs": {}}')["specs"].get(str(spec))
+        if row is not None:
+            if not isinstance(row, dict) or not isinstance(row.get("text"), str) or not all(
+                    isinstance(row.get(k), list) for k in ("false", "unclear")):
+                raise ValueError(f"unreadable row for v{spec} in {REPORTS}")
+            return row
+    return None
 
 
 def two_verdicts(row: dict | None) -> list[str]:

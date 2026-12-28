@@ -1,7 +1,7 @@
 # Role integrity repairs: for the second re-review
 
-> **Read sections 11 and 12 first.** The five gaps of the last verdict are fixed on top of main
-> `6f40b2a`, the `unaudited` approval is removed, and code added while merging is judged.
+> **Read sections 11 to 13 first.** The five gaps of the last verdict are fixed on top of main
+> `6f40b2a`, the `unaudited` approval is removed, merges are judged, and a false closing report stops the release.
 > **This version has not been tested.** The CEO holds all test runs until an independent code
 > review. The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
 
@@ -40,7 +40,8 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
-| tip | No approval stands in for an audit; merges are judged (section 12) |
+| tip | A false closing report stops the release; no spec file is skipped in a merge (section 13) |
+| `60035b7` | No approval stands in for an audit; code added while merging is judged (D-333); untested |
 | `c16b3ca` | Close the five gaps of the re-review (D-333); not yet tested in full |
 | `32089fb` | Bring in main up to D-332 |
 | `0e5e9ea` | Handoff: final results |
@@ -247,18 +248,82 @@ Tests: `test_only_what_a_merge_itself_does_is_held_against_it` (6 cases), `test_
 
 1. `merged_code()`, the line counting: it can miss the same lines in another order, a line moved elsewhere in the file, and
    whitespace at the end of a line. With several merge bases it uses one.
-2. The frozen part skips version numbers and manifests, which other gates check.
+2. The frozen part skipped some files, on the claim that other gates check them. That claim was wrong: section 13.
 3. A conflict settled with new code on a feature branch after its verdict, and then squash-merged, leaves no merge
    to judge. It is not caught.
 4. After release, a later merge of other work with the milestone is judged only if both are in the same push.
 5. An older git without `merge-tree --write-tree` (before 2.38) falls back to the line counts alone; a clean rename could
    then be reported wrongly.
 
-**State of testing, for sections 11 and 12**
+## 13. The closing report, and the files the merge check skipped
 
-- Section 11: the role and builder tests ran once on those fixes. All passed but one older case, which left its
-  damaged approval file uncommitted; the test now commits it. That correction was not run.
-- Section 12: **nothing was run.** Neither the new code nor its tests have been executed once. Expect defects.
-- Not run on this version: the complete suite; the planted faults (54 for this work, of which 19 were written for sections
-  11 and 12 and never run; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
-- Checked without running tests: the linter is clean, and each planted fault for this work matches the code exactly once.
+**Both decided by the CEO.** The third exception of that review, releasing a breach on the CEO's later words that
+name each file, stays as it is.
+
+### A confirmed false report stops the release
+
+- `scripts/swbp report --app APP -- FILE [vN]` judges the text the CEO was given and commits it to
+  `.pipeline-reports.json`. A false one is kept too, so the history shows both.
+- The release check reads that text from the revision published and judges it again. No approval clears it.
+  Removing it does not help: the last recorded text counts until another replaces it.
+- With nothing recorded, the report this folder's build saved is judged, if it belongs to exactly that milestone. It
+  can only add a reason to stop.
+- After a squash the milestone cannot be judged again, so the findings kept with the report count. A text
+  changed after it was judged stops the release. Correct a false report before the squash.
+
+| Finding | Result |
+|---|---|
+| A whole sentence says the coder wrote all the code, and confirmed evidence says otherwise | false |
+| No word about a confirmed or approved departure, and its files are not named | false |
+| A count of files or tests in the report's own fixed format that the record contradicts | false |
+| No word that runs stopped, or that a test failed first | false |
+| The same sentence with any condition, scope or addition, or with the files named elsewhere | doubt, shown |
+| Files named, but not plainly what happened to them | doubt, shown |
+| Contradicted only by a suspicion, or evidence missing that could explain a wrong count | doubt, shown |
+| Silent about a breach that was disclosed apart from the report | doubt, shown |
+
+### No file of the frozen spec is skipped any more
+
+The check for changes made while merging left out five kinds of file. For each I looked for equal, independent enforcement:
+
+| File | What else guards it | Equal? |
+|---|---|---|
+| `VERSION` | nothing compares it with the freeze | no |
+| `frozen-manifest` (the checksum list) | nothing: it does not list itself | no |
+| `DELTA-vN.json` (scope of a change) | not in the checksum list | no |
+| `ERD-DELTA.md`, `ERD-DELTA-vN.md` (change documents) | the checksum list, but only when a build starts, and the list can be rewritten in the same merge or by the next freeze | no |
+| `PRD-DELTA-vN.md` | nothing: not in the checksum list, and no script writes such a file today | no |
+
+The app guard reports changes to these paths, but it accepts a merge when any commit in the merged line touched the same path with the
+right role, and it only reports unless an app sets `guard=enforce`. None of the three apps does today.
+So every exclusion is gone. Taking one side's file is still no breach. Ordinary commits never had these exclusions.
+Consequence: two branches that both froze cannot have their checksum lists joined by hand. Take one side and freeze again. In the
+history of the three apps, one merge of 77 (Testchat, 10 August 2026) left such a file different from both sides.
+
+Tests: `test_a_false_report_stops_the_release_until_a_true_one_is_recorded` (4 cases), `test_words_with_a_second_reading_are_shown_and_stop_nothing`
+(4), `test_a_report_against_a_mere_suspicion_is_not_called_false`, `test_the_report_the_build_saved_counts_for_its_own_milestone_only` (2),
+`test_a_squashed_release_keeps_what_was_wrong_in_the_report`, `test_the_report_command_commits_what_the_ceo_was_told`,
+`test_no_file_of_the_frozen_spec_may_be_written_while_merging` (6), `test_taking_one_sides_spec_while_merging_is_no_breach`.
+
+**Please look closely at**
+
+1. **A report nobody recorded stops nothing.** It is printed as "not checked". So the block can be avoided by not recording, and CI has only what was
+   recorded. Requiring a recorded report would be a new rule; it is not built, and is the CEO's to decide.
+2. The recorded text is what the conductor says the CEO was told. Nothing proves it is the same text.
+3. The check reads words, not meaning. "Handed over: nothing" counts as a mention of handing over, and a false statement in
+   unusual words is at most a doubt.
+4. A merge that adds or changes approvals, verdicts or reports themselves (`.pipeline-*` files) is not judged as such.
+5. `.pipeline-reports.json` was added to the files that do not make a full test run out of date (`readiness.py`).
+
+## 14. Where everything stands
+
+| | State |
+|---|---|
+| Implemented | sections 1 to 13 |
+| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 and 13: **never executed, neither the code nor its tests. Expect defects** |
+| Independently verified | not this version. Two earlier reviews ended in HOLD |
+| Approved | nothing for merging |
+
+Not run on this version: the complete suite; the planted faults (62 for this work, of which 27 were written for sections 11 to 13
+and never run, and one was rewritten; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
+Checked without running tests: the linter is clean, and each planted fault for this work matches the code exactly once.
