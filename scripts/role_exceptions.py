@@ -13,7 +13,7 @@ build ask for it. The roles count, not which model holds them.
   record ... --found-late [--approved ...] [--spec N]
       A breach discovered afterwards. It is reported and permits nothing in a build.
       With --approved it may be released, for exactly that kind and those files.
-      Kind unaudited, only here: releasing a milestone that nobody could judge.
+      Nothing clears an audit that did not finish.
   direct [--lanes "src/"]
       Exit 1 and name each commit of the open milestone that changed the app's
       code, was not made by the coder, and has no approval. The first freeze counts.
@@ -33,10 +33,11 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 RECORD = Path(".pipeline-exceptions.jsonl")
-KINDS = ("supplied-code", "direct-change", "method", "unaudited")
+KINDS = ("supplied-code", "direct-change", "method")
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
 VERDICTS = Path(".pipeline-adherence.json")   # written by adherence_audit.py --gate, committed with the app
 RULES = ("followed", "excepted", "not proven", "broken", "not audited")
@@ -124,10 +125,52 @@ def approved_files(root: Path, kind: str) -> set[str]:
             for file in row["files"]}
 
 
+def merged_code(root: Path, sha: str, lanes: list[str]) -> list[str]:
+    """Files under `lanes` to which the merge itself gave content that neither side had, or
+    from which it took what every side kept (D-333). What came in with a side is judged where
+    it was made; choosing between the sides, line by line, adds nothing."""
+    parents = git(root, "log", "-1", "--format=%P", sha).split()
+    # Only a file that differs from every parent can hold something of the merge's own.
+    names = [n for n in git(root, "diff-tree", "-c", "-r", "--name-only", "-z", "--no-commit-id", sha, "--", *lanes).split("\0") if n]
+    if len(parents) < 2 or not names:
+        return []
+
+    def blob(rev: str, name: str) -> str:
+        entry = git(root, "ls-tree", "--full-tree", rev, "--", name).split() if rev else []
+        return entry[2] if entry else ""
+
+    def lines(rev: str, name: str) -> Counter:
+        found = blob(rev, name)
+        data = subprocess.run(["git", "cat-file", "blob", found], cwd=root, check=True, capture_output=True).stdout if found else b""
+        return Counter(line.rstrip() for line in data.decode("utf-8", "replace").splitlines() if line.strip())
+
+    common = subprocess.run(["git", "merge-base", "--octopus", *parents], cwd=root, capture_output=True, text=True)
+    if common.returncode not in (0, 1):    # 1: the sides share no history
+        raise ValueError(f"the merge {sha[:9]} cannot be read: {common.stderr.strip()[:200]}")
+    base = common.stdout.split()[0] if common.stdout.strip() else ""
+    # What git makes of the two sides alone, renames included. An older git cannot say; then the lines decide.
+    again = subprocess.run(["git", "merge-tree", "--write-tree", *parents], cwd=root, capture_output=True, text=True) \
+        if len(parents) == 2 else None
+    plain = again.stdout.split()[0] if again and again.returncode in (0, 1) and again.stdout.strip() else ""
+
+    def own(name: str) -> bool:
+        if plain and blob(plain, name) == blob(sha, name):
+            return False
+        now, before, sides = lines(sha, name), lines(base, name), [lines(parent, name) for parent in parents]
+        for line in set(now).union(*sides):
+            counts = [side[line] for side in sides]
+            joined = sum(counts) - (len(counts) - 1) * before[line]
+            if not min(joined, *counts) <= now[line] <= max(joined, *counts):
+                return True
+        return False
+    return sorted(name for name in names if own(name))
+
+
 def direct_changes(root: Path, lanes: list[str]) -> list[dict[str, object]]:
     """Commits on this line since the open milestone's first freeze that changed
-    `lanes` and that neither the coder nor the shell made. A merge brings work
-    from elsewhere and is judged there."""
+    `lanes` and that neither the coder nor the shell made. The work a merge brings
+    is judged where it was made; what the merge itself adds is judged here,
+    whatever role it claims: the build never makes a merge."""
     since = finished(root)
     start = ""
     for row in git(root, "log", "--first-parent", "--format=%H %s", "-E", r"--grep=^\[refreeze v[0-9]+").splitlines():
@@ -145,6 +188,11 @@ def direct_changes(root: Path, lanes: list[str]) -> list[dict[str, object]]:
         if role.strip().lower() not in CODE_ROLES:
             changes.append({"sha": sha, "subject": subject, "role": role.strip() or "not recorded",
                             "files": git(root, "show", "--name-only", "--format=", sha, "--", *lanes).split("\n")[:-1]})
+    for line in git(root, "log", "--first-parent", "--merges", "--format=%h%x1f%s", "HEAD", *before).splitlines():
+        sha, subject = line.split("\x1f")
+        files = merged_code(root, sha, lanes)
+        if files:
+            changes.append({"sha": sha, "subject": subject, "role": "in a merge", "files": files})
     return changes
 
 
@@ -153,12 +201,10 @@ def record(root: Path, args: argparse.Namespace) -> None:
         raise ValueError("--approved needs the CEO's own words. Ask first; a breach already made is --found-late")
     if args.spec is not None and not args.found_late:
         raise ValueError("--spec is only for a breach found late: an approval covers the open or the next milestone")
-    if args.kind == "unaudited" and not (args.found_late and args.approved.strip()):
-        raise ValueError("unaudited is only for a release nobody could judge: it needs --found-late and --approved")
     for text in (args.why, args.by):
         if not text.strip():
             raise ValueError("--why and --by may not be empty")
-    if args.kind not in ("method", "unaudited") and not args.files:
+    if args.kind != "method" and not args.files:
         raise ValueError(f"--files must name each file for {args.kind}")
     for file in args.files:
         if file.startswith("/") or ".." in Path(file).parts or any(c in file for c in "*?["):

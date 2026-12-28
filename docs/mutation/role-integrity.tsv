@@ -26,7 +26,7 @@ scripts/adherence_audit.py	    spec, code = 0, 3	    spec, code = 0, 0	an audit 
 scripts/adherence_audit.py	        row.update({kind: [] for kind in KINDS}, rules="not audited", breaches=[])	        row.update({kind: [] for kind in KINDS}, rules="followed", breaches=[])	a broken audit is recorded as rules followed
 scripts/adherence_audit.py	"not proven" if row["suspected"] or row["insufficient"]	"not proven" if False	doubts are recorded as rules followed
 scripts/adherence_audit.py	        stops += [f"v{number}: {r['text']}	        [f"v{number}: {r['text']}	a breach is released
-scripts/adherence_audit.py	            stops.append(f"v{number} could not be audited:	            str(f"v{number} could not be audited:	a milestone nobody could judge is released
+scripts/adherence_audit.py	        stops.append(f"v{number} could not be audited:	        str(f"v{number} could not be audited:	a milestone nobody could judge is released
 scripts/adherence_audit.py	        if done.returncode and not (args[0] == "show" and ":" in args[-1]):	        if False:	a failed read counts as nothing found
 scripts/adherence_audit.py	        if self.git("rev-parse", "--is-shallow-repository").strip() != "false":	        if False:	a history that is cut off is judged
 scripts/metrics-report.py	if row and int(row[2]) != mine]	if row]	the second success of one spec holds nothing
@@ -36,7 +36,6 @@ scripts/orchestrate.sh	--ledger "$proposed" || rc=$?	--ledger "$proposed" || tru
 scripts/metrics-report.py	"", *role_exceptions.two_verdicts(a.get("verdicts")),	"",	the CEO's report leaves out the two verdicts
 scripts/vm-sync	role_exceptions.py" --root "$PROJECT" verdict	role_exceptions.py" --root "$PROJECT" list > /dev/null	landing does not say what the rules say
 scripts/metrics-report.py	        first < row["spec"] <= spec if row["found_late"]	        row["spec"] == spec if row["found_late"]	a new number settles an old breach
-scripts/adherence_audit.py	            open_points = [] if unjudged(number) else ["nobody judged it"]	            open_points = [] if late else ["nobody judged it"]	any yes clears a squashed milestone nobody judged
 scripts/adherence_audit.py	if not role_exceptions.yes_to(late, b["kind"], b["files"])]	if not late]	any yes clears a squashed breach
 scripts/adherence_audit.py	            if said["rules"] == "broken" and not named:	            if False:	a broken verdict that names no breach is released
 scripts/adherence_audit.py	        stops += [f"{where}: {point}" for point in open_points]	        [f"{where}: {point}" for point in open_points]	a squashed breach is released
@@ -47,3 +46,11 @@ scripts/adherence_audit.py	role_exceptions.verdict(root, number, tip)	role_excep
 scripts/metrics-report.py	role_exceptions.records(root, rev) if spec	role_exceptions.records(root) if spec	an uncommitted yes counts
 scripts/metrics-report.py	    return [*own, *(f"^{sha}" for sha in sh(root, "git", "log", "-1", "--format=%P", start).split())]	    return [*own, f"^{start}"]	code inside the first freeze goes unseen
 scripts/role_exceptions.py	"HEAD", *before, "--", *lanes)	"HEAD", f"^{start}", "--", *lanes)	the build does not see code inside the first freeze
+scripts/adherence_audit.py	            open_points = ["nobody judged it, and no approval stands in for that"]	            open_points = [] if late else ["nobody judged it"]	any yes clears a squashed milestone nobody judged
+scripts/adherence_audit.py	        self.merged(self.merges)	        pass	code added while merging goes unseen before acceptance
+scripts/adherence_audit.py	if merge not in inside and 0 < sum(	if False and 0 < sum(	code added by the merge that brings a milestone home is released
+scripts/adherence_audit.py	sha, ["tests", APPROVED]) if not	sha, []) if False and not	a test changed while merging goes unseen
+scripts/role_exceptions.py	        files = merged_code(root, sha, lanes)	        files = []	the build does not see code added while merging
+scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line] <= max(joined, *counts):	            if now[line] > max(joined, *counts):	a merge may drop what both sides kept
+scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line]	            if not min(joined, *counts) <= min(now[line], max(joined, *counts))	a merge may add what neither side had
+scripts/role_exceptions.py	        if plain and blob(plain, name) == blob(sha, name):	        if False:	a rename that merged cleanly is taken for new code

@@ -93,6 +93,7 @@ class Audit:
         # A lane that was taken out on the way is still a lane of this milestone.
         self.lanes = sorted({lane for ref in (self.start, tip) for lane in metrics.build_paths(root, ref)})
         self.facts: dict[str, object] = {}
+        self.merges: list[str] = []
 
     def git(self, *args: str) -> str:
         """A failed read is not an empty answer: only a file that was not there may be missing."""
@@ -147,6 +148,21 @@ class Audit:
                 yes = all(self.allowed("method", f) for f in files)
                 self.add("approved" if yes else "confirmed", "D-40", "frozen",
                          f"frozen tests or spec changed outside a freeze: {subject[:80]}", sha, "frozen", tuple(files))
+        self.merges = self.git("log", "--merges", "--format=%H", *metrics.with_freeze(self.root, self.own, self.start)).split()
+        self.merged(self.merges)
+
+    def merged(self, shas: list[str]) -> None:
+        """What a merge itself added belongs to no commit of either side, so it is asked for here (D-333)."""
+        for sha in shas:
+            code = role_exceptions.merged_code(self.root, sha, self.lanes)
+            frozen = [f for f in role_exceptions.merged_code(self.root, sha, ["tests", APPROVED]) if not _BOOKKEEPING.search(f)]
+            for files, need, rule, area, tag, what in (
+                    (code, "direct-change", "D-319", "roles", "direct", "code written outside the coder, while merging"),
+                    (frozen, "method", "D-40", "frozen", "frozen", "frozen tests or spec changed outside a freeze, while merging")):
+                for yes in (True, False):
+                    mine = [f for f in files if self.allowed(need, f) is yes]
+                    if mine:
+                        self.add("approved" if yes else "confirmed", rule, area, f"{what}: {', '.join(mine)}", sha[:9], tag, tuple(mine))
 
     # --- what the coder was given, and what came back -------------------------
     def coder(self) -> None:
@@ -376,19 +392,28 @@ def release(root: Path, spec: str) -> int:
     if frozen > max(ended | set(seen), default=0):
         work.append((frozen, tip, True))    # published unfinished: what is known of it counts
     told = [r for r in role_exceptions.records(root, tip) if r["found_late"]]
+    merges = authorship.git(root, "log", "--merges", "--format=%H %P", spec).splitlines()
+    audits: list[tuple[int, str, Audit]] = []
 
-    def unjudged(number: int) -> str:
-        """Only a yes to releasing this milestone without a judgement, and to nothing else."""
-        return next((r["approved"] for r in told if r["kind"] == "unaudited" and r["spec"] == number and r["approved"].strip()), "")
+    def failed(number: int, exc: Exception) -> None:
+        """Not judged is not compliant, and no approval changes that."""
+        stops.append(f"v{number} could not be audited: {type(exc).__name__}: {str(exc)[:200]}")
 
     for number, sha, open_ in work:
         try:
-            audit = Audit(root, authorship.git(root, "rev-parse", sha).strip(), open_, at=tip).run(None, work_only=True)
-        except Exception as exc:    # noqa: BLE001 - not judged is not compliant
-            if unjudged(number):
-                print(f"adherence: v{number} released without a judgement, on the CEO's words: {unjudged(number)}")
-                continue
-            stops.append(f"v{number} could not be audited: {type(exc).__name__}: {str(exc)[:200]}")
+            audits.append((number, sha, Audit(root, authorship.git(root, "rev-parse", sha).strip(), open_, at=tip).run(None, work_only=True)))
+        except Exception as exc:    # noqa: BLE001
+            failed(number, exc)
+    inside = {merge for _, _, audit in audits for merge in audit.merges}
+    for number, sha, audit in audits:
+        # A finished milestone can still be given new code by the merge that brings it home:
+        # one side holds its success and the other does not.
+        try:
+            after = {sha, *audit.git("rev-list", "--ancestry-path", f"{sha}..{tip}").split()}
+            audit.merged([merge for merge, *sides in map(str.split, merges)
+                          if merge not in inside and 0 < sum(side in after for side in sides) < len(sides)])
+        except Exception as exc:    # noqa: BLE001
+            failed(number, exc)
             continue
         stops += [f"v{number}: {r['text']} ({r['rule']}, {r['evidence']})" for r in audit.blocking]
         for r in audit.rows:
@@ -404,7 +429,7 @@ def release(root: Path, spec: str) -> int:
         before = number
         where = f"v{number}, history squashed, recorded verdict {said['rules'] if said else 'missing'}"
         if said is None or said["rules"] == "not audited":
-            open_points = [] if unjudged(number) else ["nobody judged it"]
+            open_points = ["nobody judged it, and no approval stands in for that"]
         else:
             named = said.get("breaches") if said["rules"] == "broken" else []
             open_points = [f"no yes that names {b['kind']}: {', '.join(b['files']) or 'which files is not recorded'}"
@@ -415,7 +440,7 @@ def release(root: Path, spec: str) -> int:
                         if not r["approved"].strip() and not role_exceptions.yes_to(late, r["kind"], r["files"])]
         stops += [f"{where}: {point}" for point in open_points]
         if not open_points:
-            print(f"adherence: {where}" + (", accepted by the CEO" if said is None or said["rules"] in role_exceptions.STOPS else ""))
+            print(f"adherence: {where}" + (", accepted by the CEO" if said["rules"] == "broken" else ""))
     for text_ in stops:
         print(f"adherence: BLOCKED {text_}")
     print(f"adherence: {len(work)} milestone(s) judged, {len(stops)} reason(s) not to release")

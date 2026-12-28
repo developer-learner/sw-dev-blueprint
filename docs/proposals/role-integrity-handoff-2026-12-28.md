@@ -1,8 +1,9 @@
 # Role integrity repairs: for the second re-review
 
-> **Read section 11 first.** The five gaps of the last verdict are fixed on top of main `6f40b2a`.
-> **The final version has not been tested.** The CEO asked for the fixes without further test runs.
-> The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
+> **Read sections 11 and 12 first.** The five gaps of the last verdict are fixed on top of main
+> `6f40b2a`, the `unaudited` approval is removed, and code added while merging is judged.
+> **This version has not been tested.** The CEO holds all test runs until an independent code
+> review. The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
 
 Branch `fix/role-integrity`, worktree `~/dev/swbp-role-integrity`, local, not pushed.
 Contains main up to `6f40b2a` (its D-330 to D-332); ours are D-319 to D-322, D-325 to D-329 and D-333.
@@ -39,7 +40,8 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
-| tip | The five gaps of the re-review (D-333) |
+| tip | No approval stands in for an audit; merges are judged (section 12) |
+| `c16b3ca` | Close the five gaps of the re-review (D-333); not yet tested in full |
 | `32089fb` | Bring in main up to D-332 |
 | `0e5e9ea` | Handoff: final results |
 | `8937d65` | The cut-history test reaches the check it names |
@@ -216,19 +218,47 @@ Each was reproduced first: 24 new test cases failed on the code as reviewed.
 | 4. Approvals and verdicts read from the folder | Approvals, verdicts, spec number and lanes come from the revision judged. The gate before acceptance reads the committed state too | `test_a_release_reads_only_the_revision_it_releases`, `test_a_squashed_release_reads_the_verdict_of_its_own_revision`, `test_an_uncommitted_yes_does_not_open_the_gate` |
 | 5. Code in the first freeze was skipped | The audit, the build's own role check and the closing report include that commit | `test_code_inside_the_first_freeze_is_code_by_another_role`, `test_code_in_the_very_first_commit_of_a_repository_counts_too` |
 
-**Added without being asked for, please judge it:** the approval kind `unaudited`. It is only accepted
-after the fact and with the CEO's words, and lets a milestone be released that nobody could judge.
-Without it a squashed milestone with no verdict could never pass the guard.
+The approval kind `unaudited`, added in `c16b3ca` without being asked for, is removed again: section 12.
 
-**State of testing**
+## 12. After that: no way around a missing audit, and merges are judged
 
-- The role and builder tests ran once on these fixes: all passed but one older case, which left its damaged
-  approval file uncommitted. By fix 4 such a file no longer counts, so the test now commits it. **That
-  correction was not run.**
-- **Not run on this version:** the complete suite; all planted faults (47 for this work, 12 of them
-  new for these five gaps and never run; 177 older); the historical replay of section 5, whose counts may
-  rise because of fix 5; the timings of section 8.
-- Checked without running tests: the linter is clean, and each planted fault of this work still matches the code once.
+**Removed.** The kind `unaudited` is gone from the record, the release check and the command line. An audit
+that failed or did not finish stops acceptance and release, and no approval of any kind clears it.
+Consequence: a squash-merged milestone without a recorded verdict cannot pass the guard. Keep
+its history, or bring its verdict along. Test: `test_no_approval_of_any_kind_stands_in_for_an_audit`.
 
-**Still open:** the first freeze and later commits are judged, but what a merge commit itself adds
-(a conflict resolution with new code) is not.
+**Merges.** `merged_code()` in `role_exceptions.py` asks what a merge commit itself did: lines in a file that neither
+side had, or lines every side kept that are gone. Work that came in with a side is judged where it was made.
+Choosing between the sides, or keeping both, adds nothing. If git makes the same file from the two
+sides alone (`git merge-tree`), nothing is held against the merge, renames included.
+
+| Where | Effect |
+|---|---|
+| The build's own role check | stops before any coder call |
+| Before acceptance | a confirmed breach of kind `direct-change`, or `method` for frozen tests and spec |
+| At release | also the merge that brings a finished milestone home, since it comes after the success commit |
+
+The role a merge commit claims is ignored, because the build never makes merges. A yes has to name the file.
+Tests: `test_only_what_a_merge_itself_does_is_held_against_it` (6 cases), `test_a_merge_that_follows_a_rename_adds_nothing`,
+`test_a_file_that_only_the_merge_holds_needs_the_ceos_yes`, `test_a_test_changed_while_merging_is_a_frozen_test_changed`,
+`test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release`.
+
+**Please look closely at**
+
+1. `merged_code()`, the line counting: it can miss the same lines in another order, a line moved elsewhere in the file, and
+   whitespace at the end of a line. With several merge bases it uses one.
+2. The frozen part skips version numbers and manifests, which other gates check.
+3. A conflict settled with new code on a feature branch after its verdict, and then squash-merged, leaves no merge
+   to judge. It is not caught.
+4. After release, a later merge of other work with the milestone is judged only if both are in the same push.
+5. An older git without `merge-tree --write-tree` (before 2.38) falls back to the line counts alone; a clean rename could
+   then be reported wrongly.
+
+**State of testing, for sections 11 and 12**
+
+- Section 11: the role and builder tests ran once on those fixes. All passed but one older case, which left its
+  damaged approval file uncommitted; the test now commits it. That correction was not run.
+- Section 12: **nothing was run.** Neither the new code nor its tests have been executed once. Expect defects.
+- Not run on this version: the complete suite; the planted faults (54 for this work, of which 19 were written for sections
+  11 and 12 and never run; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
+- Checked without running tests: the linter is clean, and each planted fault for this work matches the code exactly once.

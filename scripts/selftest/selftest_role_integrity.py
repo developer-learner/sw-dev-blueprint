@@ -913,10 +913,15 @@ def test_a_verdict_that_names_no_breach_is_not_cleared_by_any_approval(past, rul
     assert squashed(past, rules, breaches, *everything).returncode == 1
 
 
-def test_what_nobody_judged_is_released_only_on_a_yes_to_exactly_that(past):
-    assert squashed(past, "not audited", [], {**LATE, "kind": "unaudited", "files": []}).returncode == 0
-    refused = exception_row(past, "--kind", "unaudited", "--why", "x", "--by", "TPM", "--approved", "yes")
-    assert refused.returncode == 2 and "--found-late" in refused.stderr
+def test_no_approval_of_any_kind_stands_in_for_an_audit(past):
+    kinds = [*role_exceptions.KINDS, "unaudited", "not audited"]
+    everything = [{**LATE, "kind": kind, "files": files} for kind in kinds for files in ([], ["src/a.js"])]
+    assert "unaudited" not in role_exceptions.KINDS
+    assert exception_row(past, "--kind", "unaudited", "--found-late", "--why", "x", "--by", "TPM", "--approved", "yes").returncode != 0
+    assert squashed(past, "not audited", [], *everything).returncode == 1
+    past.finish(4)    # accepted without a freeze, so it cannot be judged
+    told(past, *({**row, "spec": 4} for row in everything))
+    assert "v4 could not be audited" in published(past).stdout and published(past).returncode == 1
 
 
 def exception_row(past, *args):
@@ -1021,6 +1026,104 @@ def test_code_in_the_very_first_commit_of_a_repository_counts_too(tmp_path):
     git(past.root, "init", "-q")
     past.freeze(1, "Start.", **{"src/a.js": BODY})
     assert gate(past, spec=1)[1]["breaches"] == [{"kind": "direct-change", "files": ["src/a.js"]}]
+
+
+# Code that only a merge holds. The sides are the pipeline's own, so nothing else can be the reason.
+
+ROWS = "".join(f"const row{i} = {i};\n" for i in range(12))
+
+
+def merge(past, ours, theirs, result=None):
+    """Two sides from here, then their merge. `result` is what the person who merges leaves."""
+    git(past.root, "checkout", "-q", "-b", "side")
+    past.commit("side work", "pipeline", theirs)
+    git(past.root, "checkout", "-q", "-")
+    past.commit("main work", "pipeline", ours)
+    joined = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side"],
+                            cwd=past.root, capture_output=True, text=True)
+    assert result is not None or joined.returncode == 0, joined.stdout
+    past.commit("Merge side", "pipeline", result or {})    # the role it claims does not help it
+    assert len(git(past.root, "log", "-1", "--format=%P").split()) == 2
+
+
+def row(number, text):
+    return ROWS.replace(f"const row{number} = {number};", text)
+
+
+MERGES = {    # ours, theirs, what was left, and whether the merge added or lost something of its own
+    "two edits that fit together": (row(1, "one();"), row(10, "ten();"), None, False),
+    "one side chosen": (row(5, "ours();"), row(5, "theirs();"), row(5, "theirs();"), False),
+    "both sides kept": (row(5, "ours();"), row(5, "theirs();"), row(5, "ours();\ntheirs();"), False),
+    "a new line": (row(5, "ours();"), row(5, "theirs();"), row(5, "both(ours, theirs);"), True),
+    "a new line without a conflict": (row(1, "one();"), row(10, "ten();"),
+                                      row(1, "one();").replace("const row10 = 10;", "ten();\nextra();"), True),
+    "a line lost that both kept": (row(5, "ours();"), row(5, "theirs();"),
+                                   row(5, "ours();").replace("const row9 = 9;\n", ""), True),
+}
+
+
+@pytest.mark.parametrize("name", MERGES)
+def test_only_what_a_merge_itself_does_is_held_against_it(past, name):
+    ours, theirs, result, breach = MERGES[name]
+    past.commit("start", "pipeline", {"src/a.js": ROWS})
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    merge(past, {"src/a.js": ours}, {"src/a.js": theirs}, result and {"src/a.js": result})
+    assert [c["files"] for c in role_exceptions.direct_changes(past.root, ["src/"])] == ([["src/a.js"]] if breach else [])
+    code, said, _ = gate(past)
+    assert code == int(breach) and said["breaches"] == ([{"kind": "direct-change", "files": ["src/a.js"]}] if breach else [])
+
+
+def test_a_merge_that_follows_a_rename_adds_nothing(past):
+    past.commit("start", "pipeline", {"src/a.js": ROWS})
+    past.freeze(2, "Cancel.")
+    git(past.root, "checkout", "-q", "-b", "side")
+    git(past.root, "mv", "src/a.js", "src/c.js")
+    past.commit("renamed", "pipeline", {})
+    git(past.root, "checkout", "-q", "-")
+    past.commit("edited", "pipeline", {"src/a.js": row(3, "three();")})
+    git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    assert "three();" in (past.root / "src/c.js").read_text()
+    assert role_exceptions.merged_code(past.root, "HEAD", ["src/"]) == []
+
+
+def test_a_file_that_only_the_merge_holds_needs_the_ceos_yes(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    merge(past, {"notes.txt": "a\n"}, {"other.txt": "b\n"}, {"src/new.js": BODY})
+    assert gate(past)[1]["breaches"] == [{"kind": "direct-change", "files": ["src/new.js"]}]
+    told(past, {**LATE, "after": 1, "kind": "direct-change", "files": ["src/new.js"], "found_late": False})
+    code, said, _ = gate(past)
+    assert (code, said["rules"]) == (0, "excepted") and "while merging" in said["approved"][0]
+
+
+def test_a_test_changed_while_merging_is_a_frozen_test_changed(past):
+    check = "def test_a():\n    assert cancel()\n"
+    past.freeze(2, "Cancel.", **{"tests/test_a.py": check})
+    past.build("src/b.js", BODY, WORDS)
+    merge(past, {"notes.txt": "a\n"}, {"other.txt": "b\n"}, {"tests/test_a.py": "def test_a():\n    pass\n"})
+    assert gate(past)[1]["breaches"] == [{"kind": "method", "files": ["tests/test_a.py"]}]
+
+
+def test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release(past):
+    past.commit("start", "pipeline", {"src/a.js": ROWS})
+    base = git(past.root, "rev-parse", "HEAD").strip()
+    git(past.root, "checkout", "-q", "-b", "feature")
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    past.commit("[plan] rows", "pipeline", {"src/a.js": row(5, "feature();")})
+    past.finish(2)
+    git(past.root, "checkout", "-q", "-")
+    past.commit("main work", "pipeline", {"src/a.js": row(5, "main();")})
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-commit", "feature"],
+                   cwd=past.root, capture_output=True)
+    past.commit("Merge feature", "human", {"src/a.js": row(5, "main(feature);")})
+    done = published(past, f"{base}..HEAD")
+    assert done.returncode == 1 and "BLOCKED v2: code written outside the coder, while merging: src/a.js" in done.stdout
+    told(past, {**LATE, "kind": "direct-change", "files": ["src/b.js"]})
+    assert published(past, f"{base}..HEAD").returncode == 1
+    told(past, {**LATE, "kind": "direct-change", "files": ["src/a.js"]})
+    assert published(past, f"{base}..HEAD").returncode == 0
 
 
 def test_a_build_with_green_tests_and_a_breach_is_not_accepted(released):  # noqa: F811
