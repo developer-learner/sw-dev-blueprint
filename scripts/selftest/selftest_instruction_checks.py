@@ -469,7 +469,6 @@ def test_a_missing_link_is_refused_at_the_freeze(check):
 @pytest.mark.parametrize("brief,word", [
     ("Save them with web_pages.keep and go on.", "web_pages.keep"),
     ("Save them with `web_pages.keep(pages)`.", "web_pages.keep"),
-    ("See src/services/web_pages.py for the store.", PAGES),
     ("Import `src.services.web_pages`.", "src.services.web_pages")])
 def test_every_way_to_name_a_file_counts(check, brief, word):
     _, found = _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")
@@ -478,13 +477,18 @@ def test_every_way_to_name_a_file_counts(check, brief, word):
 
 @pytest.mark.parametrize("brief", [
     "Keep the web pages of a search.", "Build the followup prompt from the pages.",
-    "Read `data/web_pages.json` and other_web_pages.", "Return src.services.web_pages_old."])
+    "Leave `src/services/web_pages.py` as it is.", "Read `data/web_pages.json` and other_web_pages.", "Return src.services.web_pages_old."])
 def test_ordinary_words_and_other_names_are_no_link(check, brief):
     assert _links(check, brief, f"`{CHAT}` depends on `{WORDS}`")[1] == []
 
 
-def test_a_page_that_calls_the_server_is_no_link(check):
-    briefs = [("T1", CHAT, "Send pages."), ("T2", B, f"The event comes from {CHAT}."), ("T3", C, f"Uses {B}.")]
-    r = check(spec(briefs, f"`{B}` depends on `{CHAT}`\n`{C}` depends on `{CHAT}`\n"),
-              {"files": [CHAT, B, C], "entry_points": [], "ui": []})
-    assert f"{C}: uses `{B}`" in r.stderr and f"{B}: uses" not in r.stderr
+def test_a_missing_link_between_two_scripts(check):
+    """The page's scripts count by the names contracts.modules gives them."""
+    app = {**CONTRACTS, "modules": {B: {"exports": ["moveDay", "open"]}, "src/api.py": {"exports": ["readDay"]}}}
+
+    def run(brief):
+        return check(spec([("T1", A, "Page."), ("T2", B, "Wire."), ("T3", C, brief)],
+                          f"`{B}` depends on `{A}`\n`{C}` depends on `{A}`"), app).stderr
+    assert f"{C}: uses `moveDay`, but its task does not depend on `{B}`" in run("Call moveDay when clicked.")
+    for brief in ("Open the day.", "Call `open` and `row.moveDay`.", f"Loads after {A}; {A} calls readDay."):
+        assert "its task does not depend" not in run(brief), brief

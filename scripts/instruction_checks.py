@@ -360,29 +360,22 @@ def brief_code(brief: str) -> str:
         name for name in _NAME.findall(plain) if re.search(r"[./_]|[a-z][A-Z]", name))])
 
 
-_PAGE = {".js", ".mjs", ".html", ".htm", ".css"}
-
-
-def _can_use(file: str, other: str) -> bool:
-    """Whether code in one file can use the other directly: the same language,
-    or both parts of a page. A page that calls the server is not such a use."""
-    pair = {Path(file).suffix, Path(other).suffix}
-    return len(pair) == 1 or pair <= _PAGE
-
-
 def used_files(file: str, brief: str, homes: dict[str, set[str]], others: Iterable[str]) -> dict[str, str]:
-    """{file: the word that names it} for each of `others` this brief uses:
-    its path, its import path, `module.name` for a name it exports, or a name
-    only it exports."""
+    """{file: the word that names it} for each of `others` whose code this brief
+    uses: a name only it exports or, in Python, its import path or
+    `module.name`. A path alone is no use: "leave `src/repos.py` as it is"."""
     code = brief_code(brief)
     names = foreign_names(file, brief, homes)
+    scripts = (".js", ".mjs")
+    if file.endswith(scripts):
+        said = set(re.findall(r"(?<![\w./\"'-])[A-Za-z_$][\w$]*", code))
+        names = {name: next(iter(homes[name])) for name in sorted(said & set(homes))
+                 if len(homes[name]) == 1 and file not in homes[name] and re.search(r"[a-z][A-Z]|\w_\w", name)
+                 and next(iter(homes[name])).endswith(scripts)}
     found = {}
-    for other in sorted(other for other in set(others) - {file} if _can_use(file, other)):
+    for other in sorted(set(others) - {file}):
         words = [name for name, home in names.items() if home == other]
-        path = re.escape(other)
-        if re.search(rf"(?<![\w/]){path}(?![\w/])", brief):
-            words.insert(0, other)
-        if other.endswith(".py"):
+        if other.endswith(".py") and file.endswith(".py"):
             dotted = other[:-3].replace("/", ".")
             stem = Path(other).stem
             words += re.findall(rf"(?<![\w.]){re.escape(dotted)}(?![\w])", code)
