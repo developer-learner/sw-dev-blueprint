@@ -1405,23 +1405,19 @@ def test_after_a_merge_the_branchs_own_acceptance_counts(past):
     assert adherence_audit.successes(past.root, "HEAD")[2] == theirs
 
 
-def two_branches(past, theirs, needs=False, report="", ours=WORDS, our_report="", path="src/b.js", their_yes=(), our_yes=()):
+def two_branches(past, theirs, needs=False, report="", ours=WORDS, our_report="", path="src/b.js", our_needs=False):
     """v2 accepted here, and v2 with other work accepted on a side branch, then merged. Returns this
     branch before the merge, which is what is already published in an incremental check."""
     git(past.root, "checkout", "-q", "-b", "side")
     past.freeze(2, "Another change.")
     past.build(path, BODY, theirs)
     past.finish(2, path=path, needs=needs)
-    if their_yes:
-        told(past, *their_yes)
     if report:
         recorded_for(past, report)
     git(past.root, "checkout", "-q", "-")
     past.freeze(2, "Cancel.")
     past.build("src/a.js", BODY, ours)
-    past.finish(2)
-    if our_yes:
-        told(past, *our_yes)
+    past.finish(2, needs=our_needs)
     if our_report:
         recorded_for(past, our_report)
     before = git(past.root, "rev-parse", "HEAD").strip()
@@ -1532,6 +1528,13 @@ def test_an_incremental_check_reads_each_milestones_own_report(past):
     """The record at the tip is this branch's, whose milestone is already published."""
     before = two_branches(past, WORDS, needs=True, report="The coder wrote it.", our_report="It works.")
     assert published(past).returncode == 0
+    done = published(past, f"{before}..HEAD")
+    assert done.returncode == 0 and "1 milestone(s) judged" in done.stdout, done.stdout
+
+
+def test_one_milestones_need_for_a_report_is_not_the_others(past):
+    """The published one had to have a report; the one merged in was accepted before that rule."""
+    before = two_branches(past, WORDS, our_needs=True, our_report="It works.")
     done = published(past, f"{before}..HEAD")
     assert done.returncode == 0 and "1 milestone(s) judged" in done.stdout, done.stdout
 
