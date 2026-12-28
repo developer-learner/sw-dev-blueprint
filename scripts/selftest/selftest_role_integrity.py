@@ -6,6 +6,7 @@ are judged with `finished_code.py --replay`; docs/PROVENANCE.md has the result.
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 
@@ -13,7 +14,7 @@ import pytest
 
 from lifecycle import APP, PAGE, STORE, SW, commit_all, edit, git
 from selftest_gates import SCRIPTS
-from selftest_lifecycle import SECOND, freeze_second, ok, released, shared, vm  # noqa: F401
+from selftest_lifecycle import DAG, SECOND, freeze_second, ok, released, shared, vm  # noqa: F401
 import finished_code
 import role_exceptions
 
@@ -230,40 +231,117 @@ def test_an_unreadable_record_permits_nothing(tmp_path, row):
 
 # --- Acceptance needs checks that ran -----------------------------------------
 
-def record_success(app, tmp_path, accepted, tests):
-    state = tmp_path / "state"
+def ledger(app, tmp_path, action, spec):
+    return subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), action, "--spec-version", str(spec),
+                           "--plan", str(tmp_path / "plan.json"), "--task-state", str(tmp_path / "state"),
+                           "--ledger", str(tmp_path / "ledger.json")], cwd=app, capture_output=True, text=True)
+
+
+def finished_file(tmp_path, accepted, tests):
+    """An app with one file marked done, and `accepted` as the proof of its checks."""
+    app, state = tmp_path / "app", tmp_path / "state"
+    app.mkdir()
     state.mkdir()
-    source = app / "a.py"
-    source.write_text("A = 1\n")
+    (app / "a.py").write_text("A = 1\n")
     task = {"id": "T1", "file": "a.py", "depends_on": [], "contracts": [], "brief": "A is 1.", "tests": tests}
-    plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps({"tasks": [task]}))
+    (tmp_path / "plan.json").write_text(json.dumps({"tasks": [task]}))
+    digest = hashlib.sha256(b"A = 1\n").hexdigest()
     (state / "T1.status").write_text("done\n")
     (state / "T1.fp").write_text(hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest())
-    (state / "T1.sha256").write_text(hashlib.sha256(source.read_bytes()).hexdigest())
+    (state / "T1.sha256").write_text(digest)
+    if isinstance(accepted, dict):
+        accepted = json.dumps({"file_sha256": digest, "how": "ran", "spec": 1, "tests": 0, "smoke": False} | accepted)
     if accepted is not None:
         (state / "T1.accepted").write_text(accepted)
-    return subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), "record", "--spec-version", "1",
-                           "--plan", str(plan), "--task-state", str(state), "--ledger", str(tmp_path / "ledger.json")],
-                          cwd=app, capture_output=True, text=True)
+    return app
+
+
+A, B = "tests/t.py::a", "tests/t.py::b"
 
 
 @pytest.mark.parametrize("accepted, tests, good", [
-    ('{"tests": 1, "smoke": false}', ["tests/t.py::a"], True),
-    ('{"tests": 0, "smoke": true}', [], True),
-    ('{"tests": 0, "smoke": true}', ["tests/t.py::a"], False),     # mapped, and never ran
-    ('{"tests": 1, "smoke": true}', ["tests/t.py::a", "tests/t.py::b"], False),
-    ('{"tests": 0, "smoke": false}', [], False),
-    ('{"tests": true, "smoke": false}', ["tests/t.py::a"], False),
+    ({"tests": 1}, [A], True),
+    ({"smoke": True}, [], True),
+    ({"smoke": True}, [A], False),                  # mapped, and never ran
+    ({"tests": 1, "smoke": True}, [A, B], False),
+    ({}, [], False),
+    ({"tests": True}, [A], False),
+    ({"tests": 1, "how": "assumed"}, [A], False),
+    ({"tests": 1, "file_sha256": "0" * 64}, [A], False),    # proof of other bytes
+    ('{"tests": 1, "smoke": false}', [A], False),   # says neither how, nor of what
     ("", [], False),
-    (None, ["tests/t.py::a"], False),
+    (None, [A], False),
 ])
 def test_no_success_is_recorded_without_checks_that_ran(tmp_path, accepted, tests, good):
-    app = tmp_path / "app"
-    app.mkdir()
-    done = record_success(app, tmp_path, accepted, tests)
+    app = finished_file(tmp_path, accepted, tests)
+    done = ledger(app, tmp_path, "record", 1)
     assert (done.returncode == 0) is good, done.stderr
     assert (tmp_path / "ledger.json").exists() is good
+
+
+def test_an_old_row_without_evidence_never_becomes_a_test_that_passed(tmp_path):
+    """The independent review's sequence: restore an old row, record a new success."""
+    app = finished_file(tmp_path, {"tests": 1}, [A])
+    ok(ledger(app, tmp_path, "record", 1))
+    rows = json.loads((tmp_path / "ledger.json").read_text())
+    del rows["specs"]["1"]["tasks"]["T1"]["accepted_by"]
+    (tmp_path / "ledger.json").write_text(json.dumps(rows))
+    shutil.rmtree(tmp_path / "state")
+    assert "1 without a record" in ok(ledger(app, tmp_path, "restore", 2)).stdout
+    refused = ledger(app, tmp_path, "record", 2)
+    assert refused.returncode != 0 and "no record that its checks ran" in refused.stderr
+    assert "2" not in json.loads((tmp_path / "ledger.json").read_text())["specs"]
+
+
+def test_reused_proof_says_where_it_came_from(tmp_path):
+    app = finished_file(tmp_path, {"tests": 1}, [A])
+    ok(ledger(app, tmp_path, "record", 1))
+    for spec in (2, 3):
+        shutil.rmtree(tmp_path / "state")
+        ok(ledger(app, tmp_path, "restore", spec))
+        ok(ledger(app, tmp_path, "record", spec))
+    by = json.loads((tmp_path / "ledger.json").read_text())["specs"]["3"]["tasks"]["T1"]["accepted_by"]
+    assert (by["how"], by["spec"], by["tests"]) == ("reused", 1, 1)
+
+
+def test_the_first_build_after_an_old_ledger_runs_the_missing_checks(released):  # noqa: F811
+    app = released
+    path = app.repo / role_exceptions.LEDGER
+    rows = json.loads(path.read_text())
+    for spec in rows["specs"].values():
+        for task in spec["tasks"].values():
+            task.pop("accepted_by")
+    path.write_text(json.dumps(rows))
+    commit_all(app.repo, "a ledger from before D-321")
+    # Only the service worker changes; the other three files are carried.
+    app.stage(SECOND, {f: f"Create {f}." for f in SECOND} | {SW: "Release 2."}, DAG, changed_files=[SW],
+              no_edit_files=[f for f in SECOND if f != SW],
+              smoke_checks={SW: "grep -q 'release 2' src/static/sw.js"})
+    ok(app.freeze())
+    app.models.coder = {SW: [edit(*SECOND[SW])]}
+    built = ok(app.build())
+    assert "no record that its checks ran, running them now" in built.stdout and app.models.calls() == [SW]
+    done = {t["file"]: t["accepted_by"] for t in json.loads(path.read_text())["specs"]["2"]["tasks"].values()}
+    assert set(done) == set(SECOND) and {(d["how"], d["spec"]) for d in done.values()} == {("ran", 2)}
+
+
+def test_the_count_comes_from_the_report_and_not_from_the_plan(tmp_path):
+    def result(name, outcome="passed"):
+        return {"nodeid": name, "outcome": outcome, **{k: {"outcome": outcome} for k in ("setup", "call", "teardown")}}
+
+    def passed(tests, *wanted):
+        (tmp_path / ".cache").mkdir(exist_ok=True)
+        counts = {o: sum(t["outcome"] == o for t in tests) for o in ("passed", "skipped")}
+        (tmp_path / ".cache/test-report.json").write_text(json.dumps(
+            {"exitcode": 0, "tests": tests, "summary": {"total": len(tests), **counts}}))
+        return subprocess.run([sys.executable, str(SCRIPTS / "test-verdict.py"), "passed", *wanted],
+                              cwd=tmp_path, capture_output=True, text=True)
+    assert passed([result(A), result(B)], A).stdout.strip() == "1"
+    assert passed([result(A + "[1]"), result(A + "[2]")], A).stdout.strip() == "1"
+    assert passed([result(A)], A, B).returncode == 3
+    assert passed([result(A, "skipped")], A).returncode == 3
+    assert passed([result(A + "[1]"), result(A + "[2]", "skipped")], A).returncode == 3
+    assert passed([result(A)]).returncode == 3
 
 
 # --- Failures are kept and named ------------------------------------------------
@@ -296,7 +374,8 @@ def assessment(**changes):
             "coding": {"files": [], "by_model": {"m1": {"independent": {**kind, "files": 2, "first_attempt_accepted": 1}}}},
             "first_attempt_acceptance": {"tasks_total": 2, "first_attempt_passed": 1},
             "runs": {"total": 0, "stopped": 0, "stops": []},
-            "acceptance_checks": {"tasks": 2, "tests_run": 3, "smoke_only": ["b.js"], "not_recorded": []},
+            "acceptance_checks": {"tasks": 4, "tests_run": 3, "ran": ["a.js", "b.js"], "reused": ["c.js"],
+                                  "smoke_only": ["b.js"], "not_recorded": ["d.js"]},
             "escaped_task_defects": {"accepted_verdict_flakes": 1},
             "full_suite_only_regressions": {"legacy_run_problem": None, "legacy_regressions": None},
             "exceptions": [], "duration": {"minutes_from_first_freeze": None, "minutes_building": 4.0},
@@ -309,7 +388,9 @@ def test_the_report_says_what_it_does_not_know_and_what_was_not_approved():
     text = report.closing_report(data, [])
     for expected in ("an indication and not proof", "1 supplied", "1 unmeasured", "tpm: model not recorded",
                      "m1, right the first time: 1 of 2 independent files", "1 of 2 tasks accepted on the first attempt",
-                     "build runs: not recorded", "3 mapped tests ran and passed for 2 tasks",
+                     "build runs: not recorded", "3 mapped tests ran and passed in this milestone, for 2 tasks",
+                     "1 unchanged file kept on checks recorded in an earlier milestone",
+                     "what accepted 1 task is not recorded",
                      "accepted by a smoke check alone: b.js", "1 accepted although it failed once",
                      "older tests: not run in this build", "NO APPROVAL RECORDED: a.js",
                      "minutes from first freeze to finish: not recorded", "model calls: not recorded"):

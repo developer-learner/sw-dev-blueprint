@@ -8,6 +8,9 @@ scripts/validate-plan.py	errs += [e for e in [finished_brief_error("diagnosis.re
 scripts/role_exceptions.py	and row["after"] == since	 	an approval outlives its milestone
 scripts/role_exceptions.py	and not row["found_late"] 	 	a breach found late becomes a permission
 scripts/role_exceptions.py	        return 1 if open_changes else 0	        return 0	another role writes the code unnoticed
-scripts/completion-ledger.py	 or tests != len(task.get("tests", []))	 	mapped tests that never ran count as acceptance
-scripts/completion-ledger.py	 or not (tests or smoke)	 	a file nothing checked is accepted
+scripts/completion-ledger.py	            or found["tests"] != len(set(task.get("tests", []))) or	            or	mapped tests that never ran count as acceptance
+scripts/completion-ledger.py	 or not (found["tests"] or found["smoke"])	 	a file nothing checked is accepted
 scripts/metrics-report.py	(False, "NO APPROVAL RECORDED")	(False, "you approved it")	an unapproved departure is reported as approved
+scripts/completion-ledger.py	            if proof:	            if True:	an old row without evidence is taken as proof
+scripts/completion-ledger.py	found.get("file_sha256") != digest or 	 	proof of other bytes is accepted
+scripts/test-verdict.py	    if failed_collectors or missing or not wanted:	    if False:	tests that did not pass are counted as passed

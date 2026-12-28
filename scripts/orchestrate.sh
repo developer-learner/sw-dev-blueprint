@@ -3336,7 +3336,7 @@ reset_active_delta_tasks() {
       fi
       echo "  reset: $id"
       set_tstat "$id" pending
-      rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+      rm -f "$TASK_STATE/$id."{accepted,strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       if grep -Fxq -- "$id" <<< "${LOCK_TASKS:-}"; then
         # D-264: accepted bytes, untouched by the new freeze: keep the file
         # unless its current acceptance fails, even when the re-plan changed
@@ -3411,6 +3411,18 @@ while read -r id digest; do
   printf 'lock\n' > "$TASK_STATE/$id.recheck"
   echo "  accepted before this rebuild, rechecking first: $id"
 done <<< "$REBUILD_KEEP"
+# D-324: a row without a record of its checks proves only that these bytes once
+# finished. Their checks run now, before any coder call; until then the file is
+# not accepted.
+for f in "$TASK_STATE"/*.unverified; do
+  [ -f "$f" ] || continue
+  id=$(basename "$f" .unverified)
+  rm -f "$f"
+  [ "$(tstat "$id")" = done ] || continue
+  cp "$TASK_STATE/$id.fp" "$TASK_STATE/$id.recheck"
+  set_tstat "$id" pending
+  echo "  no record that its checks ran, running them now: $id"
+done
 write_state spec_version "$FROZEN_V"
 
 # --- Delta-scoped edit permission (inverts D-65's default) -------------------
@@ -3470,13 +3482,19 @@ deferred_field() {  # one field of every waiting task, without repeats
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$d" --field "$1" || return 1
   done | awk 'NF && !seen[$0]++'
 }
-# note_acceptance <id> <tests that passed> <smoke check> — what accepted a file,
-# for the completion ledger, which refuses a success without it (D-321).
+# tests_passed <nodeid...> — how many of them the last run's report shows as
+# passed. Fails unless all of them did (D-324).
+tests_passed() { python3 "$PLANE_DIR/scripts/test-verdict.py" passed "$@"; }
+# note_acceptance <id> <file digest> <tests that passed> <1 if its smoke check passed>
+# — what accepted these bytes, now. The completion ledger refuses a success
+# without it (D-321), and nothing else may write it (D-324).
 note_acceptance() {
-  printf '{"tests": %s, "smoke": %s}\n' "$2" "$([ -n "$3" ] && echo true || echo false)" > "$TASK_STATE/$1.accepted"
+  printf '{"file_sha256": "%s", "how": "ran", "smoke": %s, "spec": %s, "tests": %s}\n' \
+    "$2" "$([ "$4" = 1 ] && echo true || echo false)" "$FROZEN_V" "$3" > "$TASK_STATE/$1.accepted"
+  rm -f "$TASK_STATE/$1.smoked"
 }
 accept_deferred() {
-  local id file waiting="$DEFERRED"
+  local id file waiting="$DEFERRED" line ids ran
   DEFERRED=""
   for id in $waiting; do
     file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
@@ -3486,8 +3504,11 @@ accept_deferred() {
     if [ -f "$STATE_DIR/repair-history.json" ]; then
       repair_history green || die "unexpected blocked green check"
     fi
-    note_acceptance "$id" "$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests | grep -c .)" \
-      "$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)"
+    ids=()
+    while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
+      < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
+    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-324)"
+    note_acceptance "$id" "$(cat "$TASK_STATE/$id.sha256")" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3550,7 +3571,7 @@ while :; do
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
         set_tstat "$id" pending
-        rm -f "$TASK_STATE/$id."{strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
+        rm -f "$TASK_STATE/$id."{accepted,strikes,revisions,fp,lastfail,lastdiff,lastsig,lasthash,brief_attempts,progress} "$BRIEF_DIR/$id" "$BRIEF_DIR/$id.spec_version" 2>/dev/null || true
       fi
     fi
   done
@@ -3679,6 +3700,7 @@ while :; do
   CODER_BLOCK=""
   task_catch=""   # D-207: the gate that rejected this attempt, if any
   tests_ran=0     # D-321: how many of its tests ran and passed
+  smoke_ran=0
   if [ "$recheck" = 1 ]; then
     coder_ok=1
   elif [ "$no_edit" = "1" ]; then
@@ -3777,6 +3799,7 @@ while :; do
       smoke_gate "$smoke"
       if [ "$pass" = 1 ]; then
         printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+        if [ -n "$smoke" ]; then echo 1; else echo 0; fi > "$TASK_STATE/$id.smoked"
         DEFERRED="$DEFERRED $id"
         echo "  file checks pass; its ${#mapped[@]} test(s) run with the other rechecks"
         continue
@@ -3797,7 +3820,8 @@ while :; do
         *.py) MYPY_TASK_FILE="$file" RUN_TESTS_AFTER_TYPES=1 RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
         *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
-      if [ "$TESTS_RC" -eq 0 ]; then tests_ran=${#mapped[@]}; else pass=0; fi
+      if [ "$TESTS_RC" -ne 0 ]; then pass=0
+      else tests_ran=$(tests_passed "${mapped[@]}") || die "task $id has no proof that its tests ran — needs TPM review (D-324)"; fi
       if [ "$TESTS_RC" -eq 1 ]; then
         case "$FAILING" in mypy:*) task_catch="mypy" ;; *) task_catch="test-verdict" ;; esac
       fi
@@ -3806,6 +3830,7 @@ while :; do
       evidence=""
     fi
     [ "$pass" = "1" ] && smoke_gate "$smoke"
+    [ "$pass" != "1" ] || [ -z "$smoke" ] || smoke_ran=1
   else
     pass=0; evidence="$CODER_EVIDENCE"; task_catch="$CODER_CATCH"
   fi
@@ -3816,9 +3841,9 @@ while :; do
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
-    [ "$tests_ran" -eq "${#mapped[@]}" ] && { [ "$tests_ran" -gt 0 ] || [ -n "$smoke" ]; } \
+    [ "$tests_ran" -gt 0 ] || { [ "${#mapped[@]}" = 0 ] && [ "$smoke_ran" = 1 ]; } \
       || die "task $id has nothing that accepts it: $tests_ran of ${#mapped[@]} test(s) ran and it has no smoke check — needs TPM review (D-321)"
-    note_acceptance "$id" "$tests_ran" "$smoke"
+    note_acceptance "$id" "$checked_digest" "$tests_ran" "$smoke_ran"
     if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
       repair_history green || die "unexpected blocked green check"
     fi

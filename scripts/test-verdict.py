@@ -5,6 +5,8 @@ prepare: refuse a symlinked cache and unlink the previous report safely.
 <runner-status> [selector...]: compare the untrusted report with host-observed
 status and frozen node IDs. Stdout is failure IDs then bounded detail; exit
 0 = pass, 1 = failed acceptance, 3 = unavailable/inconsistent evidence.
+passed <node id...>: count, from the last green report, the given frozen ids that
+ran and passed; exit 3 unless every one did (D-324).
 interrupted: say which test a run without a report was on (D-278).
 copy <dest>: copy the report to a host-owned destination without following
 symlinks (the escalation bundle ships externally — a planted link would read
@@ -430,6 +432,23 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
     return 0
 
 
+def passed(wanted: list[str]) -> int:
+    """D-324: what a file's acceptance record may claim. Counted from the report
+    of the run that just ended, never from how many tests were asked for."""
+    tests, ids, failed_collectors = checked_records(read_report(), 0)
+    ran = {t["nodeid"] for t in tests if t["outcome"] == "passed"
+           and not any("wasxfail" in p for p in [t, *(t.get(k, {}) for k in ("setup", "call", "teardown"))])
+           and all(t.get(k, {}).get("outcome") == "passed" for k in ("setup", "call", "teardown"))}
+    # A bare id stands for all its instances: one that did not pass breaks it.
+    whole = {i for i in ran | {family(i) for i in ran}
+             if i in ran or not any(family(other) == i for other in ids - ran)}
+    missing = sorted(set(wanted) - whole)
+    if failed_collectors or missing or not wanted:
+        raise ValueError(f"no passing result for {missing or 'any test'}")
+    print(len(set(wanted)))
+    return 0
+
+
 def redcheck(args: list[str]) -> None:
     """D-244: an ordinary failed call is evidence of execution, not causality."""
     report = read_report("redcheck-report.json")
@@ -517,6 +536,12 @@ def main() -> int:
         except (OSError, ValueError, TypeError) as exc:
             return emit(3, "INVALID_REDCHECK_REPORT", str(exc))
         return 0
+    if sys.argv[1:2] == ["passed"]:
+        try:
+            return passed(sys.argv[2:])
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print(f"test-verdict: {exc}", file=sys.stderr)
+            return 3
     if len(sys.argv) == 3 and sys.argv[1] == "copy":
         try:
             copy_report(Path(sys.argv[2]))

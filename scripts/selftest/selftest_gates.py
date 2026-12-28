@@ -743,7 +743,9 @@ def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
     assert snap.returncode == 0, snap.stderr
     (repo / "plan-validated.json").write_text(snap.stdout)
     for task in json.loads(snap.stdout)["tasks"]:
-        (state / f"{task['id']}.accepted").write_text(json.dumps({"tests": len(task["tests"]), "smoke": True}))
+        (state / f"{task['id']}.accepted").write_text(json.dumps({
+            "file_sha256": (state / f"{task['id']}.sha256").read_text().strip(), "how": "ran", "spec": 1,
+            "tests": len(task["tests"]), "smoke": True}))
 
     def record(plan_path):
         return subprocess.run(
@@ -6231,8 +6233,9 @@ def _completion_fixture(tmp_path):
         (state / f"{task['id']}.fp").write_text(f"{fingerprint}\n")
         (state / f"{task['id']}.sha256").write_text(
             hashlib.sha256((tmp_path / task["file"]).read_bytes()).hexdigest())
-        (state / f"{task['id']}.accepted").write_text(
-            json.dumps({"tests": len(task.get("tests", [])), "smoke": True}))
+        (state / f"{task['id']}.accepted").write_text(json.dumps({
+            "file_sha256": (state / f"{task['id']}.sha256").read_text().strip(), "how": "ran", "spec": 1,
+            "tests": len(task.get("tests", [])), "smoke": True}))
     return tasks
 
 

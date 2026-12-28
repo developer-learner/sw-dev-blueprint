@@ -416,11 +416,12 @@ def acceptance_checks(root: Path, milestone: str, spec: int | None) -> dict[str,
     try:
         tasks = json.loads(text)["specs"][str(spec)]["tasks"].values()
     except (ValueError, KeyError, TypeError, AttributeError):
-        return {"tasks": None, "tests_run": None, "smoke_only": [], "not_recorded": []}
-    rows = [(task["file"], task.get("accepted_by")) for task in tasks]
-    return {"tasks": len(rows), "tests_run": sum(by["tests"] for _, by in rows if by),
-            "smoke_only": sorted(file for file, by in rows if by and not by["tests"]),
-            "not_recorded": sorted(file for file, by in rows if not by)}
+        return {"tasks": None, "tests_run": None, "ran": [], "reused": [], "smoke_only": [], "not_recorded": []}
+    rows = [(task["file"], task.get("accepted_by") or {}) for task in tasks]
+    kinds = {how: sorted(file for file, by in rows if by.get("how") == how) for how in ("ran", "reused")}
+    return {"tasks": len(rows), "tests_run": sum(by["tests"] for _, by in rows if by.get("how") == "ran"), **kinds,
+            "smoke_only": sorted(file for file, by in rows if by.get("how") and not by["tests"]),
+            "not_recorded": sorted({file for file, _ in rows} - {*kinds["ran"], *kinds["reused"]})}
 
 
 def model_usage(meas_dir: Path, since: str) -> list[dict[str, object]]:
@@ -1202,9 +1203,11 @@ def closing_report(a: dict, late: list[dict]) -> str:
     if tests["tasks"] is None:
         out.append("  not recorded")
     else:
-        proven = tests["tasks"] - len(tests["not_recorded"])
-        if proven:
-            out.append(f"  {many(tests['tests_run'], 'mapped test')} ran and passed for {many(proven, 'task')}")
+        if tests["ran"]:
+            out.append(f"  {many(tests['tests_run'], 'mapped test')} ran and passed in this milestone, "
+                       f"for {many(len(tests['ran']), 'task')}")
+        if tests["reused"]:
+            out.append(f"  {many(len(tests['reused']), 'unchanged file')} kept on checks recorded in an earlier milestone")
         if tests["smoke_only"]:
             out.append(f"  accepted by a smoke check alone: {', '.join(tests['smoke_only'])}")
         if tests["not_recorded"]:
