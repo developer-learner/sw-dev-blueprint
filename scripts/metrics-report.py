@@ -606,10 +606,10 @@ def em_intervention_stats(
         stats["response_valid"] = int(stats["response_valid"]) + 1  # type: ignore[arg-type]
         diagnosis_calls["response_valid"] += 1
         later = entries[idx + 1:]
-        if verdict in ("contract_or_test_wrong", "transient_or_environmental"):
+        if verdict in ("contract_or_test_wrong", "transient_or_environmental", "insufficient_evidence"):
             stats["escalated"] = int(stats["escalated"]) + 1  # type: ignore[arg-type]
             diagnosis_calls["escalated"] += 1
-        elif verdict == "brief_wrong":
+        elif verdict in ("brief_wrong", "coder_error"):
             repeated = any(
                 l_diag and l_fields.get("task_id", "") == task_id
                 for l_diag, l_fields in later

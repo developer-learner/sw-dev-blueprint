@@ -2791,7 +2791,8 @@ print('; '.join(parts))")
 }
 
 # --- EM consult: schema-bound diagnosis (D-29, hardened D-71) ----------------
-# $1 task-id (or DRIFT)  $2 evidence text. Sets DIAG_VERDICT, DIAG_FILE.
+# $1 task-id (or DRIFT)  $2 evidence text  $3 the file, when tests or checks
+# judged code the coder delivered. Sets DIAG_VERDICT, DIAG_FILE.
 # D-71: the model's reply surface is verdict+reason(+revised_brief) only —
 # task_id is the shell's own knowledge, stamped into the artifact below (the
 # one production consult ever attempted died on an empty task_id echo,
@@ -2800,7 +2801,7 @@ print('; '.join(parts))")
 # loop that demonstrably fixes plans on the second emit (ensure_plan,
 # testchat M6). A second invalid reply halts (Rule 4), as before.
 consult_em() {
-  local id="$1" evidence="$2"
+  local id="$1" evidence="$2" judged="${3:-}"
   rm -f tasks/diagnosis.json
   # D-116: context minimalism. A task consult is about ONE task: ship its
   # plan entry (and the failing test sources appended below), never the full
@@ -2855,6 +2856,23 @@ json.dump(entries, open(sys.argv[2], 'w'), indent=2)
   else
     ctx=("plan:tasks/plan.json" "standing:${STANDING_SUMMARY:-$APPROVED/ERD.md}" "ERD-delta:${ACTIVE_ERD_CONTEXT:-$APPROVED/ERD-DELTA.md}" "contracts:$APPROVED/contracts.json")
   fi
+  # D-332: the code that failed. Without it the EM guessed what the coder
+  # "likely" wrote and blamed the brief every time (testchat v165). Blame now
+  # needs a line of this text; the validator looks it up.
+  local work=""
+  if [ -n "$judged" ]; then
+    work="$STATE_DIR/consult-work-$id"
+    python3 "$PLANE_DIR/scripts/code_surface.py" work "$judged" > "$work" \
+      || die "cannot read what the coder wrote in $judged"
+    if [ -s "$work" ]; then ctx+=("coder-work:$work"); else work=""; fi
+    # The agreed data, as the coder's own prompt shows it (D-331).
+    local shapes="$STATE_DIR/consult-shapes-$id"
+    if [ -n "$task_entry" ] && declare -F shape_context >/dev/null; then
+      shape_context "$judged" "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("brief", ""))' "$task_entry")" > "$shapes" \
+        || die "cannot read the data shapes for $judged"
+      [ ! -s "$shapes" ] || ctx+=("agreed-data:$shapes")
+    fi
+  fi
   # D-116: a failing test contributes only the source of the functions the
   # evidence actually names, not the whole file (test_ui.py alone is 1133
   # lines). extract-test-functions.py pulls the named node-ids' functions plus
@@ -2878,7 +2896,7 @@ json.dump(entries, open(sys.argv[2], 'w'), indent=2)
     fi
     ctx+=("failing-test:$f")
   done
-  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict: brief_wrong (the task brief mis-specified the work — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), or transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe). Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like this example: {\"verdict\": \"decomposition_wrong\", \"reason\": \"T2 imports the parser T4 creates but does not depend on T4\"}. The verdict brief_wrong always carries the new brief as well, and in brief_task the id of the task it is for: {\"verdict\": \"brief_wrong\", \"reason\": \"the brief never names the fields\", \"brief_task\": \"T3\", \"revised_brief\": \"<the whole new brief of T3, ready for its coder>\"}; without revised_brief the reply is refused. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
+  local instr="Task consult. Task '$id' — $evidence. Decide ONE verdict. Read coder-work first when it is supplied: it is the code that failed (+ added, - removed, with line numbers). Find the line that causes the failure and copy it exactly into code_quote; say in reason what that line does and what the brief or test asks instead; only then choose. The verdicts: coder_error (the brief states what is needed, or the error is plain programming, and that line does not do it — the coder tries again with the same brief), brief_wrong (the brief leaves out or misstates something the coder could not know, so careful work would still fail — include a full revised_brief, Rule 8 discipline), decomposition_wrong (the task split/dependencies are wrong), contract_or_test_wrong (the frozen contract or test itself is wrong — your reason becomes the evidence a human carries to the TPM, so be specific: name the contract id or test node-id and what about it is wrong), transient_or_environmental (positive evidence identifies an external service, resource, timing, infrastructure, or non-reproducible condition and no brief/decomposition/spec defect; never use merely because the cause is uncertain — this halts for operator review with no automatic retry or re-probe), or insufficient_evidence (what you were given does not show the cause — a good answer, always better than a guess; say in reason what is missing). A code_quote that is not in coder-work is refused. Reply with ONLY the diagnosis JSON matching the schema you were given, shaped exactly like one of these examples: {\"code_quote\": \"total = price\", \"reason\": \"The line leaves out the tax, which the brief asks for.\", \"verdict\": \"coder_error\"} or {\"reason\": \"T2 imports the parser T4 creates but does not depend on T4\", \"verdict\": \"decomposition_wrong\"}. The verdict brief_wrong always carries the new brief as well, and in brief_task the id of the task it is for: {\"code_quote\": \"row = item.name\", \"reason\": \"the brief never names the fields\", \"verdict\": \"brief_wrong\", \"brief_task\": \"T3\", \"revised_brief\": \"<the whole new brief of T3, ready for its coder>\"}; without revised_brief the reply is refused. Do NOT include a task_id field — the orchestrator records it itself. If the failure is caused by an EARLIER task in this task's dependency chain (see upstream-tasks: its file, not this one, lacks or breaks the behavior), use brief_wrong with \"brief_task\": \"<that task id>\" and give THAT task's full revised_brief; the shell reopens that task (D-234)."
   # D-323: the coder is held to these rules too, so a brief may not break them.
   local rules=""
   if [ -n "$task_entry" ]; then
@@ -2899,7 +2917,7 @@ if isinstance(d, dict):
     d["task_id"] = sys.argv[1]
     json.dump(d, open(p, "w"), indent=2)
 ' "$id"
-      if DIAG_VERDICT=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --diagnosis tasks/diagnosis.json 2> "$LOG_DIR/diag-last.err"); then
+      if DIAG_VERDICT=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --diagnosis tasks/diagnosis.json ${work:+"$work"} 2> "$LOG_DIR/diag-last.err"); then
         DIAG_FILE="$STATE_DIR/diagnosis-$id.json"
         mv tasks/diagnosis.json "$DIAG_FILE"
         if [ -n "${LAST_ARCHIVE_ENTRY:-}" ] && [ -d "$LAST_ARCHIVE_ENTRY" ]; then
@@ -3849,7 +3867,8 @@ while :; do
     set_tstat "$id" escalated
     continue
   fi
-  consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')"
+  consult_em "$id" "failed $strikes attempts on $file. $evidence. Coder log tail: $(tail -5 "$LOG_DIR/$id-a$attempt.log" 2>/dev/null | tr '\n' ' ')" \
+    "$([ "$coder_ok" != 1 ] || printf '%s' "$file")"
   # Repeated deterministic failures still need an actionable diagnosis.
   if [ "$DIAG_VERDICT" = transient_or_environmental ] && [ "$previous_sig" = "$fail_sig" ] &&
      [ -n "$previous_evidence" ] && [ "$previous_evidence" = "$evidence" ]; then
@@ -3861,6 +3880,24 @@ while :; do
     esac
   fi
   case "$DIAG_VERDICT" in
+    coder_error)
+      # D-332: the brief stays as it is. This spends the task's one consult, so
+      # the coder gets the same number of tries as after a revised brief.
+      set_counter "$id" revisions $((revs + 1))
+      set_counter "$id" strikes 0
+      # The next try gets the line and what it does wrong with its evidence.
+      python3 - "$DIAG_FILE" >> "$TASK_STATE/$id.lastfail" <<'PYFAULT' || die "cannot record the diagnosis of $id"
+import json, sys
+found = json.load(open(sys.argv[1]))
+line = " ".join((found.get("code_quote") or "").split())
+print("The line found at fault: " + line + " —" if line else "The fault found:", found["reason"][:700])
+PYFAULT
+      echo "EM: the code is at fault, not the brief — $id tries again with the same brief"
+      ;;
+    insufficient_evidence)
+      package_escalation "insufficient-evidence" "$id" "$evidence" "$DIAG_FILE"
+      set_tstat "$id" escalated
+      ;;
     brief_wrong)
       # D-234: the brief to revise may be an EARLIER task's (brief_task).
       target=$(python3 -c "import json;print(json.load(open('$DIAG_FILE')).get('brief_task') or '$id')")

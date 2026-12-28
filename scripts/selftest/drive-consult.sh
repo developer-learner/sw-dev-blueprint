@@ -13,7 +13,7 @@
 # The stamped artifact is left in .pipeline-state/diagnosis-<id>.json for
 # the test to inspect. Exit status is consult_em's own (die exits 1).
 #
-# Usage: drive-consult.sh <workdir> <task-id> <evidence>
+# Usage: drive-consult.sh <workdir> <task-id> <evidence> [<file the tests judged>]
 set -euo pipefail
 
 WORK="${1:?usage: drive-consult.sh <workdir> <task-id> <evidence>}"
@@ -26,7 +26,7 @@ mkdir -p scripts
 cp "$REPO/scripts/source_paths.py" scripts/
 [ -f replies/1 ] || { echo "drive-consult: no replies/1 staged in $WORK" >&2; exit 64; }
 mkdir -p scripts/schemas tasks .opencode/prompts prompts
-cp "$REPO/scripts/validate-plan.py" scripts/
+cp "$REPO/scripts/validate-plan.py" "$REPO/scripts/code_surface.py" "$REPO/scripts/instruction_checks.py" scripts/
 cp "$REPO/scripts/schemas/diagnosis.schema.json" scripts/schemas/
 : > .opencode/prompts/em.md
 
@@ -76,10 +76,11 @@ extract() {
 eval "$(extract build_context)"
 eval "$(extract em_call)"
 eval "$(extract coder_conventions)"
+eval "$(extract shape_context)"
 eval "$(extract consult_em)"
 
 # The task loop defines package_escalation; WITH_ESCALATION=1 stands in for it.
 [ -z "${WITH_ESCALATION:-}" ] || eval 'package_escalation() { echo "ESCALATED $1 $2"; }'
 
-consult_em "$TASK_ID" "$EVIDENCE"
+consult_em "$TASK_ID" "$EVIDENCE" "${4:-}"
 echo "CALLS=$(cat .calls) VERDICT=${DIAG_VERDICT:--}"

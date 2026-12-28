@@ -21,6 +21,45 @@
 
 ## Decisions
 
+## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know
+
+**Decision:** three changes to the EM consult, written by Claude as a direct fix.
+1. The EM gets the code that failed (`coder-work`: the lines the coder added or removed, numbered)
+   and the agreed data shapes.
+2. `brief_wrong` and `coder_error` must quote the faulty line. The validator looks it up and refuses
+   a quote that is not in the code.
+3. Two verdicts more. `coder_error`: same brief, one more round for the coder, with the line and the
+   EM's explanation. `insufficient_evidence`: straight to the TPM, brief untouched.
+**Reason:** Testchat v165. Seven consults, seven times `brief_wrong`, each guessing what the coder
+"likely" wrote, because no consult ever showed the code; two rewrites sent the coder the wrong way.
+The seven failures again with the same model: before 7 of 7 `brief_wrong` and no line; after, in 14
+runs, 13 quoted a real fault (10 `coder_error`, 3 `brief_wrong` on a brief that was unclear; in 2 it was a
+real fault but not the first one the tests hit) and 1 said the evidence was not enough. The coder then repaired 0 of 12 with today's evidence, 1 of 12
+with the line, 5 of 12 with the line and the explanation.
+**Limits:** a real line can still be the wrong one. The quote proves the EM read the code, not that it is right.
+**Do not suggest:** the new verdicts without the code, or a second consult per task.
+
+## D-331 — 2026-12-28 — The coder sees the agreed shape of new data, whatever words the brief uses
+
+**Decision:** a contracts.schemas entry this milestone changed goes into the coder's prompt when the
+file owns it, or when the brief speaks of it in plain words ("the chat request", "the sources event")
+and names one of its fields.
+**Reason:** D-312 looked only at names in code marks. Briefs in plain words have none, so it went
+silent. Testchat v165: the contracts said the page id is one text of 32 characters; two coders were
+never shown that and used a list. The page script again, five tries each: a list in 4 of 5 without
+the shape, in 1 of 5 with it.
+**Do not suggest:** all schemas in every prompt; a shape that is not used misleads (D-312).
+
+## D-330 — 2026-12-28 — A brief that uses another file of the build depends on it
+
+**Decision:** the freeze and the plan gate refuse a brief that uses another file of the build (a name
+only it exports or, in Python, its import path or `module.name`) without a direct dependency on it. The
+checks of D-311 and D-314 now read plain words too. A path alone is no use, as in D-314.
+**Reason:** Testchat v165, four builds: `chat.py` came after both files it uses but depended on neither, and
+its coder never saw how to call them. Those checks read only names in code marks. Of 223
+earlier hand-overs, 13 had such a gap; the one that passed at the end of v165 has none.
+**Do not suggest:** adding the dependency silently, since the order of work is the TPM's to state.
+
 ## D-324 — 2026-12-28 — Faults in a brief show at the hand-over, and a failure shows its values
 
 **Decision:** three changes from Testchat's failure log (v164, 11 failures).
