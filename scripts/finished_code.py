@@ -168,6 +168,91 @@ def measure(text: str, known: str = "") -> tuple[int, int]:
     return (block + other if anchored else block), total
 
 
+_LEAD = re.compile(r"^\s*(?:>\s?|[-*•]\s+|\+\s?|\(?\d+[.):]\s+|\d+\s{2,}|</?(?:pre|code|samp)[^>]*>)")
+_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`|/(?:[^/\s\\]|\\.)+/")
+_WORDS = {"and", "as", "async", "await", "case", "catch", "class", "const", "def", "del", "delete", "elif", "else",
+          "except", "export", "extends", "finally", "for", "from", "function", "if", "import", "in", "instanceof", "is",
+          "lambda", "let", "new", "not", "of", "or", "raise", "return", "static", "throw", "try", "typeof", "var",
+          "void", "while", "with", "yield", "func", "guard", "private", "public", "final"}
+_LITERAL = re.compile(r"^[\s\d.,_+\-*/%()\[\]{}:\"]*(?:(?:true|false|null|none|undefined|px|ms|rem|em|s)\b[\s\d.,;)\]}]*)*$", re.I)
+_ASSIGN = re.compile(rf"^(?:(?:export|const|let|var|static|final|private|public)\s+)*[\[{{(]?{_NAME}(?:\s*,\s*{_NAME})*[\]}})]?"
+                     r"\s*(?::\s*[\w\[\], .|<>?]+)?\s*(?:[-+*/|&?%]{1,2})?=(?![=>])\s*(.+)$")
+
+
+def _plain(line: str) -> str:
+    """The line without what a document puts around it: a quote mark, a bullet,
+    a number, a diff sign, a table row, backticks."""
+    line = line.strip()
+    if line.startswith("|") and line.endswith("|"):
+        cells = [c.strip() for c in line.strip("|").split("|") if c.strip()]
+        line = cells[-1] if cells else ""
+    while (cut := _LEAD.sub("", line, count=1).strip()) != line:
+        line = cut
+    if len(line) > 2 and line[0] == line[-1] == "`":
+        line = line.strip("`").strip()
+    return re.sub(r"</?(?:pre|code|samp)[^>]*>$", "", line).strip()
+
+
+def _strict(line: str) -> tuple[bool, bool]:
+    """(a statement, no prose) for a line taken alone, whatever stands around it.
+    Two plain words side by side, neither of them a keyword, are prose."""
+    bare = _QUOTED.sub('""', line)
+    if _ELEMENT.match(line):
+        return True, True
+    for a, b in re.findall(r"(?<![\w$.])([A-Za-z]\w*)(?= ([A-Za-z]\w*))", bare):
+        if a not in _WORDS and b not in _WORDS:
+            return False, False
+    if not bare or _COMMENT.match(line) or _SIGNATURE.match(bare) or _DATA.match(line):
+        return False, True
+    ended = bare[-1] in ";{"
+    if re.match(r"^return\b", bare):
+        return len(bare) > 7 and bool(_CODEISH.search(bare[7:]) or ended), True
+    if re.match(r"^(?:raise|throw|yield|await|del)\s+[\w(]", bare):
+        return "(" in bare or ended, True
+    if re.match(rf"^(?:\}}\s*)?{_CONTROL}\b", bare) and (bare[-1] in ":{;" or re.match(r"^\}?\s*\w+(?: if)?\s*\(.*\).+$", bare)):
+        return bare not in ("with:", "do:", "for:", "if:"), True
+    found = _ASSIGN.match(bare)
+    if found:
+        return not _LITERAL.match(found[1]), True
+    if bare[-1] == ";" and (_CALL.match(bare) or _STYLE.match(bare[:-1])):
+        return True, True
+    code = bool(_CALL.match(bare) and bare[-1] in "),") or bare[0] in "})]" or bare.endswith((",", "(", "[", "=>"))
+    return False, code
+
+
+def disguised(text: str, known: str = "") -> int:
+    """The most statements that follow each other, however they are set out:
+    fenced under any name, indented by any amount, quoted, numbered, as bullets,
+    in a table, as a diff, or on one line."""
+    have = {"".join(line.split()) for line in known.splitlines()}
+    most = run = calls = 0
+    fence, shell = "", False
+    for raw in text.splitlines():
+        mark = _FENCE.match(raw)
+        if mark:
+            fence = "" if fence else mark[1]
+            shell = raw.strip(" `~").lower() in ("sh", "bash", "shell", "console")
+            continue
+        for span in _INLINE.findall(raw):    # a whole body in one line of a sentence
+            if not shell and "".join(span.split()) not in have:
+                parts = [p for p, _ in _segments(span) if p.strip()]
+                most = max(most, sum(_strict(p.strip() + ";")[0] for p in parts) if len(parts) > 2 else 0)
+        line = _plain(raw)
+        if not line or "".join(line.split()) in have:
+            continue
+        statement, code = _strict(line)
+        if shell and (statement or code) and not re.search(r"^<\w|\s=\s|[:;{]$|^return\b", line):
+            statement = code = False
+        if statement:
+            run += 1
+        elif code:
+            calls += bool(_CALL.match(line))
+        elif not (_COMMENT.match(line) or _SIGNATURE.match(line)):
+            run = calls = 0
+        most = max(most, run + (calls if run > 1 else 0))
+    return most
+
+
 def _bare_code(line: str) -> bool:
     """A line that is code without a fence, or holds a whole body in braces."""
     line = line.strip()
@@ -180,6 +265,7 @@ def finding(text: str, known: str = "") -> str:
     if _EDIT_MARK.search(text):
         return "it is written as edit blocks, which is the coder's own answer"
     block, total = measure(text, known)
+    block = max(block, disguised(text, known))
     if block >= BLOCK_LIMIT:
         return f"it sets out {block} lines of finished code"
     if total >= TOTAL_LIMIT:

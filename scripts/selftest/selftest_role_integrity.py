@@ -77,6 +77,75 @@ def test_finished_code_is_refused(name):
     assert finished_code.finding(SUPPLIED[name])
 
 
+PYTHON = """def total(rows):
+    seen = {}
+    for row in rows:
+        seen[row.id] = row
+    values = seen.values()
+    return sum(r.cost for r in values)"""
+CODE = {"python": PYTHON, "javascript": BODY,
+        "style": ".bar {\n  color: red;\n  opacity: .8;\n  margin: 0;\n}",
+        "page": '<dialog id="d">\n<form method="dialog">\n<button id="ok">Fine</button>\n</form>\n</dialog>'}
+
+
+def each(form):
+    return lambda code: "\n".join(form(i, line) for i, line in enumerate(code.splitlines(), 1))
+
+
+SET_OUT = {
+    **{f"fenced as {kind}": lambda code, kind=kind: f"```{kind}\n{code}\n```"
+       for kind in ("", "python", "text", "json", "yaml", "sql", "markdown", "sh", "output", "mermaid")},
+    "tilde fence": lambda code: f"~~~text\n{code}\n~~~",
+    "fence in a fence": lambda code: f"````md\n```python\n{code}\n```\n````",
+    **{f"indented by {n}": lambda code, n=n: "\n" + "\n".join(" " * n + line for line in code.splitlines()) for n in range(9)},
+    "tabs": each(lambda i, line: "\t" + line),
+    "halved indentation": lambda code: code.replace("    ", "  "),
+    "no indentation": each(lambda i, line: line.strip()),
+    "quoted": each(lambda i, line: "> " + line),
+    "bullets": each(lambda i, line: "- " + line),
+    "bullets in backticks": each(lambda i, line: f"- `{line.strip()}`"),
+    "numbered": each(lambda i, line: f"{i}. {line}"),
+    "line numbers": each(lambda i, line: f"{i:3}  {line}"),
+    "table": each(lambda i, line: f"| {i} | `{line.strip()}` |"),
+    "diff": lambda code: "```diff\n" + each(lambda i, line: "+" + line)(code) + "\n```",
+    "html": lambda code: f"<pre><code>\n{code}\n</code></pre>",
+    "blank lines between": each(lambda i, line: line + "\n"),
+}
+
+
+@pytest.mark.parametrize("form", SET_OUT)
+@pytest.mark.parametrize("language", CODE)
+def test_the_same_code_is_refused_however_it_is_set_out(language, form):
+    """The independent review passed one function through as a `text` fence and
+    again with two spaces of indentation."""
+    assert finished_code.finding(f"Write the file as follows.\n\n{SET_OUT[form](CODE[language])}\n\nKeep it short.")
+
+
+def test_a_body_on_one_line_is_refused():
+    assert finished_code.finding("Write `seen = {}; seen[row.id] = row; return sum(costs(seen))`.")
+
+
+LISTS = {
+    "fixed values": "- `maxWait = 300`\n- `minMove = 10`\n- `slack = 4`\n- `ENABLED = True`\n- `name = \"day\"`",
+    "functions to offer": "- `save(id)`\n- `release(event, board)`\n- `total(rows)`\n- `open()`",
+    "steps in words": ("1. For each row, keep the last one with its id.\n2. If a cost is missing: return nothing.\n"
+                       "3. Return the sum of the costs.\n4. While saving, show the bar."),
+    "labels": "- Title: Day list\n- Button: Save\n- Empty: nothing yet\n- Error: could not save",
+    "table of data": "| Field | Type |\n|---|---|\n| `id` | `int` |\n| `title` | `str` |\n| `done` | `bool` |",
+    "settings": "```yaml\nname: check\non: push\njobs:\n  test:\n    runs-on: linux\n    steps:\n      - run: make\n```",
+    "shell": "```sh\nX=$(pwd)\nif [ -f a.js ]; then node --check a.js; fi\nfor f in *.js; do echo \"$f\"; done\n```",
+    "answers": "```text\nGET /rows -> 200\n[{\"id\": 1}]\nGET /rows/9 -> 404\n{\"error\": \"none\"}\n```",
+    "record shape": "```python\nclass Row:\n    id: int\n    title: str\n    done: bool = False\n    tags: list[str] = []\n```",
+}
+
+
+@pytest.mark.parametrize("form", ["as it is", "quoted", "bullets", "fenced as text", "indented by 4", "numbered"])
+@pytest.mark.parametrize("name", LISTS)
+def test_lists_values_and_shapes_stay_welcome_in_every_form(name, form):
+    text = LISTS[name] if form == "as it is" else SET_OUT[form](LISTS[name])
+    assert finished_code.finding(f"The file must follow this.\n\n{text}\n") == ""
+
+
 @pytest.mark.parametrize("name", ALLOWED)
 def test_a_specification_is_accepted(name):
     assert finished_code.finding(ALLOWED[name]) == ""
