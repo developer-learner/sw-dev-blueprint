@@ -649,11 +649,11 @@ fi
 python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \
   || { record_catch finished-code; reject "staged instructions carry finished code (D-319) — each line above names the text"; }
 
-# --- D-326: no lesson the next supervisor loads may tell it to supply the code --
+# --- D-327: no lesson the next supervisor loads may tell it to supply the code --
 # Testchat v146 and Vortex v75 were built that way by another model, on advice
 # in their own correction logs. Reads the app's guidance. Runs in --diff mode.
 python3 "$PLANE_DIR/scripts/guidance_audit.py" . \
-  || { record_catch guidance; reject "the app's guidance contradicts a role rule (D-326) — each line above names the place"; }
+  || { record_catch guidance; reject "the app's guidance contradicts a role rule (D-327) — each line above names the place"; }
 
 # --- Item 1: every changed test function must carry an owning-file pin ---
 # testchat v99: the AC-161 oracle was a genuinely NEW test riding no

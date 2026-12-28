@@ -169,7 +169,7 @@ In a milestone only the coder writes application code; the freeze and the build
 refuse finished code in briefs and code by another role unless the CEO's yes is
 recorded with `scripts/swbp exception` (D-319).
 
-**Which instruction wins (D-326), for every supervisory role and every model:**
+**Which instruction wins (D-327), for every supervisory role and every model:**
 1. what the CEO says now, and approvals recorded with `scripts/swbp exception`;
 2. the role rules: this section and `docs/TPM-ROLE.md`;
 3. the newest entry of `docs/DECISIONS.md` on the subject;

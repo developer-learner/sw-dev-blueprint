@@ -161,7 +161,7 @@ def proven(found: object, digest: str, task: dict) -> dict | None:
 def accepted_by(state: Path, task: dict, digest: str) -> dict:
     """What accepted the task's file (D-321). A success needs proof that every
     test of the task ran and passed, or that its smoke check did. Proof is
-    written where the checks run, never worked out from the plan (D-324)."""
+    written where the checks run, never worked out from the plan (D-325)."""
     try:
         found = proven(json.loads((state / (task["id"] + ".accepted")).read_text()), digest, task)
     except (OSError, ValueError):

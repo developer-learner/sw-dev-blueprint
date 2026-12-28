@@ -75,7 +75,7 @@ to it — the project holds no pipeline code (D-186).
    a short task to try. Use it as you normally would. Tell the TPM what
    worked and what fell short. The milestone closes when the checked
    version delivers the outcome you wanted and you accept it (D-44).
-   - **Read the audit, not only the report (D-327).** Every success ends with an
+   - **Read the audit, not only the report (D-328).** Every success ends with an
      ADHERENCE block. Ask an agent that did not run the milestone for
      `scripts/swbp adherence --app APP -- --report FILE`, where FILE is what you were told.
    - **Record the hand-fix ledger at close-out (D-82).** Have the

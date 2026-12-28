@@ -819,7 +819,7 @@ finalize_success() {
     if ! python3 "$METRICS_REPORT_TOOL" --milestone HEAD --feature "v$FROZEN_V"; then
       echo "orchestrate: metrics row NOT recorded for v$FROZEN_V (non-fatal report; see error above)" >&2
     fi
-    # D-327: reads the history, not the report above. It says, it never stops.
+    # D-328: reads the history, not the report above. It says, it never stops.
     echo; python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --milestone HEAD || true
   else
     echo "orchestrate: [success] commit produced no new HEAD for v$FROZEN_V (nothing staged) — metrics row SKIPPED (report-only, never fails a run)" >&2
@@ -2454,8 +2454,9 @@ PYMYPYHASH
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
   # D-278: -p swbp_hung_test stops the run at a hung test and names it.
+  # D-324: -p swbp_compare shows both values of a failed comparison.
   local pytest_err=""
-  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
+  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test -p swbp_compare --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" 2>&1 >/dev/null) || pytest_rc=$?
   LAST_PYTEST_RC=$pytest_rc
   # D-299: pytest itself exits 0 to 5; these three mean it never started. 137
@@ -3413,7 +3414,7 @@ while read -r id digest; do
   printf 'lock\n' > "$TASK_STATE/$id.recheck"
   echo "  accepted before this rebuild, rechecking first: $id"
 done <<< "$REBUILD_KEEP"
-# D-324: a row without a record of its checks proves only that these bytes once
+# D-325: a row without a record of its checks proves only that these bytes once
 # finished. Their checks run now, before any coder call; until then the file is
 # not accepted.
 for f in "$TASK_STATE"/*.unverified; do
@@ -3485,11 +3486,11 @@ deferred_field() {  # one field of every waiting task, without repeats
   done | awk 'NF && !seen[$0]++'
 }
 # tests_passed <nodeid...> — how many of them the last run's report shows as
-# passed. Fails unless all of them did (D-324).
+# passed. Fails unless all of them did (D-325).
 tests_passed() { python3 "$PLANE_DIR/scripts/test-verdict.py" passed "$@"; }
 # note_acceptance <id> <file digest> <tests that passed> <1 if its smoke check passed>
 # — what accepted these bytes, now. The completion ledger refuses a success
-# without it (D-321), and nothing else may write it (D-324).
+# without it (D-321), and nothing else may write it (D-325).
 note_acceptance() {
   printf '{"file_sha256": "%s", "how": "ran", "smoke": %s, "spec": %s, "tests": %s}\n' \
     "$2" "$([ "$4" = 1 ] && echo true || echo false)" "$FROZEN_V" "$3" > "$TASK_STATE/$1.accepted"
@@ -3509,7 +3510,7 @@ accept_deferred() {
     ids=()
     while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
       < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
-    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-324)"
+    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
     note_acceptance "$id" "$(cat "$TASK_STATE/$id.sha256")" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
     echo "task $id: PASS"
@@ -3823,7 +3824,7 @@ while :; do
         *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
       if [ "$TESTS_RC" -ne 0 ]; then pass=0
-      else tests_ran=$(tests_passed "${mapped[@]}") || die "task $id has no proof that its tests ran — needs TPM review (D-324)"; fi
+      else tests_ran=$(tests_passed "${mapped[@]}") || die "task $id has no proof that its tests ran — needs TPM review (D-325)"; fi
       if [ "$TESTS_RC" -eq 1 ]; then
         case "$FAILING" in mypy:*) task_catch="mypy" ;; *) task_catch="test-verdict" ;; esac
       fi

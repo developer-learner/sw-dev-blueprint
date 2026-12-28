@@ -14,16 +14,16 @@ All four defects were real and were reproduced first.
 
 | Finding | Resolution | Proof |
 |---|---|---|
-| Same function refused in one format, accepted in another | Each line is judged by what it says, without its wrapping (D-325). More gaps existed than the review found: SQL and JSON labels, quotes, bullets, tables, diffs | `test_the_same_code_is_refused_however_it_is_set_out`: 4 kinds of code in every layout; `test_lists_values_and_shapes_stay_welcome_in_every_form` |
-| Missing evidence became recorded acceptance | The count comes from the test report and is tied to the file's digest. An old row without evidence has its checks run again before any coder call. Reports separate run now, reused, unknown (D-324) | the review's own sequence: `test_an_old_row_without_evidence_never_becomes_a_test_that_passed` |
+| Same function refused in one format, accepted in another | Each line is judged by what it says, without its wrapping (D-326). More gaps existed than the review found: SQL and JSON labels, quotes, bullets, tables, diffs | `test_the_same_code_is_refused_however_it_is_set_out`: 4 kinds of code in every layout; `test_lists_values_and_shapes_stay_welcome_in_every_form` |
+| Missing evidence became recorded acceptance | The count comes from the test report and is tied to the file's digest. An old row without evidence has its checks run again before any coder call. Reports separate run now, reused, unknown (D-325) | the review's own sequence: `test_an_old_row_without_evidence_never_becomes_a_test_that_passed` |
 | Tuned and judged on the same data | Rules frozen by commit, then tested once on unseen work; a later change got a second unseen set | section 4 |
 | Main had moved | Merged into the branch up to D-323, and open again since (section 10); both conflicts resolved; D-323 kept word for word; manifests made again | section 3 |
 | Second model breached too | Rules name roles, never a model. Inherited advice and repetition handled by repairs 6 and 7 | sections 5 and 6 |
 
-**Repair 6, instructions (D-326).** CLAUDE.md and TPM-ROLE.md say which instruction wins. A
+**Repair 6, instructions (D-327).** CLAUDE.md and TPM-ROLE.md say which instruction wins. A
 freeze is refused while the app's own guidance tells another role to produce code.
 
-**Repair 7, audit (D-327).** `scripts/swbp adherence --app APP [-- --milestone vN | --open]
+**Repair 7, audit (D-328).** `scripts/swbp adherence --app APP [-- --milestone vN | --open]
 [--report FILE]`. It also prints after every success. It reports and never stops a build.
 
 ## 2. Files and commits
@@ -36,12 +36,12 @@ freeze is refused while the app's own guidance tells another role to produce cod
 |---|---|
 | `cc9f877` | Evaluation results, limits and the audit's edit replay |
 | `02e5f36` | Test stand-ins leave the report a real test run leaves |
-| `3691c18` | Audit each milestone from its history (D-327); decisions D-324 to D-327 |
-| `4d0c37c` | Which instruction wins, and a freeze that refuses contrary guidance (D-326) |
+| `3691c18` | Audit each milestone from its history (D-328); decisions D-325 to D-328 |
+| `4d0c37c` | Which instruction wins, and a freeze that refuses contrary guidance (D-327) |
 | `b6fa08a` | Evaluation: second unseen run |
-| `d3037f5` | Finished-code rules, second freeze: named lines, comments, strings and other wrappings (D-325) |
-| `b45e7d8` | Finished code is recognised however it is set out; rules frozen here for the unseen evaluation (D-325) |
-| `9d4ecc6` | Acceptance evidence is counted from the run, never from the plan (D-324) |
+| `d3037f5` | Finished-code rules, second freeze: named lines, comments, strings and other wrappings (D-326) |
+| `b45e7d8` | Finished code is recognised however it is set out; rules frozen here for the unseen evaluation (D-326) |
+| `9d4ecc6` | Acceptance evidence is counted from the run, never from the plan (D-325) |
 | `e1b0a36` | Merge current main (D-323) into the role integrity repairs |
 | `40d7aed` | Handoff for the independent review, with results (written by Claude Opus 5.6) |
 | `2f4696d` | Keep each role to its own work, and report it truthfully (D-319 to D-322) |
@@ -175,6 +175,6 @@ The CEO asked for these after `cc9f877`. No code exists for them; today the audi
    Testchat, 1 in The Daily Elixir. Cause: `own_revs` in `metrics-report.py`.
 6. Tests that prove all of it, with no added model calls.
 
-Also open: **main moved to `935dee0`** with its own D-324. A trial merge conflicts in
-`docs/DECISIONS.md` and `scripts/.manifest-template`. Our D-324 to D-327 need new numbers. After that merge
+Also open: **main moved to `935dee0`** with its own D-325. A trial merge conflicts in
+`docs/DECISIONS.md` and `scripts/.manifest-template`. Our D-325 to D-328 need new numbers. After that merge
 the complete suite must run again; the results in section 3 do not cover it.

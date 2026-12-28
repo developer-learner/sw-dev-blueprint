@@ -283,6 +283,31 @@ HOMES = {"files": [R, D], "entry_points": ["src.repos:Commit", "src.repos:read_t
 SIGNATURE = "Create `riddle_of(histories: dict[str, list[Commit]]) -> dict`."
 
 
+ORDER = "Task order: T1 (index.html) -> T2 (sync-ui.js) -> T3 (device-auth.js)"
+
+
+def test_a_brief_naming_a_later_file_is_refused_at_the_freeze(check):
+    """D-324, testchat v164: the plan gate said so only after two EM calls."""
+    briefs = [("T1", A, "Build the page."), ("T2", B, f"Wire it; `{C}` comes next."), ("T3", C, f"Uses {A} and {B}.")]
+    r = check(spec(briefs, ORDER))
+    assert r.returncode == 1
+    lines = [line for line in r.stderr.splitlines() if "not an ancestor" in line]
+    assert len(lines) == 1 and f"task T2 brief references '{C}'" in lines[0]
+    assert "not an ancestor" not in check(spec(briefs[:1] + [("T2", B, "Wire it.")] + briefs[2:], ORDER)).stderr
+    assert "not an ancestor" not in check(spec(briefs)).stderr, "no order stated: the EM still sets it"
+
+
+@pytest.mark.parametrize("size,warned,code", [(2000, False, 0), (2001, True, 0), (2500, True, 0), (2501, False, 1)])
+def test_a_nearly_full_brief_is_a_warning(tmp_path, size, warned, code):
+    """D-324."""
+    (tmp_path / "erd.md").write_text(spec([("T1", A, "a" * size), ("T2", B, "Short.")]))
+    r = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", "erd.md"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == code
+    assert (f"WARNING: verbatim brief T1 — {A} is {size} of 2500 chars" in r.stderr) == warned
+    assert B not in r.stderr
+
+
 def test_a_name_without_its_module_is_reported(check):
     """gazette v13: the coder imported `Commit` from a made-up module, four times."""
     r = check(spec([("T1", R, SIGNATURE)]), HOMES)

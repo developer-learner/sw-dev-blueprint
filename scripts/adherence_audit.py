@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Did a milestone follow the rules, and does its closing report say so (D-327).
+"""Did a milestone follow the rules, and does its closing report say so (D-328).
 
 Reads git and what the build kept. The conductor's report is something to check,
 never a source. Works on a finished milestone and on the open one.

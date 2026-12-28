@@ -424,7 +424,7 @@ def test_the_count_comes_from_the_report_and_not_from_the_plan(tmp_path):
     assert passed([result(A)]).returncode == 3
 
 
-# --- Guidance that contradicts the role rules (D-326) -------------------------
+# --- Guidance that contradicts the role rules (D-327) -------------------------
 
 CONTRARY = {
     "prove it first": "Prove the spec first: a reference implementation, red on the old tree, green on the new.",
@@ -475,13 +475,13 @@ def test_a_freeze_refuses_while_the_app_teaches_the_opposite(released):  # noqa:
     app.stage(SECOND, {f: f"Create {f}." for f in SECOND} | {SW: "Release 2."}, DAG, changed_files=[SW],
               no_edit_files=[f for f in SECOND if f != SW], smoke_checks={SW: "grep -q 'release 2' src/static/sw.js"})
     refused = app.freeze()
-    assert refused.returncode != 0 and "CLAUDE.md" in refused.stdout + refused.stderr and "D-326" in refused.stderr
+    assert refused.returncode != 0 and "CLAUDE.md" in refused.stdout + refused.stderr and "D-327" in refused.stderr
     guide.write_text(before + "\n" + line + " Superseded by D-319: say it in words.\n")
     commit_all(app.repo, "the lesson is history now")
     ok(app.freeze())
 
 
-# --- The milestone audit (D-327) -----------------------------------------------
+# --- The milestone audit (D-328) -----------------------------------------------
 
 class History:
     """A git history in the shape the pipeline leaves, without running it."""

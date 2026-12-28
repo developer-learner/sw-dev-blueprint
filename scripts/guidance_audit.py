@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guidance that tells a role to do another role's work (D-326).
+"""Guidance that tells a role to do another role's work (D-327).
 
 The rule was written down (D-221), and supervisors broke it on advice they also
 found written down: correction logs of the apps told them to build a reference

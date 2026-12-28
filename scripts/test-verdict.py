@@ -6,7 +6,7 @@ prepare: refuse a symlinked cache and unlink the previous report safely.
 status and frozen node IDs. Stdout is failure IDs then bounded detail; exit
 0 = pass, 1 = failed acceptance, 3 = unavailable/inconsistent evidence.
 passed <node id...>: count, from the last green report, the given frozen ids that
-ran and passed; exit 3 unless every one did (D-324).
+ran and passed; exit 3 unless every one did (D-325).
 interrupted: say which test a run without a report was on (D-278).
 copy <dest>: copy the report to a host-owned destination without following
 symlinks (the escalation bundle ships externally — a planted link would read
@@ -406,7 +406,7 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
             if not isinstance(crash, dict):
                 raise ValueError("invalid crash record")
             if crash.get("message") or p.get("longrepr"):
-                reason = clip(crash.get("message") or p["longrepr"], 600)
+                reason = clip(crash.get("message") or p["longrepr"], 800)   # both values of swbp_compare fit
                 fixed = fixed_text(crash.get("message") or p["longrepr"])
                 break
         where = source_frames(phases)
@@ -433,7 +433,7 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
 
 
 def passed(wanted: list[str]) -> int:
-    """D-324: what a file's acceptance record may claim. Counted from the report
+    """D-325: what a file's acceptance record may claim. Counted from the report
     of the run that just ended, never from how many tests were asked for."""
     tests, ids, failed_collectors = checked_records(read_report(), 0)
     ran = {t["nodeid"] for t in tests if t["outcome"] == "passed"

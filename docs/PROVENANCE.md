@@ -124,7 +124,7 @@ the file with the prompt line by line. On 198 functions it recognised 15 of 16
 layouts every time, and code written as JSON strings 105 times. It cannot see code told in
 prose, or copied with other names.
 
-## Enforced, reported, or left to the agent (D-319 to D-327)
+## Enforced, reported, or left to the agent (D-319 to D-328)
 
 | Protection | Kind |
 |---|---|

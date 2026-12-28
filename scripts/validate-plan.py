@@ -1040,7 +1040,6 @@ def validate():
     # satisfy. This is mechanically checkable and prevents the class of error
     # where the EM writes a brief that assumes a file exists but schedules its
     # creation after the task that needs it.
-    task_by_file = {t["file"]: t["id"] for t in tasks}
     deps_of = {t["id"]: set(t["depends_on"]) for t in tasks}
     def ancestors(tid, cache={}):
         if tid in cache:
@@ -1050,17 +1049,10 @@ def validate():
             result |= ancestors(d, cache)
         cache[tid] = result
         return result
-    for t in tasks:
-        for other_file, other_id in task_by_file.items():
-            if other_id == t["id"]:
-                continue
-            if other_file in t["brief"] and other_id not in ancestors(t["id"]):
-                errs.append(
-                    f"task {t['id']} brief references '{other_file}' which is "
-                    f"created by {other_id} — but {other_id} is not an ancestor "
-                    f"of {t['id']} in the DAG. Either add it to depends_on or "
-                    f"rewrite the brief to not assume that file exists."
-                )
+    file_of = {t["id"]: t["file"] for t in tasks}
+    errs += later_file_errors(
+        {t["file"]: (t["id"], t["brief"]) for t in tasks},
+        {t["file"]: [file_of[d] for d in t["depends_on"]] for t in tasks})
 
     # D-133: delta-only brief enforcement for EXISTING files. See the block
     # comment by DELTA_ONLY_MAX_REPORT for the rule and its fail-open/fail-closed
@@ -2715,6 +2707,44 @@ def _file_defined_symbols(path):
 BRIEF_TOO_LONG_RC = 3
 
 
+# D-324: testchat v164. Briefs of 2216 to 2488 characters lost the rules at
+# their end, and the planner's fuller rewrite of one no longer fitted.
+CROWDED_BRIEF_CHARS = 2000
+
+
+def crowded_brief_warnings(briefs):
+    """D-324: a brief this near the limit works less well; say so before the build."""
+    return [
+        f"verbatim brief {tid} — {file_path} is {len(brief)} of {MAX_BRIEF_CHARS} chars: the coder "
+        "tends to miss rules in a full brief, and the EM has no room to add to it. Consider two smaller files"
+        for file_path, (tid, brief) in sorted(briefs.items())
+        if CROWDED_BRIEF_CHARS < len(brief) <= MAX_BRIEF_CHARS
+    ]
+
+
+def later_file_errors(briefs, edges):
+    """A brief may name another task's file only when that task comes first.
+    One rule for the plan gate and the freeze (D-324). `briefs` is
+    {file: (task_id, brief)}, `edges` {file: [files it depends on]}."""
+    def earlier(file_path):
+        seen, stack = set(), list(edges.get(file_path, []))
+        while stack:
+            dep = stack.pop()
+            if dep not in seen:
+                seen.add(dep)
+                stack += edges.get(dep, [])
+        return seen
+
+    return [
+        f"task {tid} brief references '{other}' which is created by {other_id} — but {other_id} "
+        f"is not an ancestor of {tid} in the DAG. Either add it to depends_on or rewrite the brief "
+        "to not assume that file exists."
+        for file_path, (tid, brief) in briefs.items()
+        for other, (other_id, _) in briefs.items()
+        if other != file_path and other in brief and other not in earlier(file_path)
+    ]
+
+
 def oversized_brief_errors(briefs):
     """D-261: a TPM verbatim brief longer than MAX_BRIEF_CHARS can never
     pass the plan gate. Name each one (task id, file, length) so the TPM
@@ -2730,8 +2760,11 @@ def oversized_brief_errors(briefs):
 
 def cmd_check_brief_lengths(erd_path):
     """Refreeze gate (D-261): every verbatim brief block in the staged
-    ERD-DELTA fits MAX_BRIEF_CHARS."""
-    errs = oversized_brief_errors(_parse_brief_blocks(Path(erd_path).read_text()))
+    ERD-DELTA fits MAX_BRIEF_CHARS. A nearly full one is a warning (D-324)."""
+    briefs = _parse_brief_blocks(Path(erd_path).read_text())
+    for warning in crowded_brief_warnings(briefs):
+        print(f"WARNING: {warning}", file=sys.stderr)
+    errs = oversized_brief_errors(briefs)
     if errs:
         fail(errs)
 
@@ -2803,6 +2836,12 @@ def cmd_check_instructions(erd_path, contracts_path, tests_dir):
     edges, unplaced, spans = _read_delta_dag(text, briefs)
     errors = brief_errors(text, _BRIEF_RE, inventory, contracts.get("no_edit_files", []))
     errors += dag_errors(text, briefs, edges, spans, unplaced, inventory)
+    if edges:   # without a stated order the EM still sets it
+        order = {file: list(deps) for file, deps in edges.items()}
+        for _, earlier in active_erd_delta_texts(active) if active else []:
+            for file, deps in _parse_delta_dag(earlier, _parse_brief_blocks(earlier)).items():
+                order.setdefault(file, []).extend(deps)
+        errors += later_file_errors(briefs, order)
     errors += note_errors(text, inventory)
     stacked, too_long = stacked_brief_findings(text, contracts, active, inventory, tests_dir)
     errors += too_long

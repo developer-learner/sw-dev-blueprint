@@ -21,7 +21,7 @@
 
 ## Decisions
 
-## D-327 — 2026-12-28 — A milestone is audited from its history, not from its report
+## D-328 — 2026-12-28 — A milestone is audited from its history, not from its report
 
 **Decision:** `scripts/adherence_audit.py` (`scripts/swbp adherence`) compares a finished or
 an open milestone with the rules that were in force on its day: who changed the code, what
@@ -35,7 +35,7 @@ and plan gates already stop what can be known early. A model as auditor adds a s
 with the same incentive.
 **Do not suggest:** reading "0 confirmed" as proof. Missing evidence is listed for that reason.
 
-## D-326 — 2026-12-28 — Role rules win over saved lessons, and a freeze checks for contradictions
+## D-327 — 2026-12-28 — Role rules win over saved lessons, and a freeze checks for contradictions
 
 **Decision:** CLAUDE.md and TPM-ROLE.md state which instruction wins: the CEO's words and
 recorded approvals, the role rules, the newest decision, then everything else. Correction
@@ -51,7 +51,7 @@ standing in another.
 unless they are named with `--also`.
 **Do not suggest:** deleting old rows; they are the evidence.
 
-## D-325 — 2026-12-28 — The same code is refused however it is set out
+## D-326 — 2026-12-28 — The same code is refused however it is set out
 
 **Decision:** `finished_code.py` judges a line by what it says. Fence labels, indentation,
 bullets, numbers, quotes, tables, comments and strings around it are taken off first. The
@@ -60,11 +60,11 @@ limits of three and twelve are unchanged.
 again with two spaces of indentation.
 **Evidence:** two evaluations on unseen material, each run once on frozen rules; a change
 after the first needed the second. See docs/PROVENANCE.md.
-**Limits:** any new disguise gets past a text check. The audit (D-327) compares the
+**Limits:** any new disguise gets past a text check. The audit (D-328) compares the
 coder's file with its prompt line by line, so a disguise does not help there.
 **Do not suggest:** a longer list of disguises after each evaluation, reported on the same set.
 
-## D-324 — 2026-12-28 — Acceptance evidence is counted from the run
+## D-325 — 2026-12-28 — Acceptance evidence is counted from the run
 
 **Decision:** what accepted a file is written where its checks run, with the file's digest,
 and the number of tests is read from the test report. A completion row without such evidence
@@ -73,6 +73,19 @@ ran in this milestone, evidence reused from an earlier one, and unknown.
 **Reason:** for rows older than D-321 the ledger filled in the number of tests the plan
 expected. A restore followed by a success then recorded a test as passed that never ran.
 **Do not suggest:** inferring a result from a plan, a count or a status file.
+
+## D-324 — 2026-12-28 — Faults in a brief show at the hand-over, and a failure shows its values
+
+**Decision:** three changes from Testchat's failure log (v164, 11 failures).
+1. The freeze refuses a brief that names the file of a later task, by the plan gate's own rule.
+2. A brief over 2,000 of the 2,500 characters gets a warning, not a refusal.
+3. A failed list or dictionary comparison shows both values (`swbp_compare`), or the
+   part around the first difference.
+**Reason:** (1) surfaced only after two EM calls that could not repair a frozen brief.
+(2) Briefs of 2,216 to 2,488 characters lost their last rules in three builds, and the EM's fuller
+rewrite did not fit; two files with 1,565 and 1,707 passed at once. (3) "Use -v to get
+more diff" is no help to a coder without tools, so it guessed twice.
+**Do not suggest:** a lower hard limit, or `-vv`, which prints one item per line and is cut off.
 
 ## D-323 — 2026-12-28 — A failed file reports types and tests together
 
