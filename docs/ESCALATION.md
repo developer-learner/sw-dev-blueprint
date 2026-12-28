@@ -93,6 +93,17 @@ the halt is a SPEC DEFECT routed straight to the TPM bundle; swapping EM
 models or refreshing the plan budget is explicitly the wrong move. If the
 audit passes, the normal actor-path halt applies unchanged.
 
+## When a correction did not help (D-321)
+
+The TPM names the cause from the evidence: the specification, a test, missing
+context, a milestone too large, the coder model's ability, the way edits are
+applied, or Blueprint itself. A task that fails again after that goes to the CEO
+with what failed, how often, the cause, the choices and a recommendation. The
+choices include a smaller milestone, another coder model, another design and
+waiting. Another role writing the code is a choice too, but only with a yes that
+is recorded first (`scripts/swbp exception`, D-319). A build that finds such work
+without it stops with class `role`.
+
 ## Outbound: the escalation bundle
 
 When the DAG can make no further progress, the orchestrator writes one bundle

@@ -7,6 +7,7 @@ Categories:
   - infrastructure: sandbox/container, timeout, disk/permission/git, transient/load-only
   - model:          endpoint unreachable, HTTP error, empty/reasoning-only/truncated reply
   - test:           pytest failure, assertion failure, collection error, regression
+  - role:           one role did another's work without the CEO's recorded yes
   - unknown:        insufficient evidence (never auto-blame)
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ VALID_CATEGORIES = (
     "infrastructure",
     "model",
     "test",
+    "role",
     "unknown",
 )
 
@@ -116,6 +118,8 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
 # What the run itself says when it stops (D-288). Only for a stop message: the
 # same words inside a test's output or a coder's reply mean something else.
 _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(r"needs the CEO's approval \(D-319\)", re.I),
+     "role", "code was written outside the coder without a recorded approval"),
     (re.compile(r"coder call failed:.*a machine fault, not counted", re.I | re.S),
      "model", "the model server gave no reply"),
     (re.compile(r"a machine fault, not counted", re.I),

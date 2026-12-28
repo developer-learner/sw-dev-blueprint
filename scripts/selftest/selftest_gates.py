@@ -742,6 +742,8 @@ def test_ledger_fingerprints_the_validated_plan_the_task_loop_used(repo):
                           cwd=repo, env=env, capture_output=True, text=True)
     assert snap.returncode == 0, snap.stderr
     (repo / "plan-validated.json").write_text(snap.stdout)
+    for task in json.loads(snap.stdout)["tasks"]:
+        (state / f"{task['id']}.accepted").write_text(json.dumps({"tests": len(task["tests"]), "smoke": True}))
 
     def record(plan_path):
         return subprocess.run(
@@ -5299,7 +5301,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -6193,6 +6195,8 @@ def _completion_fixture(tmp_path):
         (state / f"{task['id']}.fp").write_text(f"{fingerprint}\n")
         (state / f"{task['id']}.sha256").write_text(
             hashlib.sha256((tmp_path / task["file"]).read_bytes()).hexdigest())
+        (state / f"{task['id']}.accepted").write_text(
+            json.dumps({"tests": len(task.get("tests", [])), "smoke": True}))
     return tasks
 
 
@@ -7239,7 +7243,7 @@ def freezable_repo(tmp_path):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "role_exceptions.py", "repair_history.py",
         "catch-ledger.py", "lint-changed.py",
     ):
         target = tmp_path / "scripts" / name
@@ -7527,7 +7531,7 @@ def _install_refreeze_scripts(repo):
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
-        "validate-plan.py", "source_paths.py", "instruction_checks.py", "repair_history.py", "lint-changed.py",
+        "validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "role_exceptions.py", "repair_history.py", "lint-changed.py",
     ):
         target = repo / "scripts" / name
         target.write_bytes((SCRIPTS / name).read_bytes())

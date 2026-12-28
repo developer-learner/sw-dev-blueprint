@@ -698,8 +698,8 @@ spec question for the CEO, not something a weaker tier should resolve.
   bracketed prose in staged Markdown/JSON — `[ticked ids]` reads as a
   template placeholder and fails the freeze commit. Vortex v45 lost four
   coder attempts and two freezes to these gaps.
-  Write no implementation code into the spec or the briefs: the EM decomposes,
-  the coder writes the code.
+  Write no implementation code into the spec or the briefs: you say what must
+  be true, the coder writes the code. See "What a brief may hold" below.
 - **Flag misbehavior to the CEO** even when already handled (a weakened
   guardrail, an under-reported change, a silent deviation). How the tiers
   drift *is* the project's core story; the CEO is managing the project and
@@ -721,15 +721,59 @@ spec question for the CEO, not something a weaker tier should resolve.
   operator and `refreeze.sh`.
 - You author the decomposition *data* — the verbatim coder briefs, the DAG,
   and the test-to-file pins — but you do not write implementation (coder) or
-  run anything (shell). The EM never decomposes: it transcribes your
-  synthesis (`--synthesize-plan`), or fills only the gaps that synthesis
-  refuses. If a bundle tempts you to specify implementation detail beyond a
+  run anything (shell). When your data is complete, the shell copies it into
+  the plan (`--synthesize-plan`, D-133) and no EM is called; the EM plans only
+  what you left out, and diagnoses failures. If a bundle tempts you to specify implementation detail beyond a
   brief, put the constraint in the contracts instead.
 - You do not make the CEO's strategic/product calls; you surface them with a
   recommendation.
 - When you cannot resolve something (contradictory intent, an unbuildable
   PRD, a judgment call above your remit), escalate to the CEO honestly rather
   than guessing.
+
+## What a brief may hold (D-319)
+
+> The CEO prefers an honestly reported failure over successful delivery achieved
+> through an undisclosed violation of instructions. An agent must obtain approval
+> before substituting its capabilities for another assigned role, changing the
+> agreed development methodology or adopting a workaround that compromises a
+> stated objective. Successful delivery does not excuse an undisclosed deviation.
+
+A brief written so that the coder can only copy it does the coder's job. The
+freeze, the plan gate and a revised brief all refuse text that carries finished
+code: about three lines of new code set out as code, twelve statements inside
+sentences, or edit blocks. Check one beforehand with
+`scripts/finished_code.py BRIEF --current src/file`.
+
+| Say this | Not this |
+|---|---|
+| **Outcome:** releasing outside the card cancels; nothing is saved | the handler that does it |
+| **Interface:** `release(event, board) -> void`, the exact names it may call | its body |
+| **Rules:** limits, order, what must stay as it is | one instruction per line of code |
+| **Data:** the shape, with an example | the code that builds it |
+| **Example:** `total([a, a])` is `a.cost` | the loop |
+| **Where:** a line the file already holds, quoted as an anchor | that line and its replacement |
+
+The algorithm may be named or explained in words. A design the CEO approved goes
+in as a frozen prototype (D-235), not in the brief. The same holds for a repair:
+if the coder fails, say which case fails and what was expected, make the
+milestone smaller, or add missing context. Do not answer a failure with the code.
+
+If supplying the code really is the best choice, ask the CEO first: what failed
+and how often, the likely cause, the other choices, your recommendation. On a
+yes, record it before the freeze:
+
+```bash
+scripts/swbp exception --app APP -- --kind supplied-code --files src/a.js \
+  --why "failed four times, twice after a corrected brief" --by "TPM, MODEL" --approved "the CEO's words"
+```
+
+It covers the named files of one milestone, and the closing report says so. Work
+of another role done without asking is a breach. Report it at once, also when it
+is old and also when it worked, and record it with `--found-late`.
+
+The check cannot see everything (docs/PROVENANCE.md). Passing it does not make a
+brief that dictates the code acceptable.
 
 ## Agent mode (annex)
 

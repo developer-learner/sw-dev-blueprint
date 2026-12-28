@@ -21,6 +21,68 @@
 
 ## Decisions
 
+## D-322 — 2026-12-28 — Every milestone ends with one honest report
+
+**Decision:** a finished build prints a closing report and keeps it as
+`.measurement/closing-vN.txt`; `vm-sync land` prints it on the Mac. It is written
+from the existing assessment, which now also holds the roles and models, what
+accepted each file, approved exceptions, model use and time.
+`metrics-report.py --closing` shows it again with breaches found since.
+Files, tasks and build runs are counted apart, and what was not
+recorded says "not recorded".
+**Reason:** "accepted on the first attempt" was reported as the coder's success
+when the code had been in the brief.
+**Do not suggest:** a dashboard for this, or leaving out a line because the
+milestone passed.
+
+## D-321 — 2026-12-28 — An honest failure is worth more than a hidden workaround
+
+**Decision (CEO):** the principle in CLAUDE.md binds every supervisory role,
+whichever model holds it. In code: a success needs a record that all mapped tests
+of each file ran, or its smoke check did; an escalation says how often it was
+tried and what the TPM owes the CEO; `vm-sync discard` keeps the failed replies.
+A file accepted by a smoke check alone is still allowed and is now reported
+(D-293 left blocking it to the CEO).
+**Reason:** the first supplied brief (Testchat v124, September 2026) followed a
+failure whose cause was elsewhere: the new test was not tied to its file, and the
+type check failed on JavaScript. Nobody was told; the code went into the brief.
+**Do not suggest:** a larger retry budget as the answer to repeated failure.
+
+## D-320 — 2026-12-28 — The coder's own earlier work is not supplied code
+
+**Decision:** corrects D-289. A line counts as given only if the instructions held
+it before the coder wrote it. A retry's quoted diff, the current file and an
+approved prototype are not instructions. Six classes are kept apart: independent,
+guided, supplied, prototype, direct (another role wrote it) and unmeasured, for
+each model. A model call counts once, however many branches carry its commit, and
+a milestone owns only commits no earlier success had.
+**Reason:** the old count blamed the supervisor for the coder's own retries
+(Testchat v134, Vortex v53) and for approved designs, and counted ten Everything
+files twice. docs/PROVENANCE.md has the figures. Old rows are not rewritten.
+**Do not suggest:** reading a class as proof of who wrote a line. It compares text.
+
+## D-319 — 2026-12-28 — In a milestone only the coder writes the code
+
+**Decision (CEO):** D-221's rule is now checked. A freeze, a plan and a revised brief
+are refused when they carry finished code. A build stops, before planning and
+before success, when a commit since the milestone's first freeze changed the app's
+code and neither the coder nor the shell made it. The CEO's yes opens either, for
+named files and one milestone, through `scripts/swbp exception`. It is committed as
+`.pipeline-exceptions.jsonl`. The coder is told that how the code does it is its own.
+**Clarifies D-132:** a direct fix is for work outside a milestone. Inside one it needs
+the recorded yes, however small. **Clarifies D-133 and D-275:** the TPM decides the
+split and the shell copies it; the EM plans only what was left open. That lane may
+carry requirements word for word, never the code. The lane itself is unchanged.
+**Reason:** 201 of 568 recorded first-attempt briefs held most of the code, including
+all of Everything v218 to v223. The rule was prose, and nothing read it.
+**Limits:** it counts the shape of code, not intent; see docs/PROVENANCE.md. A yes can be
+written by an agent that lies: all of this runs as one user. Work merged from another
+branch is reported, not stopped.
+**Alternatives considered:** forbidding phrases ("find exactly", "replace by") refused
+good briefs and missed bare code. A second model as judge adds a call and an opinion.
+**Do not suggest:** raising the limit because a brief was refused; an override without
+the CEO's words.
+
 ## D-318 — 2026-12-28 — Tests are independent by rule; the parallel comparison is removed
 
 **Decision (CEO):** TPM-ROLE.md says each test sets up what it needs and passes alone,
@@ -3346,6 +3408,10 @@ Rule 3 sign-off given after review of PR #5).
 **Do not suggest:** having the EM "review" every synthesized plan (its judgment is only for the gaps; a review pass reintroduces the cost with no new authority); emitting `regression` or status keys from synthesis (D-57/D-26 — the shell computes the bucket); trusting synthesis's refusal messages without re-reading the frozen artifacts (they describe the TPM's data, which is the single source of truth); relaxing the brief-per-file precondition so synthesis can run with a partial package (the unbriefed file would fall to a coder with no instructions — that is exactly the EM's judgment seat).
 
 ## D-132 — 2026-08-10 — Route pipeline-vs-direct by size and determinism, never the bug/feature label
+
+> **Clarified 2026-12-28 (D-319):** the direct lane is for work outside a
+> milestone. Between a freeze and its success, code by anyone but the coder needs
+> the CEO's recorded yes.
 
 **Decision:** Every behavior change is routed by size and determinism, not by whether it is called a bug fix or a feature:
 

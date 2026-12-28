@@ -825,6 +825,26 @@ finalize_success() {
   exit 0
 }
 
+# BEGIN role gate (selftest extracts this function)
+# role_gate — D-319: in a milestone the coder writes the code. A commit that
+# changed the app's code since the first freeze, and that the coder did not
+# make, needs the CEO's recorded yes. Without it a hand-written file passed its
+# tests and was reported as the pipeline's own work.
+role_gate() {
+  local found rc=0
+  found=$(python3 "$PLANE_DIR/scripts/role_exceptions.py" direct --lanes "${BUILD_DIRS[*]}") || rc=$?
+  [ "$rc" != 0 ] || return 0
+  [ "$rc" = 1 ] || die "cannot read who changed the app's code in this milestone"
+  FAULT_ROLE="tpm"
+  STOP_CLASS="role"
+  echo "Code of this milestone was not written by the coder:"
+  printf '%s\n' "$found" | sed 's/^/  /'
+  echo "Say this to the CEO, with why and the other choices. Only on their yes, record their words:"
+  echo "  scripts/swbp exception --app <app> -- --kind direct-change --files <file>... --why <text> --by <role and model> --approved <their words>"
+  die "code written outside the coder needs the CEO's approval (D-319): $(printf '%s' "$found" | cut -d' ' -f1 | tr '\n' ' ')"
+}
+# END role gate
+
 check_budget() {  # check_budget <checkpoint> — between-phase gate, fail-closed
   [ "$SWBP_RUN_BUDGET" -gt 0 ] || return 0
   local e; e=$(run_elapsed)
@@ -1991,7 +2011,7 @@ Rules:
 - If the file already satisfies the brief, reply with exactly this line and nothing else: === NO CHANGES ===
 - If the brief cannot be done as written (it contradicts the file or itself, names something that does not exist, or could only pass by faking a result), reply with exactly one line and nothing else: === SPEC PROBLEM: <one sentence naming the problem> === — reporting is always better than working around the brief, and is never counted against you.
 - Verify each SEARCH against the file one more time before answering.
-- Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything — every design decision is already made in the brief. Prose before the blocks burns your output budget and truncates the edit mid-block.
+- Your reply's VERY FIRST line must be '<<<<<<< SEARCH' (or the NO CHANGES or SPEC PROBLEM line). Do not analyze, plan, or explain anything in the reply — the brief says what must change; how the code does it is yours to write. Prose before the blocks burns your output budget and truncates the edit mid-block.
 - Every block must be COMPLETE working code — never a stub, placeholder, or '...' body. If the brief needs a new function, write its full body in the block."
   else
     printf '%s' "$brief${conventions:+
@@ -2007,8 +2027,8 @@ cannot be done as written: then reply with exactly one line and nothing else,
 === SPEC PROBLEM: <one sentence naming the problem> ===, which is always
 better than working around the brief and is never counted against you.
 Do not analyze,
-plan, or explain anything — every design decision is already made in the
-brief; transcribe it into working code immediately."
+plan, or explain anything in the reply — the brief says what the file must do;
+how the code does it is yours to write."
   fi
 }
 
@@ -2935,6 +2955,10 @@ package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
     echo "**Failure class:** $esc_class"
     echo
     if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ]; then
+      echo "**Already tried:** $(counter "$id" attempts) attempt(s), $(counter "$id" revisions) brief revision(s), coder ${SWBP_CODER_MODEL:-as set in models.env}. The failed replies are in .coder-archive/ of this copy."
+      echo
+    fi
+    if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ]; then
       echo "### Task entry (tasks/plan.json)"
       echo '```json'
       python3 -c "
@@ -3108,6 +3132,19 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
     echo ">     scripts/refreeze.sh scripts/.approved/incoming"
     echo "> and re-run scripts/orchestrate.sh. Only the affected subtree resumes."
     echo
+    echo "## Before you answer (D-321)"
+    echo
+    echo "Name the cause of each item from its evidence, not from the class above, which is a guess:"
+    echo "the specification, a test, missing context, a milestone too large, the coder model's ability,"
+    echo "the way edits are applied, or Blueprint itself. If you cannot tell, say so."
+    echo
+    echo "Correct what is yours: requirements, tests, boundaries, context. Do not put the finished"
+    echo "code in the brief and do not write the file yourself; the freeze and the build refuse both."
+    echo "If the same task fails again after a correction, stop and tell the CEO: what failed and how"
+    echo "often, the likely cause, the choices (a smaller milestone, another coder model, another"
+    echo "design, supplied code, waiting) and your recommendation. Another role doing the coder's work"
+    echo "is one of those choices only with the CEO's yes, recorded with scripts/swbp exception."
+    echo
     echo "---"
     echo
     # Finding-7: the milestone slice is shared by every item, so it is emitted
@@ -3134,6 +3171,7 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
 
 # ==============================================================================
 echo "=== Phase: plan ==="
+role_gate
 ensure_plan
 
 # Compute once per validated plan, fail closed, then share the exact result
@@ -3408,6 +3446,11 @@ deferred_field() {  # one field of every waiting task, without repeats
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$d" --field "$1" || return 1
   done | awk 'NF && !seen[$0]++'
 }
+# note_acceptance <id> <tests that passed> <smoke check> — what accepted a file,
+# for the completion ledger, which refuses a success without it (D-321).
+note_acceptance() {
+  printf '{"tests": %s, "smoke": %s}\n' "$2" "$([ -n "$3" ] && echo true || echo false)" > "$TASK_STATE/$1.accepted"
+}
 accept_deferred() {
   local id file waiting="$DEFERRED"
   DEFERRED=""
@@ -3419,6 +3462,8 @@ accept_deferred() {
     if [ -f "$STATE_DIR/repair-history.json" ]; then
       repair_history green || die "unexpected blocked green check"
     fi
+    note_acceptance "$id" "$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests | grep -c .)" \
+      "$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3609,6 +3654,7 @@ while :; do
   CODER_RECEIPT="$untested_receipt"
   CODER_BLOCK=""
   task_catch=""   # D-207: the gate that rejected this attempt, if any
+  tests_ran=0     # D-321: how many of its tests ran and passed
   if [ "$recheck" = 1 ]; then
     coder_ok=1
   elif [ "$no_edit" = "1" ]; then
@@ -3727,7 +3773,7 @@ while :; do
         *.py) MYPY_TASK_FILE="$file" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
         *)    MYPY_TASK_FILE="" RUN_TESTS_MAXFAIL="${SWBP_ACCEPTANCE_MAXFAIL:-3}" run_tests "${mapped[@]}" ;;
       esac
-      [ "$TESTS_RC" -eq 0 ] || { pass=0; }
+      if [ "$TESTS_RC" -eq 0 ]; then tests_ran=${#mapped[@]}; else pass=0; fi
       if [ "$TESTS_RC" -eq 1 ]; then
         case "$FAILING" in mypy:*) task_catch="mypy" ;; *) task_catch="test-verdict" ;; esac
       fi
@@ -3746,6 +3792,9 @@ while :; do
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
+    [ "$tests_ran" -eq "${#mapped[@]}" ] && { [ "$tests_ran" -gt 0 ] || [ -n "$smoke" ]; } \
+      || die "task $id has nothing that accepts it: $tests_ran of ${#mapped[@]} test(s) ran and it has no smoke check — needs TPM review (D-321)"
+    note_acceptance "$id" "$tests_ran" "$smoke"
     if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
       repair_history green || die "unexpected blocked green check"
     fi
@@ -4198,6 +4247,7 @@ fi
 # END D-77 flake triage
 
 if [ "$TESTS_RC" -eq 0 ]; then
+  role_gate
   echo ""
   echo "=========================================="
   if [ -n "$FLAKE_RECORDS" ]; then

@@ -138,6 +138,10 @@ def test_commits_from_a_copy_vm_sync_did_not_start_land_through_an_ordinary_run(
     git(ws, "fetch", "-q", str(copy), "HEAD")
     git(ws, "cherry-pick", "HEAD..FETCH_HEAD")
     app.models.coder = second_replies()
+    refused = vm_build(app, run)       # D-319: not without the CEO's recorded yes
+    assert refused.returncode == 1 and "needs the CEO's approval (D-319)" in refused.stderr
+    ok(vm(app, "exec", run, "--", str(app.builder / "scripts/swbp"), "exception", "--app", str(ws), "--", "--kind",
+          "direct-change", "--files", PAGE, "--why", "the copy was already tried", "--by", "a person", "--approved", "yes"))
     ok(vm_build(app, run))
     ok(vm(app, "land", run))
     assert app.subjects()[0].startswith("[success] spec v2")

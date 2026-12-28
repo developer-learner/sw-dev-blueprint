@@ -89,3 +89,30 @@ pinned, not revoked).
 - Not retroactive: pre-M2 history is `pre-m2`, never re-attested.
 - Not a replacement for the release gate: provenance verifies WHO/WHAT
   made a pipeline commit; the release gate verifies the SUITE is green.
+
+## Who wrote the code: what the checks can and cannot say (D-319, D-320)
+
+`scripts/authorship.py` compares each file the coder wrote with what its prompts
+held. `scripts/finished_code.py` judges a brief before the coder sees it. Both
+compare text. Neither proves authorship or intent.
+
+Replayed 2026-12-28 on every recorded first-attempt brief of four apps, each
+once (568 briefs). "Measured" is what authorship.py found in the finished file:
+
+| Measured as | Briefs refused |
+|---|---|
+| supplied | Everything 53 of 91, Testchat 72 of 75, Vortex 32 of 35 |
+| guided | 19 of 77, 0 of 2, 4 of 25, The Daily Elixir 0 of 2 |
+| independent | 2 of 186, 1 of 18, 0 of 19, 0 of 21 |
+| approved prototype | Everything 0 of 3, The Daily Elixir 0 of 7 |
+
+Everything v218 to v223: eight of nine refused; the ninth changes one version
+number. **The limits were tuned on these same briefs**, so expect somewhat worse on
+new ones. Repeat it with `scripts/finished_code.py --replay APP --spec 218-223`.
+
+What gets through: answers of one or two lines (most of what was missed), some
+of three to five lines, page elements listed inside a sentence, prose that dictates
+every step, code placed in a test, and code in an approved prototype. After
+the build authorship.py still measures the first three.
+What is wrongly refused: about one good brief in eighty, mostly formulas.
+What authorship.py misses: code the coder was told in prose, or copied with other names.

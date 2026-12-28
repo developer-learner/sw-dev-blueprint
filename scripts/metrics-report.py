@@ -59,6 +59,7 @@ from datetime import datetime
 from pathlib import Path
 
 import authorship
+import role_exceptions
 
 COLS = [
     "milestone", "date", "feature", "gate_hours", "selftest_count",
@@ -66,7 +67,7 @@ COLS = [
     "retry_runs", "human_edits", "post_success_fixes", "legacy_regressions",
     "coded_independent", "coded_guided", "coded_supplied",
 ]
-PIPELINE_ROLES = {"em", "coder", "tpm", "pipeline"}
+PIPELINE_ROLES = role_exceptions.CODE_ROLES   # any other role changing the code did it by hand
 METRICS_REL = Path(".measurement") / "metrics.tsv"
 RE_FEATURE = re.compile(r"\[(?:success\] spec|refreeze) v(\d+)")
 RE_RUN_ROW = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\t(?:start run=\S+ spec=\S+[ -~]{0,200}"
@@ -182,7 +183,7 @@ def previous_spec(root: Path, milestone: str) -> int | None:
     owns the runs of every freeze after it, not only of its last freeze."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^"):
         return None
-    prev = first_match(root, f"{milestone}^", r"^\[success\] spec v", last=True)
+    prev = first_match(root, [f"{milestone}^"], r"^\[success\] spec v", last=True)
     found = RE_FEATURE.search(sh(root, "git", "log", "-1", "--format=%s", prev)) if prev else None
     return int(found.group(1)) if found else None
 
@@ -317,24 +318,22 @@ def build_paths(root: Path) -> list[str]:
     return ["src/"]
 
 
-def first_match(root: Path, rev_range: str, pattern: str, last: bool) -> str:
-    """SHA of the newest (last=True) or oldest commit in rev_range whose
+def first_match(root: Path, revs: list[str], pattern: str, last: bool) -> str:
+    """SHA of the newest (last=True) or oldest commit in revs whose
     subject matches the extended regex pattern, or ""."""
     shas = sh(root, "git", "log", "--format=%H", "-E", f"--grep={pattern}",
-              rev_range).split()
+              *revs).split()
     if not shas:
         return ""
     return shas[0] if last else shas[-1]
 
 
-def hand_commit_details(root: Path, rev_range: str) -> list[dict[str, str]]:
-    """Non-merge commits in rev_range that change the build lane and were not
+def hand_commit_details(root: Path, *revs: str) -> list[dict[str, str]]:
+    """Non-merge commits in revs that change the build lane and were not
     made by a pipeline role (D-211). Returns sha, subject, and role."""
-    if not rev_range:
-        return []
     out = sh(root, "git", "log", "--no-merges",
              "--format=%h%x1f%s%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)",
-             rev_range, "--", *build_paths(root))
+             *revs, "--", *build_paths(root))
     commits: list[dict[str, str]] = []
     for line in out.splitlines():
         parts = line.split("\x1f")
@@ -352,21 +351,35 @@ def hand_commit_details(root: Path, rev_range: str) -> list[dict[str, str]]:
     return commits
 
 
-def hand_commits(root: Path, rev_range: str) -> int:
-    """Non-merge commits in rev_range that change the build lane and were not
+def hand_commits(root: Path, *revs: str) -> int:
+    """Non-merge commits in revs that change the build lane and were not
     made by a pipeline role (D-211). Role comes from the D-174 trailer; a
     commit without one was made by hand."""
-    return len(hand_commit_details(root, rev_range))
+    return len(hand_commit_details(root, *revs))
+
+
+def own_revs(root: Path, milestone: str) -> list[str]:
+    """What `git log` takes to list the commits of this milestone alone: not
+    those of any earlier success, on whichever branch it was built. The newest
+    earlier success alone let a merged branch count twice (D-320)."""
+    if not sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^"):
+        return [milestone]
+    earlier = sh(root, "git", "log", "--format=%H", "-E", r"--grep=^\[success\] spec v", f"{milestone}^").split()
+    return [milestone, *(f"^{sha}" for sha in earlier)]
+
+
+def build_revs(root: Path, milestone: str, start: str) -> list[str]:
+    """own_revs from the first freeze on; the whole range when there was none."""
+    return [*own_revs(root, milestone), f"^{start}"] if start else [milestone]
 
 
 def milestone_window(root: Path, milestone: str) -> tuple[str, str]:
     """Return (prev_success_sha, first_refreeze_sha) for `milestone`."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
         return "", ""
-    prev = first_match(root, f"{milestone}^", r"^\[success\] spec v", last=True) \
+    prev = first_match(root, [f"{milestone}^"], r"^\[success\] spec v", last=True) \
         if sh(root, "git", "rev-parse", "--verify", "--quiet", f"{milestone}^") else ""
-    window = f"{prev}..{milestone}" if prev else milestone
-    start = first_match(root, window, r"^\[refreeze v", last=False)
+    start = first_match(root, own_revs(root, milestone), r"^\[refreeze v", last=False)
     return prev, start
 
 
@@ -378,9 +391,61 @@ def intervention_counts(root: Path, milestone: str) -> tuple[str, str]:
     prev, start = milestone_window(root, milestone)
     if not start:
         return "0", ("0" if prev else "")
-    edits = hand_commits(root, f"{start}..{milestone}")
-    fixes = str(hand_commits(root, f"{prev}..{start}^")) if prev else ""
+    edits = hand_commits(root, *build_revs(root, milestone, start))
+    fixes = str(hand_commits(root, f"{start}^", *own_revs(root, milestone)[1:])) if prev else ""
     return str(edits), fixes
+
+
+def roles_used(root: Path, revs: list[str]) -> dict[str, list[str]]:
+    """The models each role's commits name. "human" is what the broker writes
+    when nobody told it which model held the seat, so it proves no person."""
+    found: dict[str, set[str]] = {}
+    out = sh(root, "git", "log", "--no-merges", "--format=%(trailers:key=Swbp-Role,valueonly,separator=%x2c)"
+             "%x1f%(trailers:key=Swbp-Model,valueonly,separator=%x2c)", *revs)
+    for line in out.splitlines():
+        role, _, model = line.partition("\x1f")
+        if role.strip() and role.strip() != "pipeline":
+            found.setdefault(role.strip(), set()).add("" if model.strip() == "human" else model.strip())
+    return {role: sorted(models - {""}) + (["model not recorded"] if "" in models else [])
+            for role, models in sorted(found.items())}
+
+
+def acceptance_checks(root: Path, milestone: str, spec: int | None) -> dict[str, object]:
+    """What accepted each file, from the ledger the milestone committed (D-321)."""
+    text = sh(root, "git", "show", f"{milestone}:{role_exceptions.LEDGER}")
+    try:
+        tasks = json.loads(text)["specs"][str(spec)]["tasks"].values()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {"tasks": None, "tests_run": None, "smoke_only": [], "not_recorded": []}
+    rows = [(task["file"], task.get("accepted_by")) for task in tasks]
+    return {"tasks": len(rows), "tests_run": sum(by["tests"] for _, by in rows if by),
+            "smoke_only": sorted(file for file, by in rows if by and not by["tests"]),
+            "not_recorded": sorted(file for file, by in rows if not by)}
+
+
+def model_usage(meas_dir: Path, since: str) -> list[dict[str, object]]:
+    """Calls, tokens and minutes per role and model since the first freeze."""
+    path = meas_dir / "llm-telemetry.jsonl"
+    if not path.is_file() or not since:
+        return []
+    start, found = datetime.fromisoformat(since), {}
+    for call in map(json.loads, call_rows(path.read_text())):
+        if datetime.fromisoformat(call["ts"].replace("Z", "+00:00")) >= start:
+            key = (call["role"], call.get("model") or call.get("requested_model") or "not recorded")
+            row = found.setdefault(key, {"role": key[0], "model": key[1], "calls": 0, "tokens": 0,
+                                         "calls_without_tokens": 0, "minutes": 0.0})
+            row["calls"] += 1
+            row["tokens"] += call.get("total_tokens", 0)
+            row["calls_without_tokens"] += "total_tokens" not in call
+            row["minutes"] += call.get("latency_ms", 0) / 60000
+    return [{**row, "minutes": round(row["minutes"], 1)} for _, row in sorted(found.items())]
+
+
+def exceptions_of(root: Path, first: int, spec: int | None) -> list[dict]:
+    """What was approved for the milestone, written after the success before it,
+    and the breaches found since that name its spec."""
+    return [row for row in role_exceptions.records(root) if spec is not None and (
+        row["spec"] == spec if row["found_late"] else first <= row["after"] < spec)]
 
 
 def legacy_regressions(meas_dir: Path, feature: str) -> str:
@@ -431,8 +496,7 @@ def _accepted_tasks_for_spec(
         subject = sh(root, "git", "log", "-1", "--format=%s", milestone)
         if RE_SUCCESS_SUBJECT.match(subject):
             milestone_succeeded = True
-            rev_range = f"{start}..{milestone}" if start else milestone
-            subjects = sh(root, "git", "log", "--no-merges", "--format=%s", rev_range)
+            subjects = sh(root, "git", "log", "--no-merges", "--format=%s", *build_revs(root, milestone, start))
             for subj in subjects.splitlines():
                 m = RE_TASK_COMMIT.match(subj.strip())
                 if m:
@@ -463,8 +527,7 @@ def first_attempt_stats(
                 attempts_by_task.setdefault(task_id, set()).add((rev, attempt))
 
     if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
-        rev_range = f"{start}..{milestone}" if start else milestone
-        subjects = sh(root, "git", "log", "--no-merges", "--format=%s", rev_range)
+        subjects = sh(root, "git", "log", "--no-merges", "--format=%s", *build_revs(root, milestone, start))
         for subj in subjects.splitlines():
             m = RE_TASK_COMMIT.match(subj.strip())
             if m:
@@ -490,10 +553,14 @@ def first_attempt_stats(
 
 
 def coding_stats(root: Path, milestone: str, accepted: set[str] | None = None) -> dict[str, object]:
-    """Who wrote each file since the previous success (D-289)."""
+    """Where the code of each file of this milestone came from (D-289, D-320)."""
     prev, start = milestone_window(root, milestone)
-    base = prev or start
-    return authorship.summary(authorship.files_written(root, f"{base}..{milestone}") if base else [], accepted)
+    if not (prev or start):
+        return authorship.summary([], accepted)
+    revs = own_revs(root, milestone) if prev else build_revs(root, milestone, start)
+    files = authorship.files_written(root, *revs)
+    direct = hand_commit_details(root, *build_revs(root, milestone, start)) if start else []
+    return authorship.summary(files + authorship.direct_files(root, direct, build_paths(root)), accepted)
 
 
 def em_intervention_stats(
@@ -713,11 +780,11 @@ def tpm_corrective_stats(root: Path, milestone: str, prev: str) -> dict[str, obj
             "classified_commits": [],
             "corrective_commits": [],
         }
-    window = f"{prev}..{milestone}" if prev else milestone
     out = sh(
         root, "git", "log", "--reverse", "--no-merges",
         "--format=%h%x1f%s%x1f%(trailers:key=Swbp-Refreeze-Kind,valueonly,separator=%x2c)%x1f%b%x1e",
-        "-E", r"--grep=^\[refreeze v", window,
+        "-E", r"--grep=^\[refreeze v",
+        *(own_revs(root, milestone) if prev else [milestone]),
     )
     classified: list[dict[str, str]] = []
     by_kind = {k: 0 for k in REFREEZE_KINDS}
@@ -907,14 +974,26 @@ def compute_assessment(
     else:
         escaped_total = drift_count + (legacy_reg_count or 0) + flakes
 
-    manual_commits = hand_commit_details(root, f"{start}..{milestone}") if start else []
-    reopened_commits = hand_commit_details(root, f"{prev}..{start}^") if (prev and start) else None
+    manual_commits = hand_commit_details(root, *build_revs(root, milestone, start)) if start else []
+    reopened_commits = (
+        hand_commit_details(root, f"{start}^", *own_revs(root, milestone)[1:]) if (prev and start) else None)
+
+    began = sh(root, "git", "show", "-s", "--format=%cI", start) if start else ""
+    ended = sh(root, "git", "show", "-s", "--format=%cI", milestone) if full_sha else ""
 
     return {
         "milestone": short,
         "milestone_sha": full_sha,
         "date": date,
         "feature": f"v{feature}" if feature else "",
+        "roles": roles_used(root, own_revs(root, milestone)) if full_sha else {},
+        "acceptance_checks": acceptance_checks(root, milestone, spec),
+        "exceptions": exceptions_of(root, previous_spec(root, milestone) or 0, spec),
+        "model_usage": model_usage(meas_dir, began),
+        "duration": {
+            "minutes_from_first_freeze": round((datetime.fromisoformat(ended) - datetime.fromisoformat(began))
+                                               .total_seconds() / 60, 1) if began and ended else None,
+            "minutes_building": round(sum(int(run["elapsed"]) for run in runs) / 60, 1) if runs else None},
         # Every accepted task, whoever wrote the code: how well the pipeline runs.
         "first_attempt_acceptance": acceptance,
         # What the coder itself can do is only in "independent" and "guided".
@@ -1088,6 +1167,98 @@ def evidence_block(row: dict[str, str]) -> str:
     )
 
 
+def closing_report(a: dict, late: list[dict]) -> str:
+    """The milestone for the CEO, from its assessment (D-322). `late` holds the
+    exceptions as recorded now, since a breach may be found afterwards.
+    Files, attempts and tasks are named as such; what is unknown says so."""
+    def many(n: int, one: str) -> str:
+        return f"{n} {one}{'' if n == 1 else 's'}"
+
+    coding, tests, runs = a["coding"], a["acceptance_checks"], a["runs"]
+    files, tasks = coding["files"], a["first_attempt_acceptance"]
+    kinds = {kind: [f["file"] for f in files if f["class"] == kind] for kind in authorship.CLASSES}
+    direct, supplied = kinds["direct"], kinds["supplied"]
+    allowed = {(row["kind"], file) for row in late if row["approved"].strip() and not row["found_late"]
+               for file in row["files"]}
+    out = [f"MILESTONE {a['feature'] or a['milestone']}", "", "Who did the work"]
+    out += [f"  {role}: {', '.join(models)}" for role, models in a["roles"].items()] or ["  not recorded"]
+    out += ["", f"Where the code came from ({many(len(files), 'file')}; matched by text, an indication and not proof)"]
+    for kind, means in (("independent", "the coder's own"), ("guided", "part of it was in the instructions"),
+                        ("supplied", "most of it was in the instructions, so not the coder's work"),
+                        ("prototype", "copied from a design you approved"), ("direct", "written outside the coder"),
+                        ("unmeasured", "too little evidence to say")):
+        if kinds[kind]:
+            out.append(f"  {len(kinds[kind])} {kind}: {means}")
+    for model, rates in coding["by_model"].items():
+        out.append(f"  {model}, right the first time: " + ", ".join(
+            f"{r['first_attempt_accepted']} of {many(r['files'], kind + ' file')}"
+            for kind, r in rates.items() if r["files"]))
+    out += ["", "Attempts",
+            f"  {tasks['first_attempt_passed']} of {many(tasks['tasks_total'], 'task')} accepted on the first attempt",
+            f"  milestone finished in {many(runs['total'], 'build run')}, {runs['stopped']} stopped"
+            if runs["total"] else "  build runs: not recorded"]
+    out += [f"    stopped, {stop['class']}: {stop['reason'] or 'no reason recorded'}" for stop in runs["stops"]]
+    out += ["", "Tests"]
+    if tests["tasks"] is None:
+        out.append("  not recorded")
+    else:
+        proven = tests["tasks"] - len(tests["not_recorded"])
+        if proven:
+            out.append(f"  {many(tests['tests_run'], 'mapped test')} ran and passed for {many(proven, 'task')}")
+        if tests["smoke_only"]:
+            out.append(f"  accepted by a smoke check alone: {', '.join(tests['smoke_only'])}")
+        if tests["not_recorded"]:
+            out.append(f"  what accepted {many(len(tests['not_recorded']), 'task')} is not recorded")
+    escaped, full = a["escaped_task_defects"], a["full_suite_only_regressions"]
+    if escaped["accepted_verdict_flakes"]:
+        out.append(f"  {escaped['accepted_verdict_flakes']} accepted although it failed once and then passed")
+    out.append("  older tests: " + (f"not run properly: {full['legacy_run_problem']}" if full["legacy_run_problem"]
+                                    else "not run in this build" if full["legacy_regressions"] is None
+                                    else f"{len(full['legacy_regressions'])} newly failing"))
+    out += ["", "Departures from the method"]
+    departures = []
+    for kind, names, what in (("direct-change", direct, "code written outside the coder"),
+                              ("supplied-code", supplied, "the instructions held the code")):
+        for yes, note in ((True, "you approved it"), (False, "NO APPROVAL RECORDED")):
+            mine = sorted(name for name in names if ((kind, name) in allowed) is yes)
+            if mine:
+                departures.append(f"  {what}, {note}: {', '.join(mine)}")
+    departures += [f"  {'FOUND AFTERWARDS' if row['found_late'] else 'approved'}: {row['kind']}, "
+                   f"{', '.join(row['files']) or 'the whole milestone'}, by {row['by']}. {row['why']}"
+                   + (f" Your words: \"{row['approved']}\"" if row["approved"] else "") for row in late]
+    out += departures or ["  none recorded"]
+    out += ["", "Time and model use"]
+    spent = a["duration"]
+    for key, words in (("minutes_from_first_freeze", "from first freeze to finish"),
+                       ("minutes_building", "of build runs")):
+        out.append(f"  {spent[key]:g} minutes {words}" if spent[key] is not None else f"  minutes {words}: not recorded")
+    for row in a["model_usage"]:
+        missing = f" ({row['calls_without_tokens']} without a token count)" if row["calls_without_tokens"] else ""
+        out.append(f"  {row['role']}, {row['model']}: {many(row['calls'], 'call')}, {row['tokens']:,} tokens, "
+                   f"{row['minutes']:g} minutes{missing}")
+    if not a["model_usage"]:
+        out.append("  model calls: not recorded")
+    out.append("  the supervisor's own time and tokens are not measured here")
+    return "\n".join(out) + "\n"
+
+
+def print_closing(root: Path, assessment: dict) -> None:
+    """Report only: a fault here never fails a build that passed."""
+    try:
+        spec = str(assessment.get("feature") or "").lstrip("v")
+        saved = assessment["exceptions"]
+        since = [row for row in role_exceptions.records(root)
+                 if row["found_late"] and str(row["spec"]) == spec and row not in saved]
+        text = closing_report(assessment, saved + since)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"closing report: cannot be written from this record ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return
+    print("\n" + text, end="")
+    out = root / ".measurement" / (f"closing-v{spec}.txt" if spec else "closing.txt")
+    if not out.is_symlink():
+        out.write_text(text)
+
+
 def upgrade_header(path: Path) -> None:
     """A metrics.tsv written before columns were appended (D-211) gets the
     current header, its old rows padded with empty fields — never reordered,
@@ -1148,6 +1319,8 @@ def main(argv: list[str] | None = None) -> int:
         "--assessment", action="store_true",
         help="print the milestone effectiveness assessment as JSON without writing files",
     )
+    parser.add_argument("--closing", action="store_true",
+                        help="print the saved closing report of --feature, with what was disclosed since")
     parser.add_argument("--runs", action="store_true",
                         help="list every recorded run and why it stopped, and write nothing")
     parser.add_argument("--merge-runs", type=Path, metavar="COUNTERS",
@@ -1167,6 +1340,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"assessment: {exc}", file=sys.stderr)
             return 1
         print(f"assessment: imported {imported.relative_to(args.root)}")
+        print_closing(args.root, json.loads(imported.read_text()))
+        return 0
+
+    if args.closing:
+        feature = args.feature.lstrip("vV") or str(role_exceptions.finished(args.root) or "")
+        saved = args.root / ".measurement" / f"assessment-v{feature}.json"
+        print_closing(args.root, json.loads(saved.read_text()) if saved.is_file()
+                      else compute_assessment(args.root, args.milestone, args.feature))
         return 0
 
     counters = args.root / ".measurement" / "counters"
@@ -1202,6 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
     assessment = compute_assessment(args.root, args.milestone, args.feature)
     assess_path = write_assessment(args.root / ".measurement", assessment)
     print(f"assessment: wrote {assess_path.relative_to(args.root)}")
+    print_closing(args.root, assessment)
     return 0
 
 

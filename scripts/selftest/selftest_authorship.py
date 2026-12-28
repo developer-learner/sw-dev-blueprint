@@ -36,6 +36,11 @@ def put(repo, text, path=STORE):
     run(repo, "add", "-A")
 
 
+def freeze_design(repo, text):
+    put(repo, text, "scripts/.approved/prototype/store.js")
+    run(repo, "commit", "-qm", "the design")
+
+
 def attempt(repo, brief, after, n=1, evidence=True):
     before = (repo / STORE).read_text()
     if evidence:
@@ -71,9 +76,59 @@ def test_code_the_coder_was_only_shown_is_not_supplied(repo):
     assert written(repo)["independent"]["files"] == 1
 
 
-def test_an_approved_prototype_is_supplied_code(repo):
-    attempt(repo, f"\n### prototype (prototype/store.js) — the reference\n```\n{CODE}\n```\nMatch it.", AFTER)
+PROTO = f"\n### prototype (prototype/store.js) — the reference\n```\n{CODE}\n```\n"
+
+
+def test_an_approved_design_is_reproduced_not_supplied(repo):
+    freeze_design(repo, "// design\n" + CODE)
+    attempt(repo, PROTO + "Match it.", AFTER)
+    found = written(repo)
+    assert found["prototype"]["files"] == 1 and found["supplied"]["files"] == 0
+    assert (found["files"][0]["given_lines"], found["files"][0]["prototype_lines"]) == (0, 3)
+
+
+def test_code_under_a_prototype_heading_must_be_the_frozen_design(repo):
+    """The heading alone excuses nothing."""
+    freeze_design(repo, "// another design\n")
+    attempt(repo, PROTO + "Match it.", AFTER)
     assert written(repo)["supplied"]["files"] == 1
+
+
+def test_a_brief_that_repeats_the_design_supplies_it(repo):
+    freeze_design(repo, CODE)
+    attempt(repo, PROTO + "Replace by:\n" + CODE, AFTER)
+    assert written(repo)["supplied"]["files"] == 1
+
+
+def retry_text(diff, reason="no time"):
+    """The retry text as orchestrate.sh's task_attempt_brief writes it."""
+    return (f"Save the time.\n\nWrite EXACTLY one file: {STORE} — the gate rejects any other change.\n\n"
+            f"The previous attempt failed with: {reason}.\n\nThat attempt changed the file like this (unified diff) "
+            f"— do not repeat a change that did not fix the failure:\n{diff} Fix the cause, do not just retry the "
+            "same content.")
+
+
+def test_the_coders_own_earlier_attempt_is_not_supplied(repo):
+    partial = AFTER.replace("  return kept;\n", "  return task;\n")
+    attempt(repo, "Save the time.", partial)
+    own = run(repo, "show", "--format=", "HEAD", "--", STORE)
+    attempt(repo, retry_text(own, "lint: " + CODE.splitlines()[0]), AFTER, n=2)
+    found = written(repo)
+    assert found["independent"] == {"files": 1, "first_attempt_accepted": 0, "rate": 0.0}
+    assert found["files"][0]["given_lines"] == 0
+
+
+def test_a_revised_brief_that_adds_the_answer_supplies_it(repo):
+    attempt(repo, "Save the time.", BEFORE.replace("return task", "return [task]"))
+    own = run(repo, "show", "--format=", "HEAD", "--", STORE)
+    attempt(repo, retry_text(own).replace("Save the time.", "Use:\n" + CODE), AFTER, n=2)
+    assert written(repo)["supplied"]["files"] == 1
+
+
+def test_the_retry_text_read_here_is_the_one_the_build_writes():
+    shell = (SCRIPTS / "orchestrate.sh").read_text()
+    for phrase in (authorship.RIDER, authorship.RETRY, authorship.OWN_DIFF, authorship.DIFF_END):
+        assert phrase in shell
 
 
 def test_a_second_attempt_is_not_a_first_attempt_success(repo):
@@ -94,6 +149,90 @@ def test_without_a_prompt_or_a_new_line_nothing_is_claimed(repo):
     assert written(repo)["unmeasured"]["files"] == 1
     attempt(repo, "Remove it.", BEFORE)
     assert written(repo)["independent"]["files"] == 0
+
+
+def meta(repo, model, n=1):
+    put(repo, f"role=coder\nmodel={model}\n", f".swbp-evidence/r/T1-a{n}/meta.txt")
+
+
+def test_models_are_measured_apart(repo):
+    meta(repo, "small")
+    attempt(repo, "Save the time.", AFTER)
+    found = authorship.files_written(repo, "main~1..main", seen=set())
+    put(repo, "x\n", "other.txt")
+    run(repo, "commit", "-qm", "[success] spec v2")
+    meta(repo, "large", n=3)
+    attempt(repo, "Say it.", AFTER + "// a second change to the file\n", n=3)
+    found += authorship.files_written(repo, "main~1..main", seen=set())
+    models = authorship.summary(found)["by_model"]
+    assert {name: row["independent"]["files"] for name, row in models.items()} == {"small": 1, "large": 1}
+
+
+def test_two_models_on_one_file_are_neither_ones_result(repo):
+    meta(repo, "small")
+    attempt(repo, "Save the time.", BEFORE.replace("return task", "return [task]"))
+    meta(repo, "large", n=2)
+    attempt(repo, retry_text(""), AFTER, n=2)
+    assert list(written(repo)["by_model"]) == ["small + large"]
+
+
+def test_a_missing_prompt_is_never_filled_in_by_a_later_one(repo):
+    attempt(repo, "", BEFORE.replace("return task", "return [task]"), evidence=False)
+    attempt(repo, retry_text(""), AFTER, n=2)
+    assert written(repo)["files"][0]["why"] == "a prompt was not kept"
+
+
+def call(repo, brief, after, call_id):
+    attempt(repo, brief, after)
+    run(repo, "commit", "-q", "--amend", "-m", f"[task T1] attempt 1\n\nSwbp-Call-Id: {call_id}")
+
+
+def test_the_same_call_on_two_branches_counts_once(repo):
+    base = run(repo, "rev-parse", "HEAD").strip()
+    call(repo, "Save the time.", AFTER, "c1")
+    run(repo, "checkout", "-q", "-b", "other", base)
+    put(repo, "x\n", "other.txt")
+    run(repo, "commit", "-qm", "elsewhere")
+    call(repo, "Save the time.", AFTER, "c1")
+    seen = set()
+    counted = [len(authorship.files_written(repo, f"{base}..{branch}", seen=seen)) for branch in ("main", "other")]
+    assert counted == [1, 0]
+
+
+def test_a_merged_branch_is_not_counted_again(repo):
+    """Everything v183 and later: two milestones built side by side, then merged."""
+    report = [sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(repo), "--assessment"]
+    run(repo, "checkout", "-q", "-b", "side")
+    put(repo, "1\n", "scripts/.approved/VERSION")
+    run(repo, "commit", "-qm", "[refreeze v2] side")
+    call(repo, "Save the time.", AFTER, "c1")
+    run(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v2")
+    run(repo, "checkout", "-q", "main")
+    put(repo, "x\n", "other.txt")
+    run(repo, "commit", "-qm", "[refreeze v3] main")
+    run(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v3")
+    run(repo, "merge", "-q", "side", "-m", "merge")
+    put(repo, "y\n", "other.txt")
+    run(repo, "commit", "-qm", "[refreeze v4] next")
+    run(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v4")
+    found = json.loads(run_out(report))
+    assert found["coding"]["files"] == [] and found["first_attempt_acceptance"]["tasks_total"] == 0
+
+
+def run_out(command):
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+
+def test_a_file_changed_by_hand_is_a_direct_intervention(repo):
+    put(repo, "x\n", "other.txt")
+    run(repo, "commit", "-qm", "[refreeze v2] start")
+    put(repo, AFTER)
+    run(repo, "commit", "-qm", "fix it by hand")
+    run(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v2")
+    found = json.loads(run_out([sys.executable, str(SCRIPTS / "metrics-report.py"), "--root", str(repo),
+                                "--assessment"]))["coding"]
+    assert found["direct"] == {"files": 1, "first_attempt_accepted": 0, "rate": None}
+    assert found["by_model"] == {} and found["files"][0]["new_lines"] == 3
 
 
 def test_a_milestone_reports_the_three_apart(released):  # noqa: F811

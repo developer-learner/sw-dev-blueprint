@@ -643,6 +643,12 @@ if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$INSTRUCTIONS" ]; then
     || { record_catch instruction-checks; reject "staged instructions would be ignored or cannot be satisfied (D-270/D-271/D-272/D-276) — each line above names the text and the accepted form"; }
 fi
 
+# --- D-319: the coder writes the code -----------------------------------------
+# Most briefs of 2026-09 to 2026-12 held the finished code, so the build measured
+# copying. PRD, ERD, delta, contracts and every brief are read. Runs in --diff mode.
+python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \
+  || { record_catch finished-code; reject "staged instructions carry finished code (D-319) — each line above names the text"; }
+
 # --- Item 1: every changed test function must carry an owning-file pin ---
 # testchat v99: the AC-161 oracle was a genuinely NEW test riding no
 # test_mapping pin — the file-granular milestone slice emptied its task and

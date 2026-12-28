@@ -371,9 +371,14 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     RUN="$1"; valid_run "$RUN"
     WS="$(record_get "$RUN" vm_path)"
     pull_telemetry "$WS"
+    # D-321: the failed replies and the escalations are the evidence of why it
+    # failed. They stay in the VM; only the clone goes.
+    KEPT="$(dirname "$(dirname "$WS")")/failures/$RUN"
+    vm_sh "mkdir -p $(q "$KEPT") && cd $(q "$WS") && for d in .coder-archive .em-archive .pipeline-state/escalations; do if [ -d \"\$d\" ] && [ ! -L \"\$d\" ]; then mv \"\$d\" $(q "$KEPT")/ || exit 1; fi; done" \
+      || die "run $RUN: its failure evidence could not be set aside; nothing was deleted"
     vm_sh "rm -rf $(q "$(dirname "$WS")")"
     sed -i.bak "s/^state=.*/state=discarded/" "$RECORDS/$RUN" && rm -f "$RECORDS/$RUN.bak"
-    echo "run $RUN discarded (VM clone removed; host untouched)"
+    echo "run $RUN discarded (VM clone removed; host untouched; failed attempts kept in the VM at $KEPT)"
     ;;
 
   *) usage ;;

@@ -148,6 +148,21 @@ def accepted_digest(state, task):
     return None
 
 
+def accepted_by(state: Path, task: dict) -> dict:
+    """What accepted the task's file (D-321). A success needs proof that every
+    test of the task ran and passed, or that its smoke check did."""
+    path = state / (task["id"] + ".accepted")
+    try:
+        found = json.loads(path.read_text())
+        tests, smoke = found["tests"], found["smoke"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise LedgerError(f"task {task['id']} has no record that its checks ran") from exc
+    if type(tests) is not int or type(smoke) is not bool or tests != len(task.get("tests", [])) or not (tests or smoke):
+        raise LedgerError(f"task {task['id']}: {tests} of {len(task.get('tests', []))} test(s) ran"
+                          f"{'' if smoke else ' and no smoke check'}; refusing success record")
+    return {"tests": tests, "smoke": smoke}
+
+
 def reusable(args: argparse.Namespace) -> None:
     """Schedule acceptance again only when both task and output still match.
     --any-entry (D-264) drops the plan-entry match: a re-plan that rewords a
@@ -291,6 +306,7 @@ def record(args):
             "file": task["file"],
             "file_sha256": digest,
             "fingerprint": expected_fingerprint,
+            "accepted_by": accepted_by(args.task_state, task),
         }
     ledger["specs"][str(args.spec_version)] = {"tasks": records}
     newest = sorted(ledger["specs"], key=int, reverse=True)[:MAX_SPECS]
@@ -319,7 +335,9 @@ def matching_record(task, ledger):
             and record["fingerprint"] == fingerprint
             and record["file_sha256"] == output_hash
         ):
-            return fingerprint, output_hash
+            # Rows from before D-321 were accepted by the checks in their entry.
+            return fingerprint, output_hash, record.get("accepted_by") or {
+                "tests": len(task.get("tests", [])), "smoke": not task.get("tests")}
     return None
 
 
@@ -343,7 +361,8 @@ def restore(args):
         if matched is not None:
             matches.append((task["id"], *matched))
     args.task_state.mkdir(parents=True, exist_ok=True)
-    for task_id, fingerprint, digest in matches:
+    for task_id, fingerprint, digest, accepted in matches:
+        (args.task_state / f"{task_id}.accepted").write_text(json.dumps(accepted) + "\n")
         (args.task_state / f"{task_id}.fp").write_text(f"{fingerprint}\n")
         (args.task_state / f"{task_id}.sha256").write_text(f"{digest}\n")
         (args.task_state / f"{task_id}.status").write_text("done\n")

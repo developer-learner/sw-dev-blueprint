@@ -11,7 +11,7 @@ scripts/orchestrate.sh	bash "$PLANE_DIR/scripts/phase-gate.sh" manifest HEAD	:	a
 scripts/orchestrate.sh	         die "task lane/integrity gate failed ($file) — hard halt (D-15/D-22)"; }	         true; }	a coder writing outside its file is accepted
 scripts/orchestrate.sh	            task_catch="lint-changed"	            pass=1	a lint fault is accepted
 scripts/orchestrate.sh	[ "$pass" = "1" ] && module_gate "$file"	:	a missing export is accepted
-scripts/orchestrate.sh	      [ "$TESTS_RC" -eq 0 ] || { pass=0; }	      :	failing tests accept the file
+scripts/orchestrate.sh	tests_ran=${#mapped[@]}; else pass=0; fi	tests_ran=${#mapped[@]}; else tests_ran=${#mapped[@]}; fi	failing tests accept the file
 scripts/orchestrate.sh	[ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"	:	a file that changed while tested is accepted
 scripts/orchestrate.sh	      if [ "$TESTS_RC" -eq 0 ]; then iso_pass=$((iso_pass + 1))	      if true; then iso_pass=$((iso_pass + 1))	a test failing alone counts as a flake
 scripts/orchestrate.sh	FAILING="$saved_failing"; FAIL_DETAIL="$saved_detail"; TESTS_RC=1	FAILING="$saved_failing"; FAIL_DETAIL="$saved_detail"; TESTS_RC=0	a red verdict turns green after triage

@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Finds finished code in instructions (D-319).
+
+The supervisor says what must be true; the coder writes the code (D-221). That
+rule was prose, and most briefs of 2026-09 to 2026-12 broke it. This counts the
+*statements* a text carries: assignments, returns, branches, calls that stand
+alone, style rules, page elements. It does not look for wording or for code
+fences, so code in a sentence, on one line or in a table cell counts the same.
+
+Not statements, and always welcome in a brief: names, paths and signatures,
+interfaces and data shapes, input and output examples, queries, commands, and
+any line the file already holds (an anchor that says where to work).
+
+It cannot judge everything. Prose that dictates each step passes, and so does an
+answer below the limit, or one hidden in a test or an approved design. What gets
+through is measured after the build (authorship.py). The limit is set from past
+briefs; docs/PROVENANCE.md has the figures.
+
+  finished_code.py TEXT [--current SOURCE]     judge one brief before a freeze
+  finished_code.py --replay APP [--spec 218-223]
+      judge the briefs an app's coder was really given, read from its history,
+      beside what authorship.py measured for the same file. Changes nothing.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+BLOCK_LIMIT = 3    # code set out on its own lines
+TOTAL_LIMIT = 12   # with statements inside sentences, which also state rules
+
+_FENCE = re.compile(r"^\s*(```|~~~)")
+_INLINE = re.compile(r"`+([^`]+)`+")
+_COMMENT = re.compile(r"^\s*(?://|#(?!\w[\w-]*[\s.:{\[>,]|\[)|/\*|\*(?:\s|/|$)|<!--)")
+_CONTROL = r"(?:if|for|while|switch|elif|else|try|catch|except|finally|with|do)"
+_NAME = r"[A-Za-z_$][\w$]*(?:\??\.[\w$]+|\[[^\]]*\]|\([^()]*\))*"
+_CODEISH = re.compile(r"[()\[\]{}=.'\"`+*/<>!?_]|^\S+$")
+_EDIT_MARK = re.compile(r"^\s*(?:<{7} SEARCH|>{7} REPLACE)\s*$", re.M)
+_NOT_CODE = {"json", "jsonc", "text", "txt", "sh", "bash", "shell", "console", "http", "sql", "yaml", "toml",
+             "csv", "markdown", "md", "diagram", "mermaid"}
+
+_STATEMENT = [re.compile(p) for p in (
+    r"^(?:export\s+)?(?:const|let|var)\s+[\w$\[{][^=]*=(?![=>])\s*\S",
+    rf"^{_NAME}\s*(?::\s*[\w\[\], .|]+)?\s*(?:[-+*/|&?]{{1,2}})?=(?![=>])\s*\S",
+    r"^(?:await|yield|del|raise|throw|assert)\s+[\w$(\[]\S*[(.\[\w]",
+    rf"^(?:\}}\s*)?{_CONTROL}\s*\(.*\)?",
+    r"^(?:if|for|while|with|elif|async for|async with)\s+[^,]*[\w)\]'\"]:$",
+    r"^(?:try|else|finally|except\b[^,]*):$",
+)]
+_BRANCH = re.compile(r"^(?:if|for|while|with|elif|async for|async with|except)\s.+:$")
+_BODY = re.compile(r"(?:\)|=>|\belse|\btry|\bfinally)\s*\{(?=[^{}]*[;}])")
+_COPY = re.compile(r"(?:\b[\w'’-]+[,.:;]? ){4}")   # words for the page, not code
+_RETURN = re.compile(r"^return\b\s*(.*)$")
+_CALL = re.compile(rf"^(?:await\s+|void\s+)?{_NAME}\(.*$")
+_STYLE = re.compile(r"^-{0,2}[a-z][a-z-]*\s*:\s*[^\s:{}][^:{}]*$")
+_ELEMENT = re.compile(r"<(?!!)[a-zA-Z][\w-]*(?:\s+[\w:@-]+(?:=(?:\"[^\"]*\"|'[^']*'|\S+))?)*\s*/?>")
+_SIGNATURE = re.compile(
+    r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|function|class|interface|type|enum|struct|protocol|func)\b")
+_DATA = re.compile(r"^[\"'][^\"']*[\"']\s*:|^[\[\]{}(),;\s]*$")
+
+
+def _segments(line: str) -> list[tuple[str, bool]]:
+    """The line cut where a statement can end, outside quotes and brackets,
+    each piece with whether a `;` or a brace closed it."""
+    out, piece, depth, quote = [], "", 0, ""
+    for at, ch in enumerate(line):
+        if quote:
+            piece += ch
+            if ch == quote and line[at - 1] != "\\":
+                quote = ""
+            continue
+        if ch in "\"`" or (ch == "'" and not (at and line[at - 1].isalnum())):
+            quote = ch
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth = max(depth - 1, 0)
+        if ch in ";{}" and (depth == 0 or ch != ";"):
+            out.append((piece, True))
+            piece = ""
+        else:
+            piece += ch
+    out.append((piece, False))
+    return out
+
+
+def _is_statement(piece: str, closed: bool, code: bool, calls: bool) -> bool:
+    piece = piece.strip().rstrip(",")
+    if len(piece) < 4 or _SIGNATURE.match(piece) or _DATA.match(piece) or _COMMENT.match(piece):
+        return False
+    found = _RETURN.match(piece)
+    if found:
+        value = found[1].strip()
+        return bool(value) and (code or closed) and bool(_CODEISH.search(value)) and (
+            closed or not re.match(r"[a-z]+ [a-z]+ [a-z]+", value))
+    if code and _BRANCH.match(piece):
+        return True
+    if any(p.match(piece) for p in _STATEMENT):
+        # "x = 3" in a sentence is a value; in code it is a step.
+        return code or closed
+    if _CALL.match(piece) and piece.count("(") <= piece.count(")") and piece.endswith(")"):
+        return closed or calls
+    return closed and bool(_STYLE.match(piece))
+
+
+def _count(line: str, code: bool, calls: bool = False) -> int:
+    if _COMMENT.match(line):
+        return 0
+    elements = len(_ELEMENT.findall(line))
+    plain = _ELEMENT.sub(" ", line)
+    return elements + sum(_is_statement(piece, closed, code, calls) for piece, closed in _segments(plain))
+
+
+def measure(text: str, known: str = "") -> tuple[int, int]:
+    """(lines of finished code set out as code, statements in all) that `text`
+    adds to `known`, the file as it is now."""
+    have = {squeezed for line in known.splitlines() if (squeezed := "".join(line.split()))}
+
+    def held(piece: str) -> bool:
+        piece = "".join(piece.split())
+        return piece in have or (len(piece) > 11 and any(piece in old for old in have))
+
+    block = total = other = 0
+    anchored, fence, kind, before = False, "", "", ""
+    for line in text.splitlines():
+        mark = _FENCE.match(line)
+        if mark and (not fence or mark[1] == fence):
+            fence = "" if fence else mark[1]
+            kind = line.strip(" `~").lower() if fence else ""
+            continue
+        if not line.strip():
+            before = ""
+            continue
+        # Set out as code: fenced, or indented on its own under a blank line,
+        # a colon or another such line.
+        indented = bool(re.match(r"^(?: {4}|\t)", line)) and (
+            before in ("", "code") or bool(re.search(r"(?::|\b(?:with|by|is|add|insert))$", before)))
+        if fence and kind in _NOT_CODE:
+            continue
+        if fence or indented:
+            before = "code"
+            if held(line):
+                anchored = anchored or len("".join(line.split())) > 11
+                continue
+            # A call against the margin is an example of use; inside a body, a step.
+            found = _count(line, True, calls=line[0] in " \t")
+            block += found
+            other += not (found or not fence or _COMMENT.match(line) or _COPY.search(line)
+                          or _SIGNATURE.match(line.strip()))
+            total += found
+            continue
+        before = line.strip()
+        for span in _INLINE.findall(line):
+            if held(span):
+                anchored = anchored or len("".join(span.split())) > 11
+            else:
+                total += _count(span, True)
+        if not held(line):
+            found = _count(_INLINE.sub(" ", line), False)
+            total += found
+            # A whole line that is code needs no fence to be code.
+            block += found if _bare_code(line) else 0
+    # New lines beside a line the file holds say where they go: an edit.
+    return (block + other if anchored else block), total
+
+
+def _bare_code(line: str) -> bool:
+    """A line that is code without a fence, or holds a whole body in braces."""
+    line = line.strip()
+    return bool(_BODY.search(line)) or (
+        "`" not in line and (line[-1] in ";{}" or line.startswith(("<", "}"))))
+
+
+def finding(text: str, known: str = "") -> str:
+    """Why `text` may not go to a coder, or "" when it may."""
+    if _EDIT_MARK.search(text):
+        return "it is written as edit blocks, which is the coder's own answer"
+    block, total = measure(text, known)
+    if block >= BLOCK_LIMIT:
+        return f"it sets out {block} lines of finished code"
+    if total >= TOTAL_LIMIT:
+        return f"it carries {total} finished statements in its sentences"
+    return ""
+
+
+ADVICE = ("Say what must be true, the names and signatures, the data shapes and an example; the coder writes the "
+          "code (D-221, D-319). If the CEO agreed to hand over the code, record it first: swbp exception --kind supplied-code")
+
+
+def _sections(text: str) -> Iterator[tuple[str, str]]:
+    """(heading, body) for each heading of a document, fences respected."""
+    heading, body, fence = "the opening", [], ""
+    for line in text.splitlines():
+        mark = _FENCE.match(line)
+        if mark and (not fence or mark[1] == fence):
+            fence = "" if fence else mark[1]
+        if not fence and re.match(r"#{1,6}\s", line):
+            yield heading, "\n".join(body)
+            heading, body = line.lstrip("# ").strip(), []
+        else:
+            body.append(line)
+    yield heading, "\n".join(body)
+
+
+def document_errors(name: str, text: str, known: str) -> list[str]:
+    """Finished code in a requirements or architecture document. `known` holds
+    the frozen copy and the app's files: carried text is not judged again."""
+    return [f"{name}, \"{heading}\": {why}. {ADVICE}"
+            for heading, body in _sections(text) if (why := finding(body, known))]
+
+
+def contract_errors(contracts: dict, known: str) -> list[str]:
+    """Finished code inside a contract entry. Checks and maps are not entries."""
+    def texts(value: object) -> Iterator[str]:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+            yield "\n".join(value)
+        elif isinstance(value, (list, dict)):
+            for child in value.values() if isinstance(value, dict) else value:
+                yield from texts(child)
+
+    errors = []
+    for key, value in contracts.items():
+        if key in ("smoke_checks", "test_mapping", "files", "changed_files", "no_edit_files", "prototype_refs"):
+            continue
+        for text in texts(value):
+            # A string is set out as code when it has lines of its own.
+            why = finding(f"```\n{text}\n```" if "\n" in text else text, known)
+            if why:
+                errors.append(f"contracts.json, {key}: {why}. {ADVICE}")
+    return errors
+
+
+def brief_error(name: str, text: str, known: str, excepted: bool) -> str:
+    """One brief, whoever wrote it. An exception never hides that it was used."""
+    why = finding(text, known)
+    return "" if not why or excepted else f"{name}: {why}. {ADVICE}"
+
+
+def replay(app: Path, first: int, last: int) -> list[dict[str, object]]:
+    """The first-attempt brief of every recorded coder call, each once."""
+    import authorship
+
+    def show(ref: str) -> str:
+        return authorship.git(app, "show", ref)
+
+    def judge(sha: str) -> dict[str, object] | None:
+        task = authorship.RE_TASK.match(authorship.git(app, "log", "-1", "--format=%s", sha).strip())
+        version = show(f"{sha}:scripts/.approved/VERSION").strip()
+        if not task or int(task[2]) > 1 or not version.isdigit() or not first <= int(version) <= last:
+            return None
+        names = authorship.git(app, "show", "--name-only", "--format=", sha).splitlines()
+        code = [n for n in names if not n.startswith(authorship.EVIDENCE)]
+        prompt = next((show(f"{sha}:{n}") for n in names
+                       if n.startswith(authorship.EVIDENCE) and n.endswith("/prompt.txt")), "")
+        if len(code) != 1 or not prompt or authorship.RETRY in prompt:
+            return None
+        plan = json.loads(show(f"{sha}:tasks/plan.json") or "{}").get("tasks", [])
+        brief = next((t["brief"] for t in plan if t["id"] == task[1]), "")
+        before = show(f"{sha}^:{code[0]}")
+        told, _, design = authorship.told(prompt, code[0], before, lambda ref: show(f"{sha}:scripts/.approved/{ref}"))
+        added = authorship.added_lines(before, show(f"{sha}:{code[0]}"))
+        given = sum(line in told for line in added)
+        drawn = sum(line in design and line not in told for line in added)
+        return {"spec": int(version), "file": code[0], "brief": brief, "new_lines": len(added), "given_lines": given,
+                "measured": authorship.classify(len(added), given, drawn), "refused": finding(brief, before)}
+
+    shas = authorship.git(app, "log", "--all", "--no-merges", "-E", r"--grep=^\[task ", "--format=%H").split()
+    with ThreadPoolExecutor(8) as pool:
+        rows = [row for row in pool.map(judge, shas) if row and row["brief"]]
+    unique = {(row["file"], row["brief"]): row for row in rows}
+    return sorted(unique.values(), key=lambda row: (row["spec"], row["file"]))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("text", nargs="?", type=Path)
+    parser.add_argument("--current", type=Path, help="the source file as it is now")
+    parser.add_argument("--replay", type=Path, metavar="APP")
+    parser.add_argument("--spec", default="0-999999", metavar="FIRST-LAST")
+    args = parser.parse_args(argv)
+    if args.replay:
+        first, _, last = args.spec.partition("-")
+        rows = replay(args.replay, int(first), int(last or first))
+        for row in rows:
+            print(f"v{row['spec']} {row['file']}: {'REFUSED, ' + str(row['refused']) if row['refused'] else 'accepted'}"
+                  f" | measured {row['measured']}, {row['given_lines']} of {row['new_lines']} new lines were in the prompt")
+        for kind in sorted({str(row["measured"]) for row in rows}):
+            mine = [row for row in rows if row["measured"] == kind]
+            print(f"{kind}: {sum(bool(row['refused']) for row in mine)} of {len(mine)} refused")
+        return 0
+    if not args.text:
+        parser.error("name a text file, or --replay APP")
+    why = finding(args.text.read_text(), args.current.read_text() if args.current and args.current.is_file() else "")
+    print(f"REFUSED: {why}. {ADVICE}" if why else "accepted")
+    return 1 if why else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

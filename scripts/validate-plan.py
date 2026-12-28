@@ -93,6 +93,10 @@ Modes:
                                             D-261 refreeze gate: every verbatim
                                             coder brief fits MAX_BRIEF_CHARS;
                                             exit 0/1 naming each oversized brief.
+  validate-plan.py --check-finished-code INCOMING
+                                            D-319 refreeze gate: no staged
+                                            document or brief carries finished
+                                            code for the coder to copy
   validate-plan.py --check-instructions ERD CONTRACTS TESTS_DIR
                                             D-270..D-272 refreeze gate: every brief,
                                             dependency and repair note is in a form
@@ -888,6 +892,8 @@ def validate():
                 f"— split the task or tighten the brief (Rule 8)"
                 + hint
             )
+        elif finished := finished_brief_error(f"{where}: brief", f, t["brief"]):
+            errs.append(finished)
         for key in ("depends_on", "contracts", "tests"):
             if not isinstance(t[key], list) or not all(isinstance(x, str) for x in t[key]):
                 errs.append(f"{where}: {key} must be an array of strings")
@@ -3727,6 +3733,46 @@ def cmd_merge_subtree(prior_path, subtree_path, scope_path):
           f"version {merged['version']})")
 
 
+def finished_brief_error(name, file, brief):
+    """D-319: why this brief may not go to the coder, "" when it may. The one
+    question for a frozen brief, a plan the EM wrote and a revised brief."""
+    from finished_code import brief_error
+    from role_exceptions import approved_files
+
+    path = Path(file) if isinstance(file, str) else None
+    known = path.read_text(errors="replace") if path and path.is_file() else ""
+    return brief_error(name, brief, known, file in approved_files(Path("."), "supplied-code"))
+
+
+def cmd_check_finished_code(incoming):
+    """Refreeze gate (D-319): no staged document hands the coder finished code."""
+    from finished_code import contract_errors, document_errors
+
+    staged = Path(incoming)
+    contracts = {}
+    if (staged / "contracts.json").is_file():
+        contracts = load_json(staged / "contracts.json", "staged contracts")
+    standing = "\n".join(path.read_text(errors="replace") for name in ("PRD.md", "ERD.md", "contracts.json")
+                         if (path := APPROVED / name).is_file())
+    code = "\n".join(path.read_text(errors="replace") for tree in build_dir().split()
+                     for path in sorted(Path(tree).rglob("*"))
+                     if path.is_file() and path.suffix in {".py", ".js", ".mjs", ".html", ".css", ".sql", ".swift"})
+    known, errors = standing + "\n" + code, []
+    for name in ("PRD.md", "ERD.md", "ERD-DELTA.md"):
+        if not (staged / name).is_file():
+            continue
+        text = (staged / name).read_text()
+        for file, (task_id, brief) in sorted(_parse_brief_blocks(text).items()):
+            errors.append(finished_brief_error(f"{name}, brief {task_id} for {file}", file, brief))
+            text = text.replace(brief, "", 1)
+        errors += document_errors(name, text, known)
+    errors = [e for e in [*errors, *contract_errors(contracts, known)] if e]
+    for error in errors:
+        print(f"FINISHED CODE: {error}", file=sys.stderr)
+    if errors:
+        sys.exit(1)
+
+
 def _brief_task_errors(d):
     """D-234: `brief_task` names the task whose brief a brief_wrong verdict
     revises when the failure surfaced on a later task (everything v24/v27:
@@ -3787,6 +3833,14 @@ def cmd_diagnosis(path):
             f"— Rule 8 applies to revised briefs too; a revised brief must not "
             f"reintroduce the overload the plan gate rejects"
         )
+    if isinstance(rb, str) and rb.strip() and not errs:
+        try:
+            tasks = json.loads(PLAN.read_text()).get("tasks", [])
+        except (OSError, json.JSONDecodeError):
+            tasks = []
+        target = d.get("brief_task") or d["task_id"]
+        file = next((t.get("file") for t in tasks if isinstance(t, dict) and t.get("id") == target), None)
+        errs += [e for e in [finished_brief_error("diagnosis.revised_brief", file, rb)] if e]
     if errs:
         fail(errs)
     print(d["verdict"])
@@ -4219,6 +4273,9 @@ def main(argv):
         return
     if argv[0] == "--check-brief-lengths" and len(argv) == 2:
         cmd_check_brief_lengths(argv[1])
+        return
+    if argv[0] == "--check-finished-code" and len(argv) == 2:
+        cmd_check_finished_code(argv[1])
         return
     if argv[0] == "--check-instructions" and len(argv) == 4:
         cmd_check_instructions(*argv[1:])
