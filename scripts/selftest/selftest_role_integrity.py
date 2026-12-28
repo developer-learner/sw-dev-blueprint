@@ -752,7 +752,8 @@ def test_an_audit_that_did_not_finish_is_not_compliance(past, tmp_path, fault):
     if fault == "unreadable approvals":
         past.write(str(role_exceptions.RECORD), "nonsense\n")
     if fault == "cut history":
-        git(tmp_path, "clone", "-q", "--depth", "3", f"file://{past.root}", "cut")
+        git(tmp_path, "clone", "-q", "--depth", "4",    # the freeze is there, what came before it is not
+            f"file://{past.root}", "cut")
         past.root = tmp_path / "cut"
     if fault == "lost history":    # git answers with an error, which must not read as "nothing found"
         built = git(past.root, "log", "-1", "--format=%T", "--grep=attempt 1").strip()
