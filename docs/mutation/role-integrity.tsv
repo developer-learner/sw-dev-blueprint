@@ -23,11 +23,10 @@ scripts/adherence_audit.py	        if kind == "confirmed" and self.day < SINCE.g
 scripts/finished_code.py	    block = max(block, disguised(text, known))	    block = block or 0	the same code passes in another layout
 scripts/adherence_audit.py	        code = int(bool(audit.blocking))	        code = 0	a confirmed breach is accepted
 scripts/adherence_audit.py	    spec, code = 0, 3	    spec, code = 0, 0	an audit that broke counts as compliance
-scripts/adherence_audit.py	        row.update({kind: [] for kind in KINDS}, rules="not audited")	        row.update({kind: [] for kind in KINDS}, rules="followed")	a broken audit is recorded as rules followed
+scripts/adherence_audit.py	        row.update({kind: [] for kind in KINDS}, rules="not audited", breaches=[])	        row.update({kind: [] for kind in KINDS}, rules="followed", breaches=[])	a broken audit is recorded as rules followed
 scripts/adherence_audit.py	"not proven" if row["suspected"] or row["insufficient"]	"not proven" if False	doubts are recorded as rules followed
 scripts/adherence_audit.py	        stops += [f"v{number}: {r['text']}	        [f"v{number}: {r['text']}	a breach is released
 scripts/adherence_audit.py	            stops.append(f"v{number} could not be audited:	            str(f"v{number} could not be audited:	a milestone nobody could judge is released
-scripts/adherence_audit.py	        if (said is None or said["rules"] in role_exceptions.STOPS) and not late:	        if False:	a squashed milestone without a verdict is released
 scripts/adherence_audit.py	        if done.returncode and not (args[0] == "show" and ":" in args[-1]):	        if False:	a failed read counts as nothing found
 scripts/adherence_audit.py	        if self.git("rev-parse", "--is-shallow-repository").strip() != "false":	        if False:	a history that is cut off is judged
 scripts/metrics-report.py	if row and int(row[2]) != mine]	if row]	the second success of one spec holds nothing
@@ -36,3 +35,15 @@ scripts/orchestrate.sh	  else adherence_gate "passed"; fi	  fi	the build accepts
 scripts/orchestrate.sh	--ledger "$proposed" || rc=$?	--ledger "$proposed" || true	the build ignores what the audit found
 scripts/metrics-report.py	"", *role_exceptions.two_verdicts(a.get("verdicts")),	"",	the CEO's report leaves out the two verdicts
 scripts/vm-sync	role_exceptions.py" --root "$PROJECT" verdict	role_exceptions.py" --root "$PROJECT" list > /dev/null	landing does not say what the rules say
+scripts/metrics-report.py	        first < row["spec"] <= spec if row["found_late"]	        row["spec"] == spec if row["found_late"]	a new number settles an old breach
+scripts/adherence_audit.py	            open_points = [] if unjudged(number) else ["nobody judged it"]	            open_points = [] if late else ["nobody judged it"]	any yes clears a squashed milestone nobody judged
+scripts/adherence_audit.py	if not role_exceptions.yes_to(late, b["kind"], b["files"])]	if not late]	any yes clears a squashed breach
+scripts/adherence_audit.py	            if said["rules"] == "broken" and not named:	            if False:	a broken verdict that names no breach is released
+scripts/adherence_audit.py	        stops += [f"{where}: {point}" for point in open_points]	        [f"{where}: {point}" for point in open_points]	a squashed breach is released
+scripts/role_exceptions.py	for row in rows if row["kind"] == kind and row["approved"].strip()	for row in rows if row["approved"].strip()	a yes to one kind covers another
+scripts/role_exceptions.py	if files and set(files) <= set(named) else ""	if files and set(files) & set(named) else ""	a yes to one file covers its neighbours
+scripts/adherence_audit.py	open_, at=tip).run	open_).run	release reads the approvals of the checkout
+scripts/adherence_audit.py	role_exceptions.verdict(root, number, tip)	role_exceptions.verdict(root, number)	release reads the verdict in the folder
+scripts/metrics-report.py	role_exceptions.records(root, rev) if spec	role_exceptions.records(root) if spec	an uncommitted yes counts
+scripts/metrics-report.py	    return [*own, *(f"^{sha}" for sha in sh(root, "git", "log", "-1", "--format=%P", start).split())]	    return [*own, f"^{start}"]	code inside the first freeze goes unseen
+scripts/role_exceptions.py	"HEAD", *before, "--", *lanes)	"HEAD", f"^{start}", "--", *lanes)	the build does not see code inside the first freeze

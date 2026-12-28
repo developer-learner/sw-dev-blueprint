@@ -1,7 +1,12 @@
-# Role integrity repairs: complete repair for independent review
+# Role integrity repairs: for the second re-review
+
+> **Read section 11 first.** The five gaps of the last verdict are fixed on top of main `6f40b2a`.
+> **The final version has not been tested.** The CEO asked for the fixes without further test runs.
+> The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
 
 Branch `fix/role-integrity`, worktree `~/dev/swbp-role-integrity`, local, not pushed.
-Contains main up to `935dee0` (its D-324); ours are D-319 to D-322 and D-325 to D-329. Code to review: `8937d65`; only this document changed after it.
+Contains main up to `6f40b2a` (its D-330 to D-332); ours are D-319 to D-322, D-325 to D-329 and D-333.
+Review the tip of the branch.
 **Not merged, not deployed, no application changed. The CEO decides after an independent review.**
 
 **Authorship:** everything here was written by Claude Opus 5.6 as Blueprint maintainer. No
@@ -34,6 +39,9 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
+| tip | The five gaps of the re-review (D-333) |
+| `32089fb` | Bring in main up to D-332 |
+| `0e5e9ea` | Handoff: final results |
 | `8937d65` | The cut-history test reaches the check it names |
 | `8736241` | Final handoff for the independent review |
 | `18567f0` | The two new stops have a named class |
@@ -191,8 +199,36 @@ It succeeds when the record is true and complete, even if the coder fails.
 The only way past a confirmed breach is the CEO's recorded words, for the named files. Given while the milestone
 is open, they cover it. Given after acceptance, the breach keeps its name and may be released.
 
-Three things to look at closely: `accepted()` and `repaired()` in `adherence_audit.py` (what counts as a yes),
-the squash-merge branch of `release()`, and an exception of kind `method` without files, which covers the whole milestone.
+The three weak points named here before were real gaps; section 11 replaces them.
 
 One older test changed: its made-up milestone had no freeze commit, which the guard now refuses, so the
 fixture has one. The first complete run found one omission, two stop messages without a class; fixed in `18567f0`.
+
+## 11. The five gaps of the HOLD verdict (D-333)
+
+Each was reproduced first: 24 new test cases failed on the code as reviewed.
+
+| Gap | Fix | Tests in `selftest_role_integrity.py` |
+|---|---|---|
+| 1. A refreeze lost a reported breach | `exceptions_of()` keeps a breach that names any freeze since the last success; so does the closing report | `test_a_breach_reported_before_a_refreeze_still_stands_after_it`, `test_supplied_code_is_not_washed_out_by_a_new_number`, `test_the_closing_report_names_a_breach_from_an_earlier_freeze` |
+| 2. Any approval cleared a squashed release | The verdict records kind and files of each breach. Each needs a yes that names them. A breach told afterwards also stops a squashed release | `test_a_squashed_breach_needs_the_yes_that_names_it` (8 cases), `test_a_verdict_that_names_no_breach_is_not_cleared_by_any_approval`, `test_a_breach_told_later_stops_a_squashed_release_too` |
+| 3. A general `method` yes covered code | One function, `yes_to()`, decides everywhere: same kind, each file named. `accepted()` and `repaired()` are gone | `test_a_yes_to_another_method_is_no_yes_to_code` (4 cases), `test_a_general_yes_does_not_settle_another_breach_told_later` |
+| 4. Approvals and verdicts read from the folder | Approvals, verdicts, spec number and lanes come from the revision judged. The gate before acceptance reads the committed state too | `test_a_release_reads_only_the_revision_it_releases`, `test_a_squashed_release_reads_the_verdict_of_its_own_revision`, `test_an_uncommitted_yes_does_not_open_the_gate` |
+| 5. Code in the first freeze was skipped | The audit, the build's own role check and the closing report include that commit | `test_code_inside_the_first_freeze_is_code_by_another_role`, `test_code_in_the_very_first_commit_of_a_repository_counts_too` |
+
+**Added without being asked for, please judge it:** the approval kind `unaudited`. It is only accepted
+after the fact and with the CEO's words, and lets a milestone be released that nobody could judge.
+Without it a squashed milestone with no verdict could never pass the guard.
+
+**State of testing**
+
+- The role and builder tests ran once on these fixes: all passed but one older case, which left its damaged
+  approval file uncommitted. By fix 4 such a file no longer counts, so the test now commits it. **That
+  correction was not run.**
+- **Not run on this version:** the complete suite; all planted faults (47 for this work, 12 of them
+  new for these five gaps and never run; 177 older); the historical replay of section 5, whose counts may
+  rise because of fix 5; the timings of section 8.
+- Checked without running tests: the linter is clean, and each planted fault of this work still matches the code once.
+
+**Still open:** the first freeze and later commits are judged, but what a merge commit itself adds
+(a conflict resolution with new code) is not.

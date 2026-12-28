@@ -303,15 +303,13 @@ def flake_count(path: Path, feature: str) -> int:
     return count
 
 
-def build_paths(root: Path) -> list[str]:
+def build_paths(root: Path, rev: str = "") -> list[str]:
     """The build lane from .gate-paths (`build=`), default src/."""
-    gp = root / ".gate-paths"
-    if gp.is_file():
-        for line in gp.read_text().splitlines():
-            if line.startswith("build="):
-                paths = line.split("=", 1)[1].split()
-                if paths:
-                    return paths
+    for line in (role_exceptions.content(root, Path(".gate-paths"), rev) or "").splitlines():
+        if line.startswith("build="):
+            paths = line.split("=", 1)[1].split()
+            if paths:
+                return paths
     return ["src/"]
 
 
@@ -325,12 +323,12 @@ def first_match(root: Path, revs: list[str], pattern: str, last: bool) -> str:
     return shas[0] if last else shas[-1]
 
 
-def hand_commit_details(root: Path, *revs: str) -> list[dict[str, str]]:
+def hand_commit_details(root: Path, *revs: str, lanes: list[str] | None = None) -> list[dict[str, str]]:
     """Non-merge commits in revs that change the build lane and were not
     made by a pipeline role (D-211). Returns sha, subject, and role."""
     out = sh(root, "git", "log", "--no-merges",
              "--format=%h%x1f%s%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)",
-             *revs, "--", *build_paths(root))
+             *revs, "--", *(lanes or build_paths(root)))
     commits: list[dict[str, str]] = []
     for line in out.splitlines():
         parts = line.split("\x1f")
@@ -380,6 +378,12 @@ def build_revs(root: Path, milestone: str, start: str) -> list[str]:
     return [*own_revs(root, milestone), f"^{start}"] if start else [milestone]
 
 
+def with_freeze(root: Path, own: list[str], start: str) -> list[str]:
+    """`own` from the first freeze on, that freeze included: code committed
+    inside it is code of the milestone too (D-333)."""
+    return [*own, *(f"^{sha}" for sha in sh(root, "git", "log", "-1", "--format=%P", start).split())]
+
+
 def milestone_window(root: Path, milestone: str) -> tuple[str, str]:
     """Return (prev_success_sha, first_refreeze_sha) for `milestone`."""
     if not sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
@@ -398,7 +402,7 @@ def intervention_counts(root: Path, milestone: str) -> tuple[str, str]:
     prev, start = milestone_window(root, milestone)
     if not start:
         return "0", ("0" if prev else "")
-    edits = hand_commits(root, *build_revs(root, milestone, start))
+    edits = hand_commits(root, *with_freeze(root, own_revs(root, milestone), start))
     fixes = str(hand_commits(root, f"{start}^", *own_revs(root, milestone)[1:])) if prev else ""
     return str(edits), fixes
 
@@ -450,11 +454,12 @@ def model_usage(meas_dir: Path, since: str) -> list[dict[str, object]]:
     return [{**row, "minutes": round(row["minutes"], 1)} for _, row in sorted(found.items())]
 
 
-def exceptions_of(root: Path, first: int, spec: int | None) -> list[dict]:
+def exceptions_of(root: Path, first: int, spec: int | None, rev: str = "") -> list[dict]:
     """What was approved for the milestone, written after the success before it,
-    and the breaches found since that name its spec."""
-    return [row for row in role_exceptions.records(root) if spec is not None and (
-        row["spec"] == spec if row["found_late"] else first <= row["after"] < spec)]
+    and the breaches found since that name any of its freezes: a new number
+    does not settle an old breach (D-333)."""
+    return [row for row in role_exceptions.records(root, rev) if spec is not None and (
+        first < row["spec"] <= spec if row["found_late"] else first <= row["after"] < spec)]
 
 
 def legacy_regressions(meas_dir: Path, feature: str) -> str:
@@ -568,7 +573,7 @@ def coding_stats(root: Path, milestone: str, accepted: set[str] | None = None) -
         return authorship.summary([], accepted)
     revs = own_revs(root, milestone) if prev else build_revs(root, milestone, start)
     files = authorship.files_written(root, *revs)
-    direct = hand_commit_details(root, *build_revs(root, milestone, start)) if start else []
+    direct = hand_commit_details(root, *with_freeze(root, own_revs(root, milestone), start)) if start else []
     return authorship.summary(files + authorship.direct_files(root, direct, build_paths(root)), accepted)
 
 
@@ -1260,8 +1265,9 @@ def print_closing(root: Path, assessment: dict) -> None:
     try:
         spec = str(assessment.get("feature") or "").lstrip("v")
         saved = assessment["exceptions"]
-        since = [row for row in role_exceptions.records(root)
-                 if row["found_late"] and str(row["spec"]) == spec and row not in saved]
+        first = previous_spec(root, str(assessment.get("milestone_sha") or "")) or 0
+        since = [row for row in exceptions_of(root, first, int(spec) if spec.isdigit() else None)
+                 if row["found_late"] and row not in saved]
         text = closing_report(assessment, saved + since)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"closing report: cannot be written from this record ({type(exc).__name__}: {exc})", file=sys.stderr)

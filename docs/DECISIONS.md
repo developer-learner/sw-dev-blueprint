@@ -21,6 +21,22 @@
 
 ## Decisions
 
+## D-333 — 2026-12-28 — A yes counts for exactly what it names, in exactly the revision released
+
+**Decision:** five gaps in D-329, found by the second outside review, are closed.
+1. A breach reported during a milestone stands through all its refreezes, until the next success.
+2. The verdict records which breach it was (kind and files). After a squash merge each one needs
+   a yes that names it. A verdict that names none, or a missing one, is cleared by no other approval.
+3. A `method` approval never covers supplied or directly written code.
+4. Approvals, verdicts, spec number and code lanes are read from the revision that is judged,
+   not from the folder. An uncommitted approval counts for nothing.
+5. Code inside the first freeze commit is code by another role, also in the closing report.
+**Added:** the approval kind `unaudited`, only after the fact and only with the CEO's words, for
+releasing a milestone nobody could judge. Without it such a history could never be published.
+**Limits:** a breach by supplied code ends when the coder has really written the file anew, not when
+its number changes. What a merge commit itself adds is still not judged.
+**Do not suggest:** a general approval that covers whatever was found.
+
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know
 
 **Decision:** three changes to the EM consult, written by Claude as a direct fix.

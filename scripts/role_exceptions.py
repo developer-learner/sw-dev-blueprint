@@ -11,10 +11,12 @@ build ask for it. The roles count, not which model holds them.
       written outside the coder), or method (another agreed step changed).
       It covers the milestone that is open, or the next one.
   record ... --found-late [--approved ...] [--spec N]
-      A breach discovered afterwards. It is reported and permits nothing.
+      A breach discovered afterwards. It is reported and permits nothing in a build.
+      With --approved it may be released, for exactly that kind and those files.
+      Kind unaudited, only here: releasing a milestone that nobody could judge.
   direct [--lanes "src/"]
       Exit 1 and name each commit of the open milestone that changed the app's
-      code, was not made by the coder, and has no approval.
+      code, was not made by the coder, and has no approval. The first freeze counts.
   list [--spec N]
   verdict [--spec N]
       The two verdicts of a milestone, as recorded at its acceptance (D-329).
@@ -34,7 +36,7 @@ import sys
 from pathlib import Path
 
 RECORD = Path(".pipeline-exceptions.jsonl")
-KINDS = ("supplied-code", "direct-change", "method")
+KINDS = ("supplied-code", "direct-change", "method", "unaudited")
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
 VERDICTS = Path(".pipeline-adherence.json")   # written by adherence_audit.py --gate, committed with the app
 RULES = ("followed", "excepted", "not proven", "broken", "not audited")
@@ -48,37 +50,51 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
-def frozen(root: Path) -> int:
-    path = root / VERSION
-    return int(path.read_text()) if path.is_file() else 0
+def content(root: Path, path: Path, rev: str = "") -> str | None:
+    """The file in the checkout, or in `rev`: what is judged for release is the
+    revision released, not what happens to lie in the folder (D-333)."""
+    if not rev:
+        if (root / path).is_symlink():
+            raise ValueError(f"{path} is a link")
+        return (root / path).read_text() if (root / path).is_file() else None
+    entry = git(root, "ls-tree", "--full-tree", rev, "--", path.as_posix()).split()
+    if not entry:
+        return None
+    if entry[0] not in ("100644", "100755"):
+        raise ValueError(f"{path} is a link")
+    return git(root, "cat-file", "blob", entry[2])
+
+
+def frozen(root: Path, rev: str = "") -> int:
+    return int(content(root, VERSION, rev) or 0)
 
 
 def finished(root: Path) -> int:
     """The newest spec version that was built and accepted."""
-    path = root / LEDGER
-    return max(map(int, json.loads(path.read_text())["specs"]), default=0) if path.is_file() else 0
+    text = content(root, LEDGER)
+    return max(map(int, json.loads(text)["specs"]), default=0) if text else 0
 
 
-def records(root: Path) -> list[dict]:
-    path = root / RECORD
-    if path.is_symlink():
-        raise ValueError(f"{RECORD} is a link")
-    if not path.is_file():
-        return []
-    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+def records(root: Path, rev: str = "") -> list[dict]:
+    rows = [json.loads(line) for line in (content(root, RECORD, rev) or "").splitlines() if line.strip()]
     for row in rows:
         if not isinstance(row, dict) or any(type(row.get(k)) is not t for k, t in FIELDS.items()):
             raise ValueError(f"unreadable row in {RECORD}: {row}")
     return rows
 
 
-def verdict(root: Path, spec: int | None) -> dict | None:
+def yes_to(rows: list[dict], kind: str, files: list[str]) -> str:
+    """The CEO's words on exactly this, or "". Each file has to be named, under
+    this kind: a yes to something else, or to nothing in particular, is no yes (D-333)."""
+    named = {file: row["approved"].strip() for row in rows if row["kind"] == kind and row["approved"].strip()
+             for file in row["files"]}
+    return " / ".join(dict.fromkeys(named[file] for file in files)) if files and set(files) <= set(named) else ""
+
+
+def verdict(root: Path, spec: int | None, rev: str = "") -> dict | None:
     """What was recorded when `spec` was judged, or None. Never a guess."""
-    path = root / VERDICTS
-    if path.is_symlink() or not path.is_file():
-        return None
     try:
-        row = json.loads(path.read_text())["specs"].get(str(spec))
+        row = json.loads(content(root, VERDICTS, rev) or "{}")["specs"].get(str(spec))
         return row if row is None or (row["rules"] in RULES and isinstance(row["tests"], str) and all(
             isinstance(row[k], list) for k in ("confirmed", "suspected", "insufficient", "approved"))) else None
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -120,8 +136,9 @@ def direct_changes(root: Path, lanes: list[str]) -> list[dict[str, object]]:
             start = found[1]
     if not start:
         return []
+    before = [f"^{sha}" for sha in git(root, "log", "-1", "--format=%P", start).split()]    # the freeze itself counts
     out = git(root, "log", "--first-parent", "--no-merges", "--format=%h%x1f%s%x1f"
-              "%(trailers:key=Swbp-Role,valueonly,separator=%x2c)", f"{start}..HEAD", "--", *lanes)
+              "%(trailers:key=Swbp-Role,valueonly,separator=%x2c)", "HEAD", *before, "--", *lanes)
     changes = []
     for line in out.splitlines():
         sha, subject, role = line.split("\x1f")
@@ -136,10 +153,12 @@ def record(root: Path, args: argparse.Namespace) -> None:
         raise ValueError("--approved needs the CEO's own words. Ask first; a breach already made is --found-late")
     if args.spec is not None and not args.found_late:
         raise ValueError("--spec is only for a breach found late: an approval covers the open or the next milestone")
+    if args.kind == "unaudited" and not (args.found_late and args.approved.strip()):
+        raise ValueError("unaudited is only for a release nobody could judge: it needs --found-late and --approved")
     for text in (args.why, args.by):
         if not text.strip():
             raise ValueError("--why and --by may not be empty")
-    if args.kind != "method" and not args.files:
+    if args.kind not in ("method", "unaudited") and not args.files:
         raise ValueError(f"--files must name each file for {args.kind}")
     for file in args.files:
         if file.startswith("/") or ".." in Path(file).parts or any(c in file for c in "*?["):

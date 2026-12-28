@@ -750,7 +750,7 @@ def test_an_audit_that_did_not_finish_is_not_compliance(past, tmp_path, fault):
         past.build("src/a.js", BODY, WORDS)
         assert gate(past)[0] == 0    # a clean verdict stands, and must not survive
     if fault == "unreadable approvals":
-        past.write(str(role_exceptions.RECORD), "nonsense\n")
+        past.commit("damage", "human", {str(role_exceptions.RECORD): "nonsense\n"})
     if fault == "cut history":
         git(tmp_path, "clone", "-q", "--depth", "4",    # the freeze is there, what came before it is not
             f"file://{past.root}", "cut")
@@ -832,6 +832,195 @@ def test_a_squashed_milestone_needs_its_recorded_verdict(past, rules, code):
             "tests": "passed", "rules": rules, **{kind: [] for kind in adherence_audit.KINDS}}}})
     past.commit("The whole feature (#7)", "human", files)
     assert published(past).returncode == code
+
+
+# The second review's five gaps (D-333).
+
+def told(past, *rows):
+    past.commit("[exception]", "human", {str(role_exceptions.RECORD): "".join(json.dumps(r) + "\n" for r in rows)})
+
+
+@pytest.mark.parametrize("spec", [2, 3])
+def test_a_breach_reported_before_a_refreeze_still_stands_after_it(past, spec):
+    late = {**LATE, "spec": spec, "after": 1, "approved": ""}
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.freeze(3, "Cancel twice.")
+    told(past, late)
+    past.freeze(4, "Cancel three times.")
+    code, said, _ = gate(past, spec=4)
+    assert (code, said["rules"]) == (1, "broken") and "breach reported afterwards" in said["confirmed"][0]
+    past.finish(4)
+    assert published(past).returncode == 1
+    assert "breach reported afterwards" in past.audit()["confirmed"][0]
+    past.freeze(5, "Something new.")    # the next milestone does not inherit it
+    past.build("src/b.js", BODY, WORDS)
+    assert gate(past, spec=5)[1]["rules"] == "followed"
+
+
+def test_supplied_code_is_not_washed_out_by_a_new_number(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    assert gate(past)[0] == 1
+    past.freeze(3, "Cancel, and say so.")
+    assert gate(past, spec=3)[0] == 1
+    past.build("src/a.js", BODY + "\n// kept", WORDS, attempt=2)    # touched, not written anew
+    code, said, _ = gate(past, spec=3)
+    assert code == 1 and "src/a.js" in said["confirmed"][0]
+
+
+def test_the_closing_report_names_a_breach_from_an_earlier_freeze(past, capsys):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.freeze(3, "Cancel twice.")
+    past.finish(3)
+    metrics = load("metrics-report")
+    saved = metrics.compute_assessment(past.root, "HEAD", "")
+    told(past, {**LATE, "spec": 2, "after": 1, "approved": ""})
+    metrics.print_closing(past.root, saved)
+    assert "FOUND AFTERWARDS: supplied-code, src/a.js" in capsys.readouterr().out
+
+
+def squashed(past, rules, breaches=(), *rows):
+    record = {"tests": "passed", "rules": rules, "breaches": list(breaches), **{kind: [] for kind in adherence_audit.KINDS}}
+    past.commit("The whole feature (#7)", "human", {
+        role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}, "2": {"tasks": {}}}}), "src/a.js": BODY,
+        "scripts/.approved/VERSION": "2\n", str(role_exceptions.VERDICTS): json.dumps({"specs": {"2": record}}),
+        str(role_exceptions.RECORD): "".join(json.dumps(r) + "\n" for r in rows)})
+    return published(past)
+
+
+BROKEN = [{"kind": "supplied-code", "files": ["src/a.js", "src/b.js"]}]
+
+
+@pytest.mark.parametrize("wrong", [{"files": ["src/a.js"]}, {"files": []}, {"kind": "direct-change", "files": ["src/a.js", "src/b.js"]},
+                                   {"kind": "method", "files": []}, {"kind": "method", "files": ["src/a.js", "src/b.js"]},
+                                   {"kind": "unaudited", "files": []}, {"spec": 1, "files": ["src/a.js", "src/b.js"]},
+                                   {"approved": " ", "files": ["src/a.js", "src/b.js"]}])
+def test_a_squashed_breach_needs_the_yes_that_names_it(past, wrong):
+    assert squashed(past, "broken", BROKEN, {**LATE, **wrong}).returncode == 1
+
+
+def test_the_right_yes_clears_a_squashed_breach(past):
+    done = squashed(past, "broken", BROKEN, LATE, {**LATE, "files": ["src/b.js"]})    # each file named, in two rows
+    assert done.returncode == 0, done.stdout
+
+
+@pytest.mark.parametrize("rules, breaches", [("broken", []), ("not audited", []), ("broken", [{"kind": "supplied-code", "files": []}])])
+def test_a_verdict_that_names_no_breach_is_not_cleared_by_any_approval(past, rules, breaches):
+    everything = [{**LATE, "kind": kind, "files": files} for kind in ("supplied-code", "direct-change", "method")
+                  for files in ([], ["src/a.js"])]
+    assert squashed(past, rules, breaches, *everything).returncode == 1
+
+
+def test_what_nobody_judged_is_released_only_on_a_yes_to_exactly_that(past):
+    assert squashed(past, "not audited", [], {**LATE, "kind": "unaudited", "files": []}).returncode == 0
+    refused = exception_row(past, "--kind", "unaudited", "--why", "x", "--by", "TPM", "--approved", "yes")
+    assert refused.returncode == 2 and "--found-late" in refused.stderr
+
+
+def exception_row(past, *args):
+    return subprocess.run([sys.executable, str(SCRIPTS / "role_exceptions.py"), "--root", str(past.root), "record", *args],
+                          capture_output=True, text=True)
+
+
+def test_a_breach_told_later_stops_a_squashed_release_too(past):
+    assert squashed(past, "followed").returncode == 0
+    told(past, {**LATE, "approved": ""})
+    assert published(past).returncode == 1
+
+
+def test_the_gate_writes_down_which_breach_it_was(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.commit("quick help", "human", {"src/b.js": BODY})
+    said = gate(past)[1]
+    assert {(b["kind"], *b["files"]) for b in said["breaches"]} == {("supplied-code", "src/a.js"), ("direct-change", "src/b.js")}
+
+
+@pytest.mark.parametrize("late", [True, False])
+@pytest.mark.parametrize("files", [[], ["src/a.js", "src/b.js"]])
+def test_a_yes_to_another_method_is_no_yes_to_code(past, late, files):
+    row = {**LATE, "kind": "method", "files": files, "found_late": late, "after": 1}
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.commit("quick help", "human", {"src/b.js": BODY})
+    told(past, row)
+    code, said, _ = gate(past)
+    assert code == 1 and len(said["breaches"]) == 2
+    past.finish(2)
+    assert published(past).returncode == 1
+
+
+def test_a_general_yes_does_not_settle_another_breach_told_later(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    told(past, {**LATE, "after": 1, "approved": ""}, {**LATE, "after": 1, "kind": "method", "files": [], "found_late": False})
+    assert gate(past)[0] == 1
+
+
+def test_a_release_reads_only_the_revision_it_releases(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    bare = git(past.root, "rev-parse", "HEAD").strip()
+    base = git(past.root, "rev-list", "--max-parents=0", "HEAD").strip()
+    past.write(str(role_exceptions.RECORD), json.dumps(LATE) + "\n")
+    assert published(past, f"{base}..{bare}").returncode == 1, "an uncommitted yes counted"
+    told(past, LATE)
+    yes = git(past.root, "rev-parse", "HEAD").strip()
+    assert published(past, f"{base}..{bare}").returncode == 1, "a yes from another revision counted"
+    git(past.root, "checkout", "-q", bare)
+    assert published(past, f"{base}..{yes}").returncode == 0, "the released revision holds the yes"
+    (past.root / role_exceptions.RECORD).write_text("nonsense\n")
+    assert published(past, f"{base}..{yes}").returncode == 0
+
+
+def test_a_squashed_release_reads_the_verdict_of_its_own_revision(past):
+    assert squashed(past, "broken", BROKEN).returncode == 1
+    broken = git(past.root, "rev-parse", "HEAD").strip()
+    base = git(past.root, "rev-list", "--max-parents=0", "HEAD").strip()
+    git(past.root, "checkout", "-q", base)
+    assert squashed(past, "followed").returncode == 0
+    assert published(past, f"{base}..{broken}").returncode == 1
+
+
+def test_an_unfinished_milestone_is_found_when_another_branch_is_checked_out(past):
+    base = git(past.root, "rev-parse", "HEAD").strip()
+    past.freeze(2, "Cancel.")
+    past.commit("quick help", "human", {"src/a.js": BODY})
+    tip = git(past.root, "rev-parse", "HEAD").strip()
+    git(past.root, "checkout", "-q", base)
+    assert "BLOCKED v2" in published(past, f"{base}..{tip}").stdout
+
+
+def test_an_uncommitted_yes_does_not_open_the_gate(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.write(str(role_exceptions.RECORD), json.dumps({**LATE, "after": 1, "found_late": False}) + "\n")
+    assert gate(past)[0] == 1    # the helper commits it afterwards, as `swbp exception` does
+    assert gate(past)[0] == 0
+
+
+def test_code_inside_the_first_freeze_is_code_by_another_role(past):
+    past.freeze(2, "Cancel.", **{"src/a.js": BODY})
+    past.build("src/b.js", BODY, WORDS)
+    assert [c["files"] for c in role_exceptions.direct_changes(past.root, ["src/"])] == [["src/a.js"]]
+    code, said, _ = gate(past)
+    assert code == 1 and said["breaches"] == [{"kind": "direct-change", "files": ["src/a.js"]}]
+    past.finish(2)
+    assert published(past).returncode == 1 and "src/a.js" in past.audit("by hand")["confirmed"][0]
+    files = load("metrics-report").compute_assessment(past.root, "HEAD", "")["coding"]["files"]
+    assert [f["file"] for f in files if f["class"] == "direct"] == ["src/a.js"]
+
+
+def test_code_in_the_very_first_commit_of_a_repository_counts_too(tmp_path):
+    past = History.__new__(History)
+    past.root, past.day = tmp_path / "new", "2026-12-29"
+    past.root.mkdir()
+    git(past.root, "init", "-q")
+    past.freeze(1, "Start.", **{"src/a.js": BODY})
+    assert gate(past, spec=1)[1]["breaches"] == [{"kind": "direct-change", "files": ["src/a.js"]}]
 
 
 def test_a_build_with_green_tests_and_a_breach_is_not_accepted(released):  # noqa: F811
