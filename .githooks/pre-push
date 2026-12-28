@@ -13,8 +13,14 @@
 # It verifies the COMMIT BEING PUSHED, not the working tree. The tree can be
 # green (clean checkout, or unstaged edits) while a different, red SHA is what
 # actually lands on the remote — e.g. `git push origin other:main`. So the
-# hook materializes the pushed SHA into a throwaway detached worktree and runs
-# the suite THERE; the working tree's state never decides a publication.
+# hook materializes the pushed SHA into a throwaway repository of its own and
+# runs the suite THERE; the working tree's state never decides a publication.
+#
+# The suite must not be able to reach the repository being pushed. From a linked
+# worktree git hands a hook GIT_DIR, and every `git init` of a self-test then
+# worked on the real repository (2026-12-29: core.bare and user.name changed).
+# So git's own variables stop here, and the tree is no linked worktree, which
+# would share configuration, hooks and branches; it only reads the objects.
 #
 # Enabled by: core.hooksPath (the builder checkout: .githooks; an app: swbp sets it).
 # Scope: only pushes that update the protected ref are gated; feature-branch
@@ -28,6 +34,9 @@
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 1
 PUSH_REPO="$(pwd -P)"
+PUSH_GIT_DIR="$(git rev-parse --absolute-git-dir)" || exit 1
+# shellcheck disable=SC2046  # a list of names
+unset $(git rev-parse --local-env-vars)
 
 # When a child uses the supported linked-template mode, this hook itself
 # resolves into the Blueprint checkout. Remember that Git repository so the
@@ -69,6 +78,11 @@ if [ -z "$PUSH_SHA" ]; then
   exit 1
 fi
 
+if [ "$(git -C "$PUSH_REPO" rev-parse --absolute-git-dir 2>/dev/null)" != "$PUSH_GIT_DIR" ]; then
+  echo "release-gate: REFUSED — $PUSH_REPO is tied to its repository only by a git variable. Push from an ordinary checkout." >&2
+  exit 1
+fi
+
 # Verify the pushed COMMIT in isolation from the working tree.
 PARENT="$(mktemp -d "${TMPDIR:-/tmp}/release-gate.XXXXXX")" || {
   echo "release-gate: REFUSED — could not create a verification workspace." >&2
@@ -76,13 +90,21 @@ PARENT="$(mktemp -d "${TMPDIR:-/tmp}/release-gate.XXXXXX")" || {
 }
 TMPTREE="$PARENT/tree"
 cleanup() {
-  git -C "$PUSH_REPO" worktree remove --force "$TMPTREE" >/dev/null 2>&1
   rm -rf "$PARENT"
 }
 trap cleanup EXIT
 
 echo "release-gate: push updates $PROTECTED_REF at $PUSH_SHA — verifying that exact commit before publication..." >&2
-if ! git -C "$PUSH_REPO" worktree add --detach -q "$TMPTREE" "$PUSH_SHA" >/dev/null 2>&1; then
+materialize() {  # a repository with nothing but the pushed commit; the objects are borrowed, never written
+  local common
+  common="$(cd "$PUSH_REPO" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" \
+    && git init -q "$TMPTREE" \
+    && printf '%s\n' "$common/objects" > "$TMPTREE/.git/objects/info/alternates" \
+    && { [ ! -f "$common/shallow" ] || cp "$common/shallow" "$TMPTREE/.git/shallow"; } \
+    && git -C "$TMPTREE" -c core.hooksPath=/dev/null checkout -q --detach "$PUSH_SHA" \
+    && [ "$(git -C "$TMPTREE" rev-parse HEAD)" = "$PUSH_SHA" ]
+}
+if ! materialize >/dev/null 2>&1; then
   echo "release-gate: REFUSED — could not check out $PUSH_SHA for verification." >&2
   exit 1
 fi

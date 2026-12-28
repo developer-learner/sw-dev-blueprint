@@ -38,6 +38,7 @@
 
 1. **The closing report is read by fixed phrases.** Only known ways to state or deny a stopped run are recognised; other wording is not checked. Add a phrase when a real report shows one.
 2. **Six older planted faults do not name the tests that catch them.** Four in `test-verdict.tsv` need `selftest_acceptance_boundaries.py`; the two about an oversized request need `selftest_phase2_instruction_quality.py`. Add a `# Suite:` line to those lists.
+3. **Two more contract fields can be refused for plain names (D-319).** New names in a list beside standing ones count as an edit: `module_boundaries` (test names) and `modules` (exports). `entry_points` was fixed on 2026-12-29. No freeze is known to have been stopped by these two.
 
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
 **Priority:** all P1 items (1, 4, 5, 9, 19, 23) are fixed, see Status; P3 for item 28; P2 for the rest
