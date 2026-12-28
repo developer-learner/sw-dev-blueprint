@@ -21,6 +21,19 @@
 
 ## Decisions
 
+## D-324 — 2026-12-28 — Faults in a brief show at the hand-over, and a failure shows its values
+
+**Decision:** three changes from Testchat's failure log (v164, 11 failures).
+1. The freeze refuses a brief that names the file of a later task, by the plan gate's own rule.
+2. A brief over 2,000 of the 2,500 characters gets a warning, not a refusal.
+3. A failed list or dictionary comparison shows both values (`swbp_compare`), or the
+   part around the first difference.
+**Reason:** (1) surfaced only after two EM calls that could not repair a frozen brief.
+(2) Briefs of 2,216 to 2,488 characters lost their last rules in three builds, and the EM's fuller
+rewrite did not fit; two files with 1,565 and 1,707 passed at once. (3) "Use -v to get
+more diff" is no help to a coder without tools, so it guessed twice.
+**Do not suggest:** a lower hard limit, or `-vv`, which prints one item per line and is cut off.
+
 ## D-323 — 2026-12-28 — A failed file reports types and tests together
 
 **Decision:** when a coder's file fails the type check, its tests run as well, and the
