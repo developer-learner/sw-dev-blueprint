@@ -21,6 +21,17 @@
 
 ## Decisions
 
+## D-323 — 2026-12-28 — A failed file reports types and tests together
+
+**Decision:** when a coder's file fails the type check, its tests run as well, and the
+coder gets both results. The local planner now sees the coder's rules for the file
+when it rewrites a brief.
+**Reason:** Testchat v164. The coder used both tries on a type error and never heard
+that a test was red too. The planner's new brief then asked for `Any`, which those
+rules forbid, so the coder refused it and the build stopped.
+**Do not suggest:** more tries instead of a fuller report, or dropping the rule
+against `Any`.
+
 ## D-318 — 2026-12-28 — Tests are independent by rule; the parallel comparison is removed
 
 **Decision (CEO):** TPM-ROLE.md says each test sets up what it needs and passes alone,
