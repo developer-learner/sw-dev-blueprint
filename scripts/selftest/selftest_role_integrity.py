@@ -1094,7 +1094,9 @@ def test_a_file_that_only_the_merge_holds_needs_the_ceos_yes(past):
     assert gate(past)[1]["breaches"] == [{"kind": "direct-change", "files": ["src/new.js"]}]
     told(past, {**LATE, "after": 1, "kind": "direct-change", "files": ["src/new.js"], "found_late": False})
     code, said, _ = gate(past)
-    assert (code, said["rules"]) == (0, "excepted") and "while merging" in said["approved"][0]
+    # The approval was typed by a person, so no model is named for it: not proven, and nothing broken.
+    assert code == 0 and said["breaches"] == [] and said["confirmed"] == [], said
+    assert "while merging" in said["approved"][0]
 
 
 def test_a_test_changed_while_merging_is_a_frozen_test_changed(past):
@@ -1394,6 +1396,40 @@ def test_after_a_merge_the_branchs_own_acceptance_counts(past):
     assert adherence_audit.successes(past.root, "HEAD")[2] == theirs
 
 
+def two_branches(past, theirs, needs=False, report=""):
+    """v2 accepted here, and v2 with other work accepted on a side branch, then merged."""
+    git(past.root, "checkout", "-q", "-b", "side")
+    past.freeze(2, "Another change.")
+    past.build("src/b.js", BODY, theirs)
+    past.finish(2, path="src/b.js", needs=needs)
+    if report:
+        recorded_for(past, report)
+    git(past.root, "checkout", "-q", "-")
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge side", "side")
+
+
+def test_two_milestones_with_one_number_are_both_judged(past):
+    two_branches(past, HANDED)
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2 (accepted on a merged branch" in done.stdout and "src/b.js" in done.stdout
+    assert "2 milestone(s) judged" in done.stdout
+
+
+def test_two_clean_milestones_with_one_number_pass(past):
+    two_branches(past, WORDS)
+    assert published(past).returncode == 0 and "2 milestone(s) judged" in published(past).stdout
+
+
+@pytest.mark.parametrize("report, code", [("", 1), ("The coder wrote it.", 0), ("  7 independent: the coder's own\n", 1)])
+def test_the_other_milestone_brings_its_own_report(past, report, code):
+    two_branches(past, WORDS, needs=True, report=report)
+    # What the merge kept is this branch's record; the other report is in the history that came in.
+    assert published(past).returncode == code
+
+
 @pytest.mark.parametrize("field", ["candidate", "accepted"])
 def test_a_report_counts_for_exactly_the_revision_it_names(settled, field):
     row = reported(settled, TRUE)
@@ -1469,6 +1505,50 @@ def test_a_build_records_its_own_report_in_the_success_commit(released):  # noqa
     done = subprocess.run([sys.executable, str(SCRIPTS / "adherence_audit.py"), "--release", "HEAD~1..HEAD"],
                           cwd=app.repo, capture_output=True, text=True)
     assert done.returncode == 0, done.stdout
+
+
+def test_a_whole_milestone_from_freeze_to_release(released, tmp_path):  # noqa: F811
+    """Freeze, build, landing elsewhere, a false report and its correction, a merge and a squash,
+    with the real commands. The copy stands for CI: it has the commits and none of the run records."""
+    app = released
+    base, main = git(app.repo, "rev-parse", "HEAD").strip(), git(app.repo, "branch", "--show-current").strip()
+    git(app.repo, "checkout", "-q", "-b", "feature")
+    freeze_second(app)
+    app.models.coder = {f: [edit(*change)] for f, change in SECOND.items()}
+    ok(app.build())
+
+    def ci(rev):
+        copy = tmp_path / f"ci-{len(list(tmp_path.glob('ci-*')))}"
+        git(app.repo, "clone", "-q", "--no-local", str(app.repo), str(copy))
+        git(copy, "checkout", "-q", "--detach", git(app.repo, "rev-parse", rev).strip())
+        assert not (copy / ".measurement").exists()
+        done = subprocess.run([sys.executable, str(SCRIPTS / "check-app-guard.py"), "--range", f"{base}..HEAD"],
+                              cwd=copy, capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr
+
+    code, said = ci("feature")
+    assert code == 0 and "1 milestone(s) judged, 0 reason(s)" in said, said
+    asked, text = len(app.models.log), tmp_path / "told.txt"
+    text.write_text("  99 independent: the coder's own\n")
+    assert app.swbp("report", str(text), "v2").returncode == 1
+    code, said = ci("feature")
+    assert code == 1 and "BLOCKED v2: the closing report is not true" in said, said
+    ok(app.swbp("report", "v2"))
+    assert ci("feature")[0] == 0 and len(app.models.log) == asked, "a report cost a model call"
+
+    git(app.repo, "checkout", "-q", main)
+    git(app.repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "Merge feature", "feature")
+    code, said = ci(main)
+    assert code == 0 and "1 milestone(s) judged" in said, said
+    git(app.repo, "checkout", "-q", "-b", "squashed", base)
+    git(app.repo, "merge", "-q", "--squash", "feature")
+    git(app.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "The second feature (#2)")
+    code, said = ci("squashed")
+    assert code == 0 and "history squashed" in said, said
+    git(app.repo, "rm", "-q", str(role_exceptions.REPORTS))
+    git(app.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "-m", "The second feature (#2)")
+    code, said = ci("squashed")
+    assert code == 1 and "needs a closing report" in said, said
 
 
 def test_the_report_command_commits_what_the_ceo_was_told(released, tmp_path):  # noqa: F811

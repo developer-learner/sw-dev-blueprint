@@ -458,12 +458,9 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def told_at(root: Path, spec: int, sha: str, tip: str) -> tuple[str, str] | None:
-    """The report as committed in the revision published. Without one, the report this folder's build
-    saved for exactly this milestone still counts: it can add a reason to stop, and never remove one."""
-    kept = role_exceptions.report_of(root, spec, tip)
-    if kept:
-        return kept["text"], str(role_exceptions.REPORTS)
+def saved_report(root: Path, spec: int, sha: str) -> tuple[str, str] | None:
+    """Where no report was committed, the one this folder's build saved for exactly this milestone
+    still counts: it can add a reason to stop, and never remove one."""
     saved, about = (root / ".measurement" / name for name in (f"closing-v{spec}.txt", f"assessment-v{spec}.json"))
     if not saved.is_file() or not about.is_file():
         return None
@@ -488,6 +485,20 @@ def successes(root: Path, spec: str) -> dict[int, str]:
             if found:
                 seen.setdefault(int(found[2]), found[1])    # newest first
     return seen
+
+
+def parallels(root: Path, spec: str, seen: dict[int, str]) -> list[tuple[int, str]]:
+    """Other acceptances of a number in `seen` that the one that counts does not contain: work of another
+    branch under the same number. It is published too, so it is judged too (D-333)."""
+    done = subprocess.run(["git", "log", "--topo-order", "--format=%H %s", spec], cwd=root, check=True, capture_output=True,
+                          text=True, errors="replace").stdout
+    kept = {number: [sha] for number, sha in seen.items()}
+    for line in done.splitlines():    # newest first, so an earlier acceptance falls under the later one
+        found = re.match(r"(\w+) \[success\] spec v(\d+)", line)
+        if found and not any(subprocess.run(["git", "merge-base", "--is-ancestor", found[1], sha], cwd=root).returncode == 0
+                             for sha in kept[int(found[2])]):
+            kept[int(found[2])].append(found[1])
+    return [(number, sha) for number, shas in sorted(kept.items()) for sha in shas[1:]]
 
 
 def record_report(root: Path, tip: str, file: Path | None, at: str = "HEAD") -> int:
@@ -541,7 +552,8 @@ def release(root: Path, spec: str) -> int:
 
     stops: list[str] = []
     seen = successes(root, spec)
-    work = [(n, sha, False) for n, sha in sorted(seen.items())]
+    aside = parallels(root, spec, seen)
+    work = [(n, sha, False) for n, sha in [*sorted(seen.items()), *aside]]
     ended = specs_at(tip)
     frozen = role_exceptions.frozen(root, tip)
     if frozen > max(ended | set(seen), default=0):
@@ -550,7 +562,10 @@ def release(root: Path, spec: str) -> int:
     merges = authorship.git(root, "log", "--merges", "--format=%H %P", spec).splitlines()
     audits: list[tuple[int, str, Audit]] = []
 
-    def failed(number: int, exc: Exception) -> None:
+    def name(number: int, sha: str) -> str:
+        return f"{number} (accepted on a merged branch, {sha[:9]})" if (number, sha) in aside else str(number)
+
+    def failed(number: str, exc: Exception) -> None:
         """Not judged is not compliant, and no approval changes that."""
         stops.append(f"v{number} could not be audited: {type(exc).__name__}: {str(exc)[:200]}")
 
@@ -558,18 +573,24 @@ def release(root: Path, spec: str) -> int:
         try:
             audits.append((number, sha, Audit(root, authorship.git(root, "rev-parse", sha).strip(), open_, at=tip).run(None, work_only=True)))
         except Exception as exc:    # noqa: BLE001
-            failed(number, exc)
+            failed(name(number, sha), exc)
     inside = {merge for _, _, audit in audits for merge in audit.merges}
-    for number, sha, audit in audits:
+    for spec_, sha, audit in audits:
+        number = name(spec_, sha)
         # A finished milestone can still be given new code by the merge that brings it home:
         # one side holds its success and the other does not.
         try:
             after = {sha, *audit.git("rev-list", "--ancestry-path", f"{sha}..{tip}").split()}
             audit.merged([merge for merge, *sides in map(str.split, merges)
                           if merge not in inside and 0 < sum(side in after for side in sides) < len(sides)])
-            if (number, sha, True) not in work:    # an unfinished milestone has no report yet
-                kept, told_ = role_exceptions.report_of(root, number, tip), told_at(root, number, sha, tip)
-                needed = [row for row in (audit.accepted, role_exceptions.accepted(root, number, tip)) if needs_report(row)]
+            if (spec_, sha, True) not in work:    # an unfinished milestone has no report yet
+                # The row at the tip speaks for the milestone that counts. The report of another one with the same number is not its.
+                needed = [row for row in (audit.accepted, None if (spec_, sha) in aside else role_exceptions.accepted(root, spec_, tip))
+                          if needs_report(row)]
+                rest = [other for n, s, other in audits if n == spec_ and s != sha]
+                kept = next((row for row in role_exceptions.reports_of(root, spec_, tip)
+                             if all(other.about_another(row) for other in rest)), None)
+                told_ = (kept["text"], str(role_exceptions.REPORTS)) if kept else saved_report(root, spec_, sha)
                 if kept and audit.about_another(kept):
                     stops.append(f"v{number}: {audit.about_another(kept)}")
                 elif needed and not kept:

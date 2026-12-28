@@ -76,3 +76,4 @@ scripts/adherence_audit.py	            judge(stated[1] and stated[0] < len(stopp
 scripts/adherence_audit.py	    for line_first in (["--first-parent"], ["--topo-order"]):	    for line_first in (["--topo-order"],):	a merged branch takes the place of this branch's own milestone
 scripts/adherence_audit.py	successes(root, "HEAD").get(int(tip[1:]), "")	successes(root, "--all").get(int(tip[1:]), "")	a correction goes to a milestone of another branch
 scripts/adherence_audit.py	                seen.setdefault(int(found[2]), found[1])    # newest first	                seen[int(found[2])] = found[1]	the oldest acceptance of a spec counts
+scripts/adherence_audit.py	    aside = parallels(root, spec, seen)	    aside = []	the other milestone under one number is released unjudged
