@@ -27,7 +27,8 @@ def messages(tmp_path_factory):
         + "def test_good():\n    assert [1] == [1]\n")
     r = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "swbp_compare", "--rootdir=.",
                         "--json-report", "--json-report-file=r.json", "test_a.py"], cwd=work, capture_output=True, text=True,
-                       env={**os.environ, "PYTHONPATH": str(SCRIPTS / "pytest_plugins")})
+                       env={k: v for k, v in os.environ.items() if k not in ("CI", "BUILD_NUMBER")}   # there pytest shortens nothing
+                       | {"PYTHONPATH": str(SCRIPTS / "pytest_plugins")})
     assert r.returncode == 1, r.stdout + r.stderr
     tests = json.loads((work / "r.json").read_text())["tests"]
     assert [t["outcome"] for t in tests] == ["failed"] * len(CASES) + ["passed"]
