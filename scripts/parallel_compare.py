@@ -155,12 +155,11 @@ def sandbox(builder: Path, clone: Path, files: list[str]) -> dict:
     return result
 
 
-def suite(work: Path, plan: list[list[str]]) -> dict:
+def suite(work: Path, clones: list[Path], plan: list[list[str]]) -> dict:
     """One full suite over len(plan) sandboxes, judged on what ran, not on exit codes alone."""
-    clones = [work / f"w{i + 1}" for i in range(len(plan))]
     begun = time.monotonic()
     with Watch(work) as watch, ThreadPoolExecutor(len(plan)) as pool:
-        parts = list(pool.map(lambda job: sandbox(work / "builder", *job), zip(clones, plan)))
+        parts = list(pool.map(lambda job: sandbox(work / "builder", *job), zip(clones, plan, strict=True)))
         wall = time.monotonic() - begun
     if watch.stopped:
         raise Refused(f"stopped safely: {watch.stopped}. Nothing was recorded; run it again later")
@@ -184,20 +183,23 @@ def worker(a: argparse.Namespace) -> int:
             raise Refused(f"{a.workers} workers need {CPUS_FOR_DEFAULT} processors; this VM has {os.cpu_count()}")
         if pipeline_active():
             raise Refused("a pipeline run is active in this VM; it goes first")
-        for i in range(a.workers):
-            clone = work / f"w{i + 1}"
+        # The one-worker run has a clone of its own: files it leaves behind (.cache is
+        # writable) must not reach a worker, or they hide a test that needs them.
+        single, clones = work / "one", [work / f"w{i + 1}" for i in range(a.workers)]
+        for clone in (single, *clones):
             subprocess.run(["git", "clone", "-q", "--no-checkout", str(work / "app.bundle"), str(clone)], check=True)
             subprocess.run(["git", "checkout", "-q", "--detach", a.rev], cwd=clone, check=True)
         # Build the image first if this VM lacks it; that is not test time.
-        subprocess.run([str(work / "builder/scripts/sandbox-run.sh"), "--", "true"], cwd=work / "w1",
+        subprocess.run([str(work / "builder/scripts/sandbox-run.sh"), "--", "true"], cwd=single,
                        check=True, capture_output=True)
-        one = suite(work, [["tests/"]])
+        one = suite(work, [single], [["tests/"]])
         seconds: dict[str, float] = {}
         for node, took in one["times"].items():
             seconds[node.split("::")[0]] = seconds.get(node.split("::")[0], 0.0) + took
         if not seconds:
             raise Refused(f"the one-worker run produced no results: {one['stopped']}")
-        many = suite(work, partition(seconds, a.workers))
+        plan = partition(seconds, a.workers)
+        many = suite(work, clones[:len(plan)], plan)
     except Refused as why:
         print(json.dumps({"refused": str(why)}))
         return 0

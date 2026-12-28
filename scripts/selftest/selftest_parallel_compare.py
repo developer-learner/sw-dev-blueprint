@@ -94,7 +94,9 @@ def test_a_test_that_fails_only_beside_others_is_a_disagreement(milestone, monke
     """The parallel run has its own clone per worker: test_c sees test_a's file only with one worker."""
     app, _, record = milestone
     (app / "tests/test_a.py").write_text((app / "tests/test_a.py").read_text() + "    open('.cache/seen', 'w').close()\n")
-    (app / "tests/test_c.py").write_text("import os\n" + (app / "tests/test_c.py").read_text() + "    assert os.path.exists('.cache/seen')\n")
+    # test_c is the slowest, so it goes to the first worker: that one must not hold the one-worker run's files.
+    (app / "tests/test_c.py").write_text("import os\nimport time\n" + (app / "tests/test_c.py").read_text()
+                                         + "    time.sleep(0.5)\n    assert os.path.exists('.cache/seen')\n")
     git(app, "commit", "-qam", "order dependent")
     save_record(app, {**record, "tested": git(app, "rev-parse", "HEAD")})
     monkeypatch.setattr(pc, "partition", lambda *a: pytest.fail("runs in the VM's own process"))
