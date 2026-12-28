@@ -59,7 +59,8 @@ revision that was accepted (`--work`, asked for only when there is more than one
 build counts for the build whose record held it, and one that does not say counts for neither. A report
 belongs to the milestone whose revision it names, also when the other one is published already.
 **After publication:** a push that changes the report, verdict or approvals of a milestone has that milestone
-judged again as it now stands, however long ago it was published. Milestones with untouched records are not.
+judged again as it now stands, however long ago it was published. Milestones with untouched records
+are not. Works that share a number are judged together.
 **Do not suggest:** a general approval that covers whatever was found.
 
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know

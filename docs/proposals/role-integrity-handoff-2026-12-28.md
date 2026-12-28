@@ -1,6 +1,6 @@
 # Role integrity repairs: for the second re-review
 
-> **Read section 18 first, then 15 to 17.** The three corrections to `004f601`, the safeguard for parallel branches, and
+> **Read sections 19 and 18 first, then 15 to 17.** The three corrections to `004f601`, the safeguard for parallel branches, and
 > the full verification. Statements further up that something "was not run" describe the version of that time;
 > section 17 replaces them.
 
@@ -419,3 +419,18 @@ Run for this, as the CEO limited it: the repair tests (436 passed, on `81cbc85`)
 tests (1,165 passed, on `d0dca2c`, which has the same code; one test came after); the 8 new planted faults (all caught, one after that
 added test). **Not run again on this version:** the complete suite, the other 254 planted faults, the replay.
 Every older planted fault was checked to still fit the code. Two noncritical findings are in `tasks/BACKLOG.md`.
+
+## 19. Records changed after publication
+
+Found by the reviewer, reproduced, and corrected on the CEO's word. The release judged only milestones accepted inside
+the range it was given. A later push that only made a report false, took out an approval or told of a breach
+without a yes was let through with "0 milestone(s) judged".
+
+Now `touched()` compares reports, verdicts and approvals at both ends of the range, and each accepted milestone whose records differ is judged
+again as it now stands, squashed ones by their record. A report taken out still counts as it last stood.
+Works that share a number are judged together. Milestones with untouched records are left alone.
+
+An older milestone that was squashed before verdicts existed (Everything v186 and v187) has nothing to be judged by. Changing its
+records stops the push, as the full check already did.
+
+Eleven new test cases (10 failed before the fix), eight new planted faults, all caught. Targeted tests only; the complete suite is run by GitHub on the pull request.

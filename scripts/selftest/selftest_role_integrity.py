@@ -1507,7 +1507,12 @@ def test_a_late_approval_records_which_work_it_means(past):
     assert role_exceptions.records(past.root)[-1]["work"] == work_of(past, "side")
     done = published(past)
     assert done.returncode == 1 and "BLOCKED v2: " in done.stdout and "BLOCKED v2 (accepted" not in done.stdout
-    assert published(past, f"{before}..HEAD").returncode == 0
+    # The record of that number changed, so both works are judged again: the published one still has no yes of its own.
+    done = published(past, f"{before}..HEAD")
+    assert done.returncode == 1 and done.stdout.count("BLOCKED") == 1
+    assert approve("--work", git(past.root, "log", "-1", "--format=%H", "--grep=^.success. spec v2", before).strip()).returncode == 0
+    past.commit("[exception]", "human", {})
+    assert published(past).returncode == 0 and published(past, f"{before}..HEAD").returncode == 0
 
 
 @pytest.mark.parametrize("said", ["0 failed runs.", "No failed build runs.", "No tests failed.", "No mapped test failed."])
