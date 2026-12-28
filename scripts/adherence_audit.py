@@ -286,12 +286,12 @@ class Audit:
             self.facts["accepted_after_a_failure"] = True
 
     def exceptions(self) -> None:
-        for row in self.yes:
+        for n, row in enumerate(self.yes):
             what = f"{row['kind']}, {', '.join(row['files']) or 'the whole milestone'}, by {row['by']}: {row['why']}"
             if row["found_late"]:
                 self.add("confirmed", "D-319", "exceptions", f"breach reported afterwards: {what}", str(role_exceptions.RECORD), "late")
-                # Its own words, or a yes to the same thing given while the milestone was open.
-                self.rows[-1].update(needs=row["kind"], files=row["files"], accepted=row["approved"].strip() or role_exceptions.yes_to(
+                # Its own words, a later yes to the same thing, or one given while the milestone was open.
+                self.rows[-1].update(needs=row["kind"], files=row["files"], accepted=role_exceptions.settled(self.yes, n) or role_exceptions.yes_to(
                     [r for r in self.yes if not r["found_late"]], row["kind"], row["files"]))
             elif row["kind"] == "method":
                 self.add("approved", "D-319", "exceptions", f"{what}. CEO: \"{row['approved']}\"", str(role_exceptions.RECORD), "method")
@@ -590,7 +590,7 @@ def release(root: Path, spec: str) -> int:
     work = [(n, sha, False) for n, sha in [*sorted(seen.items()), *aside]]
     ended = specs_at(tip)
     base = authorship.git(root, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").strip() if base else ""
-    whole = successes(root, tip) if base else {}
+    whole = successes(root, tip)
     again = touched(root, base, tip, ended | set(whole)) if base else set()
     if again:
         beside = [row for row in parallels(root, tip, whole) if row[0] in again]
@@ -630,7 +630,9 @@ def release(root: Path, spec: str) -> int:
                 # It may be published already, and so outside this range: all of the history at the tip is asked.
                 rest = {role_exceptions.candidate_of(root, other) for other in role_exceptions.acceptances(root, spec_, tip)
                         if not role_exceptions.contains(root, sha, other)}
-                needed = [row for row in (audit.accepted, None if rest else role_exceptions.accepted(root, spec_, tip)) if needs_report(row)]
+                squash = role_exceptions.brought_in(root, spec_, tip)
+                rest |= squash or set()
+                needed = [row for row in (audit.accepted, None if rest or squash is not None else role_exceptions.accepted(root, spec_, tip)) if needs_report(row)]
                 kept = next((row for row in role_exceptions.reports_of(root, spec_, tip) if row["candidate"] not in rest), None)
                 told_ = (kept["text"], str(role_exceptions.REPORTS)) if kept else saved_report(root, spec_, sha)
                 if kept and audit.about_another(kept):
@@ -652,10 +654,23 @@ def release(root: Path, spec: str) -> int:
             elif r["area"] == "report" and r["kind"] == "insufficient":
                 print(f"adherence: v{number} NOT CHECKED: {r['text']}")
     # A squash merge drops the success commit and the history under it (D-265). Then only the record is left.
-    for number in sorted((ended - specs_at(base) | again & ended) - set(seen) - (again & set(whole))):
+    # It can also bring other work in under a number that is taken: the completion row says so (D-333).
+    old = specs_at(base)
+    changed = {n for n in ended & old if role_exceptions.accepted(root, n, tip) != role_exceptions.accepted(root, n, base)}
+    beside_ = {n for n in ended & set(whole) & (set(seen) | again | changed) if role_exceptions.brought_in(root, n, tip) is not None}
+    alone = (ended - old | again & ended) - set(seen) - (again & set(whole)) | changed - set(whole)
+    for number in sorted(alone | beside_):
         before = max((n for n in ended if n < number), default=0)
         said = role_exceptions.verdict(root, number, tip)
         late = [r for r in told if before < r["spec"] <= number]
+        shared = number in beside_ | changed
+        if shared:    # nothing that speaks of the other work under this number counts for this one
+            others = [role_exceptions.verdict(root, number, ref) for ref in
+                      [*role_exceptions.acceptances(root, number, tip), *([base] if number in changed else [])]]
+            names = role_exceptions.own_names(root, number, tip, others)
+            said = None if said in others else said
+            late = [r if r.get("work") in names else {**r, "approved": ""} for r in late
+                    if r.get("work") in names or not r.get("work") or not r["approved"].strip()]
         where = f"v{number}, history squashed, recorded verdict {said['rules'] if said else 'missing'}"
         if said is None or said["rules"] == "not audited":
             open_points = ["nobody judged it, and no approval stands in for that"]
@@ -665,10 +680,12 @@ def release(root: Path, spec: str) -> int:
                            for b in named or [] if not role_exceptions.yes_to(late, b["kind"], b["files"])]
             if said["rules"] == "broken" and not named:
                 open_points = ["the record does not say which breach it was"]
-        open_points += [f"a breach told afterwards has no yes: {r['kind']}, {', '.join(r['files'])}" for r in late
-                        if not r["approved"].strip() and not role_exceptions.yes_to(late, r["kind"], r["files"])]
+        open_points += [f"a breach told afterwards has no yes: {r['kind']}, {', '.join(r['files'])}" for n, r in enumerate(late)
+                        if not role_exceptions.settled(late, n)]
         try:
             kept, row = role_exceptions.report_of(root, number, tip), role_exceptions.accepted(root, number, tip)
+            if shared:
+                kept = role_exceptions.report_for(root, number, tip)
             if kept is None and needs_report(row):
                 open_points.append("this milestone needs a closing report, and no closing report was recorded")
             elif kept is None:

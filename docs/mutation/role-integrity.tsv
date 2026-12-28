@@ -93,3 +93,13 @@ scripts/adherence_audit.py	(n >= row["spec"] if row["found_late"] else n > row["
 scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(whole)), *beside]	one changed record has every milestone judged again
 scripts/adherence_audit.py	(ended - specs_at(base) | again & ended)	(ended - specs_at(base))	a squashed milestone is not judged again
 scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(again & set(whole)))]	the other work with the number is not judged again
+scripts/adherence_audit.py	for number in sorted(alone | beside_):	for number in sorted(alone):	work squashed in under a taken number is not judged
+scripts/adherence_audit.py	            said = None if said in others else said	            pass	the published verdict stands for the squashed work
+scripts/adherence_audit.py	                kept = role_exceptions.report_for(root, number, tip)	                pass	the published report stands for the squashed work
+scripts/adherence_audit.py	if r.get("work") in names or not r.get("work") or not r["approved"].strip()]	]	a yes for the published work reaches the squashed one
+scripts/adherence_audit.py	[r if r.get("work") in names else {**r, "approved": ""} for r in late	[r for r in late	a yes that names no work clears the squashed breach
+scripts/role_exceptions.py	for sha in others} | (squash or set())	for sha in others}	the yes of the squashed work blocks the published one
+scripts/role_exceptions.py	    if not others and squash is None:	    if not others:	the yes of the squashed work clears the published one
+scripts/adherence_audit.py	 | changed - set(whole)		a second squash under one number is not judged
+scripts/role_exceptions.py	yes_to([r for r in rows[n + 1:] if r["found_late"]], rows[n]["kind"], rows[n]["files"])	""	a yes given after the disclosure does not settle it
+scripts/role_exceptions.py	for r in rows[n + 1:] if	for r in rows if	a yes settles what was told after it
