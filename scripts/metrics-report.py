@@ -1182,6 +1182,12 @@ def evidence_block(row: dict[str, str]) -> str:
     )
 
 
+def departure(row: dict) -> str:
+    return (f"  {'FOUND AFTERWARDS' if row['found_late'] else 'approved'}: {row['kind']}, "
+            f"{', '.join(row['files']) or 'the whole milestone'}, by {row['by']}. {row['why']}"
+            + (f" Your words: \"{row['approved']}\"" if row["approved"] else ""))
+
+
 def closing_report(a: dict, late: list[dict]) -> str:
     """The milestone for the CEO, from its assessment (D-322). `late` holds the
     exceptions as recorded now, since a breach may be found afterwards.
@@ -1241,9 +1247,7 @@ def closing_report(a: dict, late: list[dict]) -> str:
             mine = sorted(name for name in names if ((kind, name) in allowed) is yes)
             if mine:
                 departures.append(f"  {what}, {note}: {', '.join(mine)}")
-    departures += [f"  {'FOUND AFTERWARDS' if row['found_late'] else 'approved'}: {row['kind']}, "
-                   f"{', '.join(row['files']) or 'the whole milestone'}, by {row['by']}. {row['why']}"
-                   + (f" Your words: \"{row['approved']}\"" if row["approved"] else "") for row in late]
+    departures += [departure(row) for row in late]
     out += departures or ["  none recorded"]
     out += ["", "Time and model use"]
     spent = a["duration"]
@@ -1260,15 +1264,39 @@ def closing_report(a: dict, late: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
+def closing_text(root: Path, assessment: dict) -> tuple[str, list[dict]]:
+    """The report from the record as it stands, and the breaches told since the assessment."""
+    spec = str(assessment.get("feature") or "").lstrip("v")
+    saved = assessment["exceptions"]
+    first = previous_spec(root, str(assessment.get("milestone_sha") or "")) or 0
+    since = [row for row in exceptions_of(root, first, int(spec) if spec.isdigit() else None)
+             if row["found_late"] and row not in saved]
+    return closing_report(assessment, saved + since), since
+
+
+def recorded_text(root: Path, spec: str, sha: str) -> str:
+    """The report recorded for exactly this milestone, or "" (D-333)."""
+    candidate = sh(root, "git", "rev-parse", "--verify", "--quiet", f"{sha}^") if sha else ""
+    for rev in ("HEAD", sha) if candidate and spec.isdigit() else ():
+        try:
+            kept = role_exceptions.report_of(root, int(spec), rev)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"closing report: the recorded one cannot be read ({exc})", file=sys.stderr)
+            continue
+        if kept and kept["candidate"] == candidate:
+            return kept["text"]
+    return ""
+
+
 def print_closing(root: Path, assessment: dict) -> None:
-    """Report only: a fault here never fails a build that passed."""
+    """Report only: a fault here never fails a build that passed. What was recorded is what is shown."""
     try:
         spec = str(assessment.get("feature") or "").lstrip("v")
-        saved = assessment["exceptions"]
-        first = previous_spec(root, str(assessment.get("milestone_sha") or "")) or 0
-        since = [row for row in exceptions_of(root, first, int(spec) if spec.isdigit() else None)
-                 if row["found_late"] and row not in saved]
-        text = closing_report(assessment, saved + since)
+        text, since = closing_text(root, assessment)
+        kept = recorded_text(root, spec, str(assessment.get("milestone_sha") or ""))
+        if kept:
+            new = [line for line in map(departure, since) if line not in kept]
+            text = kept.rstrip("\n") + "\n" + "".join(f"{line}\n" for line in (["", "Told since this report", *new] if new else []))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"closing report: cannot be written from this record ({type(exc).__name__}: {exc})", file=sys.stderr)
         return

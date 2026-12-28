@@ -53,12 +53,22 @@ scripts/role_exceptions.py	        files = merged_code(root, sha, lanes)	       
 scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line] <= max(joined, *counts):	            if now[line] > max(joined, *counts):	a merge may drop what both sides kept
 scripts/role_exceptions.py	            if not min(joined, *counts) <= now[line]	            if not min(joined, *counts) <= min(now[line], max(joined, *counts))	a merge may add what neither side had
 scripts/role_exceptions.py	        if plain and blob(plain, name) == blob(sha, name):	        if False:	a rename that merged cleanly is taken for new code
-scripts/adherence_audit.py	            frozen = role_exceptions.merged_code(self.root, sha, ["tests", APPROVED])	            frozen = []	a test or the spec changed while merging goes unseen
-scripts/adherence_audit.py	sha, ["tests", APPROVED])    # no exceptions: nothing else guards them	sha, ["tests"])	spec files written while merging go unseen
-scripts/adherence_audit.py	            if (number, sha, True) not in work:	            if False:	a false closing report is released
 scripts/adherence_audit.py	            elif kept.get("sha256") != digest(kept["text"]):	            elif False:	a squashed report may be rewritten after it was judged
 scripts/adherence_audit.py	                open_points += [f"the closing report is not true: {text_}" for text_ in kept["false"]]	                pass	a squashed false report is released
 scripts/adherence_audit.py	sure = bool(plain and handed[True]) and not named(handed[True])	sure = bool(handed[True])	ambiguous wording is called false
 scripts/adherence_audit.py	                judge(bool(sure), f"the closing report does not mention: {first}")	                judge(False, f"the closing report does not mention: {first}")	hiding a confirmed breach is only a doubt
 scripts/adherence_audit.py	(saved.read_text(errors="replace"), saved.name) if mine else None	(saved.read_text(errors="replace"), saved.name)	the saved report of another milestone counts
+scripts/adherence_audit.py	            frozen = role_exceptions.merged_spec(self.root, sha)	            frozen = []	a test or the spec changed while merging goes unseen
+scripts/role_exceptions.py	    own = names("-c", sha)    # whole files, unlike code: like no side at all	    own = set(merged_code(root, sha, ["tests", f"{VERSION.parent}/"]))	two checksum lists may be joined line by line
+scripts/role_exceptions.py	        own |= set(core)    # the version	        pass    # the version	the version of one freeze passes with the list of another
+scripts/role_exceptions.py	    return sorted(own | min(apart, key=len))	    return sorted(own)	one freeze may be merged with the tests of another
+scripts/adherence_audit.py	                    audit.report(told_)	                    pass	a false closing report is released
+scripts/adherence_audit.py	                elif needed and not kept:	                elif False:	a new milestone is released without a report
+scripts/adherence_audit.py	            if kept is None and needs_report(row):	            if False:	a squashed new milestone is released without a report
+scripts/adherence_audit.py	                if kept and audit.about_another(kept):	                if False:	a report of another revision counts
+scripts/adherence_audit.py	            elif kept["accepted"] != role_exceptions.mark(row):	            elif False:	a squashed report of other work counts
+scripts/adherence_audit.py	                self.facts["stopped"] = row["evidence"]["stopped"]	                pass	evidence that is not at hand is forgotten
+scripts/adherence_audit.py	                    judge(True, found)    # the same	                    pass    # the same	a finding can be edited out of the record
 scripts/role_exceptions.py	    for at in [rev, *git(root, "log", "--full-history", "--format=%H", rev, "--", REPORTS.as_posix()).split()]:	    for at in [rev]:	taking a false report away settles it
+scripts/completion-ledger.py	{"tasks": records, "closing_report": "required"}	{"tasks": records}	a new milestone does not say that it needs a report
+scripts/orchestrate.sh	      git add .pipeline-reports.json	      :	the build leaves its report out of the commit

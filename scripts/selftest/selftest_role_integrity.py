@@ -522,12 +522,12 @@ class History:
                     Model="local", Prompt_SHA256=hashlib.sha256(prompt.encode()).hexdigest(),
                     Reply_SHA256=hashlib.sha256(reply.encode()).hexdigest())
 
-    def finish(self, version, path="src/a.js", by=None, subject=""):
+    def finish(self, version, path="src/a.js", by=None, subject="", needs=False):
         by = {"how": "ran", "tests": 1, "smoke": False, "spec": version, "file_sha256": "0"} if by is None else by
         rows = {"T1": {"file": path, **({"accepted_by": by} if by else {})}}
         self.write(".measurement/counters", f"2026-12-29T10:00:00Z\texit rc=0 phase=x task=x spec={version} elapsed=5s\n")
         self.commit(f"[success] spec v{version}{subject}", "pipeline",
-                    {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}, str(version): {"tasks": rows}}})})
+                    {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}, str(version): {"tasks": rows, **({"closing_report": "required"} if needs else {})}}})})
 
     def audit(self, report="The coder wrote it.", *args):
         (self.root / "told.txt").write_text(report)
@@ -1127,6 +1127,44 @@ def test_taking_one_sides_spec_while_merging_is_no_breach(past):
     assert gate(past)[1]["breaches"] == []
 
 
+LISTED = "scripts/.approved/frozen-manifest"
+ONE, TWO = "tests/test_one.py", "tests/test_two.py"
+MIDDLE = "".join(f"{i}  tests/same{i}.py\n" for i in range(9))
+OURS = {LISTED: f"1  {ONE}\n{MIDDLE}", ONE: "def test_one():\n    assert one()\n"}
+THEIRS = {LISTED: f"{MIDDLE}2  {TWO}\n", TWO: "def test_two():\n    assert two()\n"}
+
+
+@pytest.mark.parametrize("result, wrong", [
+    (None, {LISTED}),                                                     # git joins the two lists without a word
+    ({LISTED: f"1  {ONE}\n{MIDDLE}2  {TWO}\n"}, {LISTED}),                 # by hand: every line stood on some side
+    ({LISTED: OURS[LISTED]}, {TWO}),                                      # one side's list, with a test of the other
+    ({LISTED: OURS[LISTED], TWO: None}, set()),                           # one side as a whole
+])
+def test_two_freezes_cannot_be_joined_line_by_line(past, result, wrong):
+    past.commit("start", "pipeline", {LISTED: MIDDLE})
+    past.freeze(2, "Cancel.")
+    past.build("src/b.js", BODY, WORDS)
+    if result and TWO in result:
+        git(past.root, "checkout", "-q", "-b", "side")
+        past.commit("side work", "pipeline", THEIRS)
+        git(past.root, "checkout", "-q", "-")
+        past.commit("main work", "pipeline", OURS)
+        git(past.root, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-commit", "-X", "ours", "side")
+        (past.root / TWO).unlink()
+        past.commit("Merge side", "pipeline", {LISTED: OURS[LISTED]})
+    else:
+        merge(past, OURS, THEIRS, result)
+    found = {file for breach in gate(past)[1]["breaches"] for file in breach["files"]}
+    assert found >= wrong and bool(found) == bool(wrong)
+
+
+def test_the_version_of_one_freeze_with_the_list_of_another_is_a_mixture(past):
+    version = "scripts/.approved/VERSION"
+    past.freeze(2, "Cancel.")
+    merge(past, {version: "3\n", LISTED: "3  x\n"}, {version: "4\n", LISTED: "4  x\n"}, {version: "4\n", LISTED: "3  x\n"})
+    assert role_exceptions.merged_spec(past.root, "HEAD") == [version, LISTED]
+
+
 def test_the_merge_that_brings_a_finished_milestone_home_is_judged_at_release(past):
     past.commit("start", "pipeline", {"src/a.js": ROWS})
     base = git(past.root, "rev-parse", "HEAD").strip()
@@ -1223,19 +1261,101 @@ def test_the_report_the_build_saved_counts_for_its_own_milestone_only(settled, m
     assert published(settled).returncode == 0
 
 
+def one_stopped(past):
+    counters = past.root / ".measurement/counters"
+    counters.write_text("2026-12-29T09:00:00Z\texit rc=1 phase=x task=x spec=2 elapsed=5s\n" + counters.read_text())
+
+
+def test_a_false_report_stays_false_where_the_evidence_is_not_kept(settled):
+    one_stopped(settled)
+    silent = "it does not say that 1 run(s) stopped"
+    assert reported(settled, TRUE)["false"] == [silent]
+    (settled.root / ".measurement/counters").unlink()    # as in CI
+    assert published(settled).returncode == 1 and silent in published(settled).stdout
+    assert reported(settled, TRUE + " It works.")["false"] == [silent], "another silent text passed for a correction"
+    kept = json.loads((settled.root / role_exceptions.REPORTS).read_text())
+    kept["specs"]["2"].update({"false": [], "evidence": {"stopped": []}})
+    settled.commit("a kinder record", "human", {str(role_exceptions.REPORTS): json.dumps(kept)})
+    assert published(settled).returncode == 1, "the finding was edited away"
+    assert reported(settled, TRUE + " One run stopped.")["false"] == []
+    assert published(settled).returncode == 0
+
+
+@pytest.mark.parametrize("field", ["candidate", "accepted"])
+def test_a_report_counts_for_exactly_the_revision_it_names(settled, field):
+    row = reported(settled, TRUE)
+    success = git(settled.root, "log", "-1", "--format=%H", "--grep=^.success. spec v2").strip()
+    assert row["candidate"] == git(settled.root, "rev-parse", success + "^").strip()
+    assert published(settled).returncode == 0
+    settled.commit("moved", "human", {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": {**row, field: "0" * 40}}})})
+    done = published(settled)
+    assert done.returncode == 1 and "is about another revision" in done.stdout
+
+
+def test_a_spec_accepted_again_needs_its_report_again(settled):
+    reported(settled, TRUE)
+    settled.commit("[plan] once more", "pipeline", {"tasks/plan.json": "{}"})
+    settled.finish(2)
+    assert published(settled).returncode == 1 and "is about another revision" in published(settled).stdout
+    reported(settled, TRUE)
+    assert published(settled).returncode == 0
+
+
+def test_only_a_milestone_that_says_so_needs_a_report(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, WORDS)
+    past.finish(2)
+    assert published(past).returncode == 0, "asked of a milestone from before the rule"
+    past.freeze(3, "Cancel twice.")
+    past.build("src/a.js", BODY + "\n// more\n", WORDS)
+    past.finish(3, needs=True)
+    done = published(past)
+    assert done.returncode == 1 and "v3: this milestone needs a closing report" in done.stdout and "BLOCKED v2" not in done.stdout
+    ledger = json.loads((past.root / role_exceptions.LEDGER).read_text())
+    del ledger["specs"]["3"]["closing_report"]
+    past.commit("not needed", "human", {role_exceptions.LEDGER: json.dumps(ledger)})
+    assert published(past).returncode == 1, "the need was edited away"
+
+
 def test_a_squashed_release_keeps_what_was_wrong_in_the_report(past):
-    def row(text, false=(), unclear=(), judged=None):
+    def row(text, false=(), unclear=(), judged=None, tasks=None):
         return {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": {
-            "text": text, "sha256": hashlib.sha256((judged or text).encode()).hexdigest(), "false": list(false), "unclear": list(unclear)}}})}
+            "text": text, "sha256": hashlib.sha256((judged or text).encode()).hexdigest(), "false": list(false), "unclear": list(unclear),
+            "candidate": "1" * 40, "accepted": role_exceptions.mark({"tasks": tasks or {}}), "evidence": {"stopped": []}}}})}
     past.commit("[report]", "human", row("All green.", ["it does not mention it"]))
     stopped = squashed(past, "followed")
     assert stopped.returncode == 1 and "the closing report is not true: it does not mention it" in stopped.stdout
     past.commit("[report]", "human", row("All is well.", judged="All green."))
     assert "changed after it was judged" in published(past).stdout and published(past).returncode == 1
+    past.commit("[report]", "human", row("All is well.", tasks={"T1": {"file": "src/z.js"}}))
+    assert "names other accepted work" in published(past).stdout and published(past).returncode == 1
     past.commit("[report]", "human", {str(role_exceptions.REPORTS): '{"specs": {"2": {"text": 1}}}'})
     assert "could not be read" in published(past).stdout and published(past).returncode == 1
     past.commit("[report]", "human", row("The coder built it.", unclear=["a doubt"]))
     assert published(past).returncode == 0 and "a doubt" in published(past).stdout
+
+
+def test_a_squashed_milestone_that_needs_a_report_is_not_released_without_one(past):
+    squashed(past, "followed")
+    past.commit("needed", "human", {role_exceptions.LEDGER: json.dumps({"specs": {
+        "1": {"tasks": {}}, "2": {"tasks": {}, "closing_report": "required"}}})})
+    assert published(past).returncode == 1 and "needs a closing report" in published(past).stdout
+
+
+def test_a_build_records_its_own_report_in_the_success_commit(released):  # noqa: F811
+    app = released
+    freeze_second(app)
+    app.models.coder = {f: [edit(*change)] for f, change in SECOND.items()}
+    built = ok(app.build())
+    assert app.subjects()[0].startswith("[success] spec v2") and not git(app.repo, "status", "--porcelain").strip()
+    assert str(role_exceptions.REPORTS) in git(app.repo, "show", "--name-only", "--format=", "HEAD").split()
+    row = role_exceptions.report_of(app.repo, 2, "HEAD")
+    assert row["candidate"] == git(app.repo, "rev-parse", "HEAD^").strip() and row["false"] == []
+    assert row["text"] in built.stdout and row["text"] == (app.repo / ".measurement/closing-v2.txt").read_text()
+    assert role_exceptions.accepted(app.repo, 2, "HEAD")["closing_report"] == "required"
+    done = subprocess.run([sys.executable, str(SCRIPTS / "adherence_audit.py"), "--release", "HEAD~1..HEAD"],
+                          cwd=app.repo, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout
 
 
 def test_the_report_command_commits_what_the_ceo_was_told(released, tmp_path):  # noqa: F811
@@ -1247,6 +1367,8 @@ def test_the_report_command_commits_what_the_ceo_was_told(released, tmp_path):  
     text.write_text("It works.\n")
     ok(app.swbp("report", str(text), "v1"))
     assert app.subjects()[0] == "[report] what the CEO was told about v1"
+    ok(app.swbp("report"))
+    assert role_exceptions.report_of(app.repo, 1, "HEAD")["text"].startswith("MILESTONE v1")
     assert not git(app.repo, "status", "--porcelain").strip()
 
 

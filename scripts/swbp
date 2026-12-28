@@ -26,7 +26,7 @@ usage() {
   echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
-  echo "       report -- <file> [vN]             (keep the report the CEO was given, <file> as a full path; a false one stops the release, D-333)" >&2
+  echo "       report [-- [<file>] [vN]]         (record the closing report; the build does it itself. <file>, as a full path, is a corrected text, D-333)" >&2
   echo "       exception -- --kind <kind> --files <file>... --why <text> --by <who> --approved <the CEO's words>" >&2
   echo "                                        (the CEO's yes to a role doing another's work, D-319)" >&2
   exit 2
@@ -251,17 +251,19 @@ case "$CMD" in
     swbp_commit human "[exception] $(python3 "$SCRIPT" list | python3 -c 'import json, sys; r = json.load(sys.stdin)[-1]; print("breach found late:" if r["found_late"] else "approved by the CEO:", r["kind"], ", ".join(r["files"]))')" .pipeline-exceptions.jsonl
     exit $? ;;
   report)
-    { [ $# = 1 ] || [ $# = 2 ]; } || die "report needs the text the CEO was given: swbp report --app <path> -- <file> [vN]"
+    file="" spec=""
+    case "${1:-}" in v[0-9]*) spec="$1"; shift ;; ?*) file="$1"; shift; spec="${1:-}"; [ $# = 0 ] || shift ;; esac
+    [ $# = 0 ] || die "usage: swbp report --app <path> [-- [<file>] [vN]]"
     [ -z "$(git status --porcelain -- .pipeline-reports.json)" ] \
       || die "commit or restore .pipeline-reports.json first"
     said=0
-    python3 "$SCRIPT" --record-report "$1" --milestone "${2:-}" || said=$?
+    python3 "$SCRIPT" --record-report "$file" --milestone "$spec" || said=$?
     [ "$said" -le 1 ] || exit "$said"
     [ -n "$(git status --porcelain -- .pipeline-reports.json)" ] || exit "$said"   # the same text again
     # shellcheck disable=SC1091
     source "$ROOT/scripts/git-provenance.sh"
     git add -- .pipeline-reports.json
-    swbp_commit human "[report] what the CEO was told${2:+ about $2}$([ "$said" = 0 ] || echo ', NOT TRUE')" .pipeline-reports.json || exit $?
+    swbp_commit human "[report] what the CEO was told${spec:+ about $spec}$([ "$said" = 0 ] || echo ', NOT TRUE')" .pipeline-reports.json || exit $?
     exit "$said" ;;
   commit)
     [ $# -ge 1 ] || die "commit needs a subject: swbp commit --app <path> -- <subject> [file...]"

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -103,17 +104,38 @@ def verdict(root: Path, spec: int | None, rev: str = "") -> dict | None:
         return None
 
 
-def report_of(root: Path, spec: int, rev: str) -> dict | None:
-    """What the CEO was told about `spec`, as committed at `rev`, or None. A report that was
+def accepted(root: Path, spec: int, rev: str) -> dict | None:
+    """The completion row of `spec` at `rev`: what was accepted, file by file. A squash keeps it."""
+    text = content(root, LEDGER, rev)
+    return json.loads(text)["specs"].get(str(spec)) if text else None
+
+
+def mark(row: dict | None) -> str:
+    return hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+
+def reports_of(root: Path, spec: int, rev: str) -> list[dict]:
+    """Every report about `spec` committed up to `rev`, the one that counts first. A report that was
     taken out again still counts as it last stood: a correction replaces it, removal does not."""
+    rows: list[dict] = []
     for at in [rev, *git(root, "log", "--full-history", "--format=%H", rev, "--", REPORTS.as_posix()).split()]:
-        row = json.loads(content(root, REPORTS, at) or '{"specs": {}}')["specs"].get(str(spec))
-        if row is not None:
-            if not isinstance(row, dict) or not isinstance(row.get("text"), str) or not all(
-                    isinstance(row.get(k), list) for k in ("false", "unclear")):
-                raise ValueError(f"unreadable row for v{spec} in {REPORTS}")
-            return row
-    return None
+        try:
+            row = json.loads(content(root, REPORTS, at) or '{"specs": {}}')["specs"].get(str(spec))
+            if row is None or row in rows:
+                continue
+            if not all(isinstance(row[k], str) for k in ("text", "sha256", "candidate", "accepted")) or not all(
+                    isinstance(row[k], list) for k in ("false", "unclear")) or not isinstance(row["evidence"]["stopped"], list):
+                raise ValueError("a field has the wrong form")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            if rows:
+                continue    # an older one that was put right
+            raise ValueError(f"unreadable row for v{spec} in {REPORTS}: {exc}") from exc
+        rows.append(row)
+    return rows
+
+
+def report_of(root: Path, spec: int, rev: str) -> dict | None:
+    return next(iter(reports_of(root, spec, rev)), None)
 
 
 def two_verdicts(row: dict | None) -> list[str]:
@@ -139,6 +161,35 @@ def approved_files(root: Path, kind: str) -> set[str]:
             for file in row["files"]}
 
 
+def blob_of(root: Path, rev: str, name: str) -> str:
+    entry = git(root, "ls-tree", "--full-tree", rev, "--", name).split() if rev else []
+    return entry[2] if entry else ""
+
+
+def merged_spec(root: Path, sha: str) -> list[str]:
+    """Files of the frozen spec that a merge put together itself (D-333). A freeze is one whole:
+    version, checksum list, and the tests and documents on that list. A merge may take one side's,
+    never a mixture, even when each line, or each file, stood on some side. Git's own clean joining
+    of two freezes is a mixture too: nobody froze the result."""
+    parents = git(root, "log", "-1", "--format=%P", sha).split()
+    if len(parents) < 2:
+        return []
+
+    def names(*args: str) -> set[str]:
+        return {n for n in git(root, "diff-tree", "-r", "--name-only", "-z", "--no-commit-id", *args, "--",
+                               "tests", f"{VERSION.parent}/").split("\0") if n}
+
+    own = names("-c", sha)    # whole files, unlike code: like no side at all
+    core = [VERSION.as_posix(), (VERSION.parent / "frozen-manifest").as_posix()]
+    now = [blob_of(root, sha, f) for f in core]
+    sides = [p for p in parents if [blob_of(root, p, f) for f in core] == now]
+    if not sides and not own & set(core):
+        own |= set(core)    # the version of one freeze with the list of another
+    listed = {line.split(None, 1)[1] for line in (content(root, Path(core[1]), sha) or "").splitlines() if len(line.split(None, 1)) == 2}
+    apart = [{n for n in names(p, sha) if n.startswith("tests/") or n in listed} for p in sides or parents]
+    return sorted(own | min(apart, key=len))
+
+
 def merged_code(root: Path, sha: str, lanes: list[str]) -> list[str]:
     """Files under `lanes` to which the merge itself gave content that neither side had, or
     from which it took what every side kept (D-333). What came in with a side is judged where
@@ -150,8 +201,7 @@ def merged_code(root: Path, sha: str, lanes: list[str]) -> list[str]:
         return []
 
     def blob(rev: str, name: str) -> str:
-        entry = git(root, "ls-tree", "--full-tree", rev, "--", name).split() if rev else []
-        return entry[2] if entry else ""
+        return blob_of(root, rev, name)
 
     def lines(rev: str, name: str) -> Counter:
         found = blob(rev, name)

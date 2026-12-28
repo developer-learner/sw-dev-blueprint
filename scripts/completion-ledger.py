@@ -316,7 +316,9 @@ def record(args):
             "fingerprint": expected_fingerprint,
             "accepted_by": accepted_by(args.task_state, task, digest),
         }
-    ledger["specs"][str(args.spec_version)] = {"tasks": records}
+    # D-333: from this builder on, a milestone is released only with its closing report recorded.
+    # The row says so itself, so earlier milestones, whose row does not, are not asked for one.
+    ledger["specs"][str(args.spec_version)] = {"tasks": records, "closing_report": "required"}
     newest = sorted(ledger["specs"], key=int, reverse=True)[:MAX_SPECS]
     ledger["specs"] = {
         version: ledger["specs"][version]

@@ -33,19 +33,25 @@
 5. Code inside the first freeze commit is code by another role, also in the closing report.
 6. What a merge itself adds is judged: lines neither side had, or lines every side kept that are
    gone. It counts in the build, before acceptance, and at release for the merge that brings a
-   finished milestone home. Choosing between the sides adds nothing. No file of the frozen spec is
-   left out: the checksum list covers neither itself, the version nor `DELTA-vN.json`, is checked
-   only when a build starts, and is written anew by the next freeze.
+   finished milestone home. Choosing between the sides adds nothing. The frozen spec is stricter: a
+   freeze is one whole, so a merge takes one side's version, checksum list and listed files together.
+   A joined list is a breach even when every line stood on some side, or when git joined it.
 7. (the CEO's) A closing report confirmed false stops the release until a true one is recorded with
    `swbp report`; no approval clears it. Confirmed means: it contradicts, or keeps silent about, what
    is itself confirmed, in words with one reading. Anything else is shown as a doubt and stops nothing.
+   What it was found on is kept with it, so it stays false where that evidence is missing, as in CI.
+8. (the CEO's) A new milestone is released only with a recorded report. The build writes it and puts it in
+   the `[success]` commit. The completion row says that it is needed; earlier rows do not, so nothing is
+   asked of earlier milestones.
+9. A report names the tested candidate and the accepted work. At release both must be this milestone's.
+   After a squash only the accepted work can be compared.
 **An audit that did not finish** stops acceptance and release, and no approval clears it (the CEO's
 decision; a kind of approval for that was tried and removed). A squashed milestone without a verdict
 therefore cannot be published by the guard: keep the history, or bring the verdict with it.
 **Limits:** a breach by supplied code ends when the coder has really written the file anew, not when
 its number changes. In a merge, the same lines in another order are not seen, nor is a conflict
-settled with new code on a branch that is then squashed after its verdict. A report nobody recorded
-is shown as not checked and stops nothing. The recorded text can differ from what the CEO was told.
+settled with new code on a branch that is then squashed after its verdict. An earlier milestone without
+a report is shown as not checked. The recorded text can differ from what the CEO was told.
 **Do not suggest:** a general approval that covers whatever was found.
 
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know

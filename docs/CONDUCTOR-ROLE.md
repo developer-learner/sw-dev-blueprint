@@ -49,9 +49,10 @@ CEO about any breach you find at once, old ones included.
    Have engineering investigate unreliable tests. Give the CEO the app
    link or launch steps and a short real-world task from the frozen PRD.
    Relay the closing report (`.measurement/closing-vN.txt`, D-322) without
-   leaving out a line under "Departures from the method". Then record the text the
-   CEO was given: `scripts/swbp report --app <app> -- <file>` (D-333). If it is found
-   not true, tell the CEO what was wrong, and record the corrected text.
+   leaving out a line under "Departures from the method". The build has
+   recorded it (D-333). If you give the CEO another text, record that one:
+   `scripts/swbp report --app <app> -- <file>`. If a report is found not true, tell
+   the CEO what was wrong, and record the corrected text the same way.
 3. **Exit 2** — preserve the briefing at
    `.pipeline-state/escalations/BATCH.md` for the TPM. Route it internally
    when available. Report the product impact and any business choice.

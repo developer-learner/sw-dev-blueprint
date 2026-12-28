@@ -1,6 +1,6 @@
 # Role integrity repairs: for the second re-review
 
-> **Read sections 11 to 13 first.** The five gaps of the last verdict are fixed on top of main
+> **Read sections 11 to 14 first; 14 answers the last three concerns.** The five gaps of the last verdict are fixed on top of main
 > `6f40b2a`, the `unaudited` approval is removed, merges are judged, and a false closing report stops the release.
 > **This version has not been tested.** The CEO holds all test runs until an independent code
 > review. The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
@@ -40,7 +40,8 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
-| tip | A false closing report stops the release; no spec file is skipped in a merge (section 13) |
+| tip | Reports recorded by the build, required and bound to their revision; a freeze is merged as a whole (section 14) |
+| `6ab6bd3` | A false closing report stops the release; no spec file is skipped in a merge (D-333); untested |
 | `60035b7` | No approval stands in for an audit; code added while merging is judged (D-333); untested |
 | `c16b3ca` | Close the five gaps of the re-review (D-333); not yet tested in full |
 | `32089fb` | Bring in main up to D-332 |
@@ -266,7 +267,7 @@ name each file, stays as it is.
   `.pipeline-reports.json`. A false one is kept too, so the history shows both.
 - The release check reads that text from the revision published and judges it again. No approval clears it.
   Removing it does not help: the last recorded text counts until another replaces it.
-- With nothing recorded, the report this folder's build saved is judged, if it belongs to exactly that milestone. It
+- With nothing recorded (since section 14 only possible for earlier milestones), the report this folder's build saved is judged, if it belongs to exactly that milestone. It
   can only add a reason to stop.
 - After a squash the milestone cannot be judged again, so the findings kept with the report count. A text
   changed after it was judged stops the release. Correct a false report before the squash.
@@ -296,7 +297,7 @@ The check for changes made while merging left out five kinds of file. For each I
 
 The app guard reports changes to these paths, but it accepts a merge when any commit in the merged line touched the same path with the
 right role, and it only reports unless an app sets `guard=enforce`. None of the three apps does today.
-So every exclusion is gone. Taking one side's file is still no breach. Ordinary commits never had these exclusions.
+So every exclusion is gone. Section 14 makes this stricter: one side's freeze has to be taken as a whole. Ordinary commits never had these exclusions.
 Consequence: two branches that both froze cannot have their checksum lists joined by hand. Take one side and freeze again. In the
 history of the three apps, one merge of 77 (Testchat, 10 August 2026) left such a file different from both sides.
 
@@ -307,23 +308,58 @@ Tests: `test_a_false_report_stops_the_release_until_a_true_one_is_recorded` (4 c
 
 **Please look closely at**
 
-1. **A report nobody recorded stops nothing.** It is printed as "not checked". So the block can be avoided by not recording, and CI has only what was
-   recorded. Requiring a recorded report would be a new rule; it is not built, and is the CEO's to decide.
+1. A report nobody recorded stopped nothing in that version. The CEO has since decided: section 14.
 2. The recorded text is what the conductor says the CEO was told. Nothing proves it is the same text.
 3. The check reads words, not meaning. "Handed over: nothing" counts as a mention of handing over, and a false statement in
    unusual words is at most a doubt.
 4. A merge that adds or changes approvals, verdicts or reports themselves (`.pipeline-*` files) is not judged as such.
 5. `.pipeline-reports.json` was added to the files that do not make a full test run out of date (`readiness.py`).
 
-## 14. Where everything stands
+## 14. Reports are automatic and required, and the reviewer's three concerns
+
+**The CEO's decision: a new milestone needs a recorded report, made without any action by the CEO, and not
+retrospectively.**
+
+- The build writes the report itself and puts it in the `[success]` commit. To do so it first makes that commit as an unnamed draft
+  object (`git commit-tree`, no branch moves), judges and reports on it, and then makes the real one through the usual broker.
+- What the build prints, and what landing prints on the Mac, is the recorded text.
+- The completion row of the milestone says `"closing_report": "required"`. Rows written by earlier builders do not, so earlier
+  milestones are not asked for one. The need is read from the success commit too, so a later edit does not remove it.
+- If the report cannot be written, the build still counts and says so, and the release is stopped.
+  `scripts/swbp report --app APP` without a file writes and records it afterwards.
+
+| Concern | What changed | Tests |
+|---|---|---|
+| 1. A false report has to stay blocking in CI, without the local evidence | The record keeps what the finding rested on: the stopped runs, the only evidence that is not in git. All recorded versions count, so neither another silent text nor editing the record clears it | `test_a_false_report_stays_false_where_the_evidence_is_not_kept` |
+| 2. Bound to the exact revision | The record names the tested candidate (the parent of `[success]`) and a checksum of the completion row. Both are compared at release. Accepted again, rebased or copied from elsewhere: stopped until recorded again | `test_a_report_counts_for_exactly_the_revision_it_names` (2 cases), `test_a_spec_accepted_again_needs_its_report_again` |
+| 3. Joined checksum lists | **The reviewer was right: they passed**, both by hand and when git joined them by itself. `merged_spec()` now asks whether version, list, listed files and tests are together one side's freeze | `test_two_freezes_cannot_be_joined_line_by_line` (4), `test_the_version_of_one_freeze_with_the_list_of_another_is_a_mixture` |
+
+Further tests: `test_only_a_milestone_that_says_so_needs_a_report`, `test_a_squashed_milestone_that_needs_a_report_is_not_released_without_one`,
+`test_a_build_records_its_own_report_in_the_success_commit`; the squash test of section 13 now covers other accepted work too.
+
+Checked by reading history, not by running the new code: of 77 merges in the three apps, one mixes two freezes (Testchat, 10 August 2026).
+
+**Please look closely at**
+
+1. The record names the candidate and not the `[success]` commit, since a commit cannot contain its own name. That commit adds
+   only bookkeeping on top of the candidate.
+2. After a squash the candidate is no longer in the history. Only the completion row can be compared, and the recorded findings
+   are trusted as they stand.
+3. For an earlier milestone with no recorded report, a false report saved in this folder stops the release here, but CI cannot see it.
+4. The need for a report rests on the builder that made the completion row. An older builder does not ask for it.
+5. The generated report is judged by the same program that writes it. It is no second opinion.
+6. `merged_spec()` without a checksum list compares only the tests, whole files and the version.
+
+## 15. Where everything stands
 
 | | State |
 |---|---|
-| Implemented | sections 1 to 13 |
-| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 and 13: **never executed, neither the code nor its tests. Expect defects** |
-| Independently verified | not this version. Two earlier reviews ended in HOLD |
+| Implemented | sections 1 to 14 |
+| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 to 14: **never executed, neither the code nor its tests. Expect defects** |
+| Independently verified | not this version. Two earlier reviews ended in HOLD, and a later one raised the three concerns of section 14 |
 | Approved | nothing for merging |
 
-Not run on this version: the complete suite; the planted faults (62 for this work, of which 27 were written for sections 11 to 13
+Not run on this version: the complete suite; the planted faults (72 for this work, of which 37 were written for sections 11 to 14
 and never run, and one was rewritten; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
-Checked without running tests: the linter is clean, and each planted fault for this work matches the code exactly once.
+Section 14 also changes how every build finishes (`orchestrate.sh`, `completion-ledger.py`), so the build tests matter most.
+Checked without running tests: the linter and shell checks are clean, and each planted fault for this work matches the code exactly once.

@@ -797,6 +797,15 @@ finalize_success() {
   # A failed [success] commit surfaces (exit 3, checkpoint kept) instead of
   # exiting 0 with the runtime state already deleted.
   if ! git diff --cached --quiet; then
+    # D-333: the closing report goes into the same commit, bound to the candidate that was
+    # tested. Without it the build still counts, but nothing can be released.
+    report_rc=0
+    python3 "$(dirname "$METRICS_REPORT_TOOL")/adherence_audit.py" --propose-report "$success_subject" || report_rc=$?
+    if [ "$report_rc" -le 1 ] && [ -f .pipeline-reports.json ]; then
+      git add .pipeline-reports.json
+    else
+      echo "WARNING: the closing report was not recorded, so this milestone cannot be released yet. Run: scripts/swbp report --app <app>" >&2
+    fi
     if ! swbp_commit pipeline "$success_subject"; then
       echo "orchestrate: validation PASSED for v$FROZEN_V but FINALIZATION FAILED — the [success] commit did not land (signing/identity/hook). Durable results were persisted (completion ledger, measurement, evidence); runtime state kept at $STATE_DIR for recovery. Re-run finalization or commit the staged changes manually." >&2
       SUCCESS_RECORDED=1
