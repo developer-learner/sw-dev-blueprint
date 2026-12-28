@@ -1,9 +1,8 @@
 # Role integrity repairs: for the second re-review
 
-> **Read section 15 first: the three corrections to `004f601`. Sections 11 to 14 lead up to it.** The five gaps of the last verdict are fixed on top of main
-> `6f40b2a`, the `unaudited` approval is removed, merges are judged, and a false closing report stops the release.
-> **This version has not been tested.** The CEO holds all test runs until an independent code
-> review. The results in section 3 belong to an earlier version (`8736241`) and do not cover it.
+> **Read sections 15 to 17 first.** The three corrections to `004f601`, the safeguard for parallel branches, and
+> the full verification. Statements further up that something "was not run" describe the version of that time;
+> section 17 replaces them.
 
 Branch `fix/role-integrity`, worktree `~/dev/swbp-role-integrity`, local, not pushed.
 Contains main up to `6f40b2a` (its D-330 to D-332); ours are D-319 to D-322, D-325 to D-329 and D-333.
@@ -40,7 +39,11 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
-| tip | Three corrections to `004f601` (section 15) |
+| tip | This handoff, one planted fault rewritten; no change to the code |
+| `fc5dfc5` | Make one planted fault do what it says (D-333) |
+| `d376bc0` | Test that a recorded finding counts where it cannot be repeated (D-333) |
+| `be687ab` | Judge both milestones when merged branches share a number; simulate a whole milestone (D-333) |
+| `c3218b1` | Check stated run counts, take the frozen spec whole, find vN on this branch (D-333); untested |
 | `004f601` | The build records its closing report, bound to its revision; a freeze is merged as a whole (D-333); untested |
 | `6ab6bd3` | A false closing report stops the release; no spec file is skipped in a merge (D-333); untested |
 | `60035b7` | No approval stands in for an audit; code added while merging is judged (D-333); untested |
@@ -367,16 +370,36 @@ Read from history, without running the new code: of 78 merges in the three apps,
 spec number and are then merged, the release judges one of the two, the one `successes()` picks. That was so before. The same number
 twice also means two freezes, which point 2 stops when the merge mixes them, but not when it takes one side whole.
 
-## 16. Where everything stands
+## 16. Two milestones with one number on parallel branches
+
+Section 15 named this gap; the CEO then had it closed. If two branches each accept work under the same spec number and
+are merged, `parallels()` now finds the acceptance that the counting one does not contain, and the release judges both.
+Each needs its own true report: the other's came in with its branch and is recognised by the candidate it names. A
+number accepted twice on one line is still one milestone.
+Tests: `test_two_milestones_with_one_number_are_both_judged`, `test_two_clean_milestones_with_one_number_pass`,
+`test_the_other_milestone_brings_its_own_report` (3 cases).
+Limit: an approval names a spec number and files, not a branch. A yes for a file in one of the two also covers a breach of the same
+kind in the same file of the other.
+
+## 17. Verification
+
+| Check | Result |
+|---|---|
+| Repair tests, first run ever | 418 passed, 2 failed. One was a fault in the code (section 16: a clean milestone was refused because of the other one's report), one a wrong expectation in a test |
+| Simulated milestone | passes: freeze, build, release check on a copy with no run records (as in CI), a false report stopped there, corrected, merged, squashed, and stopped again without its report. Real commands, scripted stand-in models: `test_a_whole_milestone_from_freeze_to_release` |
+| Complete suite | `fc5dfc5`: 2,180 passed, 0 failed. Only this handoff changed after it |
+| Planted faults, this work | 77 of 77 caught, after two corrections: one gap in the tests, now `test_a_recorded_finding_counts_even_when_nothing_here_repeats_it`; and one planted fault that only crashed the check, which still blocks, rewritten so that it does what it says |
+| Planted faults, older | 177 of 177 caught: 159 by their own small test sets, 12 by a wider set, 6 by the two test files that guard them. No test was changed for these |
+| Historical replay | 161 milestones in four apps since 11 October 2026, read-only: 54 with a confirmed breach, 27 only suspected, 80 with nothing found, none that could not be judged. Before the gap fixes: 159 milestones, 54, 26 and 79 |
+
+The planted faults ran in parallel with the existing `mutation-pass.sh`, which gives each run its own copy of the
+committed code. A fault that the quick tests did not catch was run again on all repair tests.
 
 | | State |
 |---|---|
-| Implemented | sections 1 to 15 |
-| Tested | version `8736241`, in full. Section 11: one partial run with one failure, corrected and not rerun. Sections 12 to 15: **never executed, neither the code nor its tests. Expect defects** |
-| Independently verified | not this version. Two earlier reviews ended in HOLD, and two later ones raised the points of sections 14 and 15 |
+| Implemented | sections 1 to 16 |
+| Tested | yes, as above, by the author |
+| Independently verified | not this version. The reviewer read `004f601`; what came after it is sections 15 and 16 |
 | Approved | nothing for merging |
 
-Not run on this version: the complete suite; the planted faults (76 for this work, of which 41 were written for sections 11 to 15
-and never run, and one was rewritten; 177 older); the replay of section 5, whose counts may rise; the timings of section 8.
-Section 14 also changes how every build finishes (`orchestrate.sh`, `completion-ledger.py`), so the build tests matter most.
-Checked without running tests: the linter and shell checks are clean, and each planted fault for this work matches the code exactly once.
+Not covered: a real milestone with a real model, a real app moved to this builder, and the timings of section 8, which were not repeated.
