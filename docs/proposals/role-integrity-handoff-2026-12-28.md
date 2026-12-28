@@ -1,6 +1,6 @@
 # Role integrity repairs: for the second re-review
 
-> **Read sections 19 and 18 first, then 15 to 17.** The three corrections to `004f601`, the safeguard for parallel branches, and
+> **Read sections 20, 19 and 18 first, then 15 to 17.** The three corrections to `004f601`, the safeguard for parallel branches, and
 > the full verification. Statements further up that something "was not run" describe the version of that time;
 > section 17 replaces them.
 
@@ -434,3 +434,18 @@ An older milestone that was squashed before verdicts existed (Everything v186 an
 records stops the push, as the full check already did.
 
 Eleven new test cases (10 failed before the fix), eight new planted faults, all caught. Targeted tests only; the complete suite is run by GitHub on the pull request.
+
+## 20. Two findings after the merge (`18f81be`)
+
+Both were reproduced on the merged version and corrected on the CEO's word. No app used that version.
+
+1. **Work squashed in under a published number was not judged.** Only new numbers were. It was wider than reported: a recorded breach
+   without a yes passed too, also in the full check. Now a completion row that belongs to no acceptance in the
+   history is judged by its own record (`brought_in()`, `report_for()`), and neither work's records count for the other.
+   In the four apps all 134 completion rows are those of their acceptance, so nothing published is read differently.
+2. **A yes given in a row of its own after the disclosure did not settle it.** Now it does, for the same kind, files and work, and
+   only in that order (`settled()`). The squashed path used to accept either order.
+
+Limit: a squash whose conflict is settled by dropping its completion row, verdict and report leaves nothing to see it by.
+
+New regression tests and ten new planted faults. Targeted tests only; GitHub runs the complete suite on the pull request.

@@ -84,12 +84,22 @@ scripts/role_exceptions.py	    if len(known) > 1 or (args.work and not known):	 
 scripts/adherence_audit.py	|(?:failed|halted|discarded)\s+(?:build\s+)?runs?)\b", re.I)	)\b", re.I)	no failed runs passes with a stopped run
 scripts/adherence_audit.py	self.OF_TESTS.sub("", text), re.I):	text, re.I):	a word about tests hides a stopped run
 scripts/adherence_audit.py	tip) if row["candidate"] not in rest), None)	tip)), None)	the report of the wrong branch is judged
-scripts/adherence_audit.py	None if rest else role_exceptions.accepted(root, spec_, tip)	role_exceptions.accepted(root, spec_, tip)	the other milestone decides whether a report is needed
+scripts/adherence_audit.py	None if rest or squash is not None else role_exceptions.accepted(root, spec_, tip)	role_exceptions.accepted(root, spec_, tip)	the other milestone decides whether a report is needed
 scripts/adherence_audit.py	        changed |= {int(n) for n in old.keys() | new.keys() if old.get(n) != new.get(n)}	        pass	a report changed after publication is not judged
 scripts/adherence_audit.py	    for path in (role_exceptions.REPORTS, role_exceptions.VERDICTS):	    for path in (role_exceptions.REPORTS,):	a squashed verdict changed after publication is not judged
 scripts/adherence_audit.py	[r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]	[r for r in new_ if r not in old_]	an approval taken out after publication is not noticed
 scripts/adherence_audit.py	[r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]	[r for r in old_ if r not in new_]	a breach told after publication is not noticed
 scripts/adherence_audit.py	(n >= row["spec"] if row["found_late"] else n > row["after"])	n >= row["spec"] and row["found_late"]	an approval given during a build belongs to no milestone
 scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(whole)), *beside]	one changed record has every milestone judged again
-scripts/adherence_audit.py	(ended - specs_at(base) | again & ended)	(ended - specs_at(base))	a squashed milestone is not judged again
+scripts/adherence_audit.py	(ended - old | again & ended)	(ended - old)	a squashed milestone is not judged again
 scripts/adherence_audit.py	*((n, whole[n]) for n in sorted(again & set(whole))), *beside]	*((n, whole[n]) for n in sorted(again & set(whole)))]	the other work with the number is not judged again
+scripts/adherence_audit.py	for number in sorted(alone | beside_):	for number in sorted(alone):	work squashed in under a taken number is not judged
+scripts/adherence_audit.py	            said = None if said in others else said	            pass	the published verdict stands for the squashed work
+scripts/adherence_audit.py	                kept = role_exceptions.report_for(root, number, tip)	                pass	the published report stands for the squashed work
+scripts/adherence_audit.py	if r.get("work") in names or not r.get("work") or not r["approved"].strip()]	]	the published work's yes is held against the squashed one
+scripts/adherence_audit.py	[r if r.get("work") in names else {**r, "approved": ""} for r in late	[r for r in late	a yes that names no work clears the squashed breach
+scripts/role_exceptions.py	for sha in others} | (squash or set())	for sha in others}	the yes of the squashed work blocks the published one
+scripts/role_exceptions.py	    if not others and squash is None:	    if not others:	the yes of the squashed work clears the published one
+scripts/adherence_audit.py	 | changed - set(whole)	 | set()	a second squash under one number is not judged
+scripts/role_exceptions.py	yes_to([r for r in rows[n + 1:] if r["found_late"]], rows[n]["kind"], rows[n]["files"])	""	a yes given after the disclosure does not settle it
+scripts/role_exceptions.py	for r in rows[n + 1:] if	for r in rows if	a yes settles what was told after it

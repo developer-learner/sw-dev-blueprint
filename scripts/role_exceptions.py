@@ -118,16 +118,45 @@ def rivals(root: Path, spec: int, success: str, rev: str) -> list[str]:
             if not contains(root, success, sha) and not contains(root, sha, success)]
 
 
+def brought_in(root: Path, spec: int, rev: str) -> set[str] | None:
+    """A squash can bring other work in under a number that was accepted here: then the completion row at `rev`
+    is not the one of any acceptance in the history. The revisions that work was tested and reported as, or None."""
+    row, known = accepted(root, spec, rev), acceptances(root, spec, rev)
+    if row is None or not known or row in [accepted(root, spec, sha) for sha in known]:
+        return None
+    return own_names(root, spec, rev, [verdict(root, spec, sha) for sha in known])
+
+
+def own_names(root: Path, spec: int, rev: str, others: list[dict | None]) -> set[str]:
+    """What a squashed work is called in its own records: not in those that `others` left there."""
+    said, report = verdict(root, spec, rev), report_for(root, spec, rev)
+    names = {report["candidate"]} if report else set()
+    if said and said not in others and isinstance(said.get("judged"), str):
+        names.add(said["judged"])
+    return names
+
+
+def report_for(root: Path, spec: int, rev: str) -> dict | None:
+    """The report about the very work that the completion row at `rev` describes."""
+    row = mark(accepted(root, spec, rev))
+    return next((report for report in reports_of(root, spec, rev) if report["accepted"] == row), None)
+
+
+def settled(rows: list[dict], n: int) -> str:
+    """The CEO's words on the breach told in row `n`: in it, or given for the same thing afterwards."""
+    return rows[n]["approved"].strip() or yes_to([r for r in rows[n + 1:] if r["found_late"]], rows[n]["kind"], rows[n]["files"])
+
+
 def for_this_work(root: Path, rows: list[dict], spec: int, success: str, rev: str) -> list[dict]:
     """The rows that speak of the work accepted in `success`. Only where a number stands for two
     works does this matter: then a yes counts for the one it was given for, and one that does not
     say which counts for neither (D-333)."""
-    others = rivals(root, spec, success, rev)
-    if not others:
+    others, squash = rivals(root, spec, success, rev), brought_in(root, spec, rev)
+    if not others and squash is None:
         return rows
     mine = {candidate_of(root, sha) for sha in acceptances(root, spec, rev)
             if contains(root, success, sha) and not any(contains(root, other, sha) for other in others)}
-    theirs = {candidate_of(root, sha) for sha in others}
+    theirs = {candidate_of(root, sha) for sha in others} | (squash or set())
     had, they_had = records(root, success), [row for sha in others for row in records(root, sha)]
     out = []
     for row in rows:

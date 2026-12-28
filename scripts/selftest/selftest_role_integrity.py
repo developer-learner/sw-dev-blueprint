@@ -1660,6 +1660,120 @@ def test_a_later_push_with_an_unreadable_record_is_not_released(settled, name):
     assert published(settled, "HEAD~1..HEAD").returncode == 0
 
 
+def specs_in(past, name, rev="HEAD"):
+    return json.loads(role_exceptions.content(past.root, name, rev) or '{"specs": {}}')["specs"]
+
+
+def verdict_on(past, rev, rules, breaches=()):
+    return {"tests": "passed", "rules": rules, "judged": work_of(past, rev), "breaches": list(breaches),
+            **{kind: [] for kind in adherence_audit.KINDS}}
+
+
+def squashed_beside(past, rules="followed", breaches=(), bring=(), rows=(), ours=WORDS, our_rows=()):
+    """v2 accepted and published here; other work, accepted as v2 on a branch, comes in as one squash commit
+    with its completion row and the records in `bring`. Returns what was published, and the branch's work."""
+    here_ = git(past.root, "branch", "--show-current").strip()
+    git(past.root, "checkout", "-q", "-b", "side")
+    past.freeze(2, "Another change.")
+    past.build("src/b.js", BODY, HANDED if breaches else WORDS)
+    past.finish(2, path="src/b.js", needs=True)
+    recorded_for(past, "The coder was handed the finished code of src/b.js. That was a breach." if breaches else "The coder wrote it.")
+    row, theirs = specs_in(past, role_exceptions.LEDGER), work_of(past, "HEAD")
+    report, verdict = specs_in(past, role_exceptions.REPORTS), {"2": verdict_on(past, "HEAD", rules, breaches)}
+    git(past.root, "checkout", "-q", here_)
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, ours)
+    past.finish(2, needs=True)
+    past.commit("verdict", "human", {str(role_exceptions.VERDICTS): json.dumps({"specs": {"2": verdict_on(past, "HEAD", "followed")}})})
+    recorded_for(past, TRUE if ours == HANDED else "The coder wrote it.")
+    if our_rows:
+        told(past, *({**r, "work": work_of(past, "HEAD")} for r in our_rows))
+    assert published(past).returncode == 0
+    base = here(past)
+    files = {role_exceptions.LEDGER: json.dumps({"specs": row}), "src/b.js": BODY}
+    if "report" in bring:
+        files[str(role_exceptions.REPORTS)] = json.dumps({"specs": report})
+    if "verdict" in bring:
+        files[str(role_exceptions.VERDICTS)] = json.dumps({"specs": verdict})
+    if rows:
+        files[str(role_exceptions.RECORD)] = "".join(json.dumps({**r, **({"work": theirs} if r.get("work") == "theirs" else {})}) + "\n" for r in rows)
+    past.commit("The other feature (#8)", "human", files)
+    return base
+
+
+B_BREACH = [{"kind": "supplied-code", "files": ["src/b.js"]}]
+B_YES = {**LATE, "files": ["src/b.js"]}
+
+
+@pytest.mark.parametrize("bring, why", [((), "nobody judged it"), (("verdict",), "no closing report was recorded"),
+                                        (("report",), "nobody judged it")])
+def test_squashed_work_under_a_published_number_needs_its_own_verdict_and_report(past, bring, why):
+    done = later(past, squashed_beside(past, bring=bring))
+    assert done.returncode == 1 and "BLOCKED v2, history squashed" in done.stdout and why in done.stdout
+
+
+def test_squashed_work_under_a_published_number_passes_with_its_own_records(past):
+    done = later(past, squashed_beside(past, bring=("verdict", "report")))
+    assert done.returncode == 0 and "v2, history squashed, recorded verdict followed" in done.stdout, done.stdout
+
+
+def test_a_squashed_breach_under_a_published_number_needs_its_own_yes(tmp_path):
+    for n, (rows, code) in enumerate([((), 1), ((B_YES,), 1), (({**B_YES, "work": "0" * 40},), 1), (({**B_YES, "work": "theirs"},), 0)]):
+        past = History(tmp_path / str(n))
+        done = later(past, squashed_beside(past, "broken", B_BREACH, ("verdict", "report"), rows))
+        assert done.returncode == code, (n, done.stdout)
+        assert ("BLOCKED v2, history squashed" in done.stdout) == bool(code), (n, done.stdout)
+
+
+def test_a_squashed_works_yes_does_not_clear_the_published_one(past):
+    """Both were handed the code of the same file. Once squashed in, the branch's yes still speaks of the branch."""
+    base = squashed_beside(past, "broken", [{"kind": "supplied-code", "files": ["src/a.js"]}], ("verdict", "report"),
+                           ({**LATE, "work": "theirs"},), ours=HANDED, our_rows=(LATE,))
+    done = later(past, base)
+    assert done.returncode == 1 and "BLOCKED v2: the coder was handed code for src/a.js" in done.stdout and "BLOCKED v2, history" not in done.stdout
+
+
+def test_a_published_works_yes_is_not_held_against_the_squashed_one(past):
+    done = later(past, squashed_beside(past, bring=("verdict", "report"), ours=HANDED, our_rows=(LATE,)))
+    assert done.returncode == 0, done.stdout
+
+
+def test_a_second_squash_under_the_same_number_is_judged_too(past):
+    assert squashed(past, "followed").returncode == 0
+    base = here(past)
+    row = {"specs": {"1": {"tasks": {}}, "2": {"tasks": {"T1": {"file": "src/c.js"}}}}}
+    past.commit("Another feature (#9)", "human", {role_exceptions.LEDGER: json.dumps(row), "src/c.js": BODY})
+    done = published(past, f"{base}..HEAD")
+    assert done.returncode == 1 and "nobody judged it" in done.stdout
+
+
+def test_a_yes_given_after_the_breach_was_disclosed_settles_it(past):
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    disclosed = {**LATE, "approved": ""}
+    for rows, code in (((disclosed,), 1), ((disclosed, LATE), 0),
+                       ((LATE, disclosed), 1),    # told again after the yes: that needs one of its own
+                       ((LATE, disclosed, LATE), 0),
+                       ((disclosed, {**LATE, "files": ["src/z.js"]}), 1), ((disclosed, {**LATE, "kind": "method"}), 1)):
+        told(past, *rows)
+        assert published(past).returncode == code, rows
+
+
+def test_a_yes_after_the_disclosure_settles_a_squashed_breach_in_that_order_only(past):
+    named = [{"kind": "supplied-code", "files": ["src/a.js"]}]
+    assert squashed(past, "broken", named, {**LATE, "approved": ""}, LATE).returncode == 0
+    assert squashed(past, "broken", named, LATE, {**LATE, "approved": ""}).returncode == 1
+
+
+def test_a_yes_after_the_disclosure_still_speaks_of_one_work_only(past):
+    before = two_branches(past, HANDED, ours=HANDED, path="src/a.js")
+    mine, theirs = work_of(past, before), work_of(past, "side")
+    told(past, {**LATE, "work": mine, "approved": ""}, {**LATE, "work": theirs, "approved": ""}, {**LATE, "work": mine})
+    done = published(past)
+    assert done.returncode == 1 and "BLOCKED v2: " not in done.stdout and "BLOCKED v2 (accepted on a merged branch" in done.stdout
+
+
 @pytest.mark.parametrize("field", ["candidate", "accepted"])
 def test_a_report_counts_for_exactly_the_revision_it_names(settled, field):
     row = reported(settled, TRUE)

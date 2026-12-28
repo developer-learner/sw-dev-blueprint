@@ -49,7 +49,8 @@
 **An audit that did not finish** stops acceptance and release, and no approval clears it (the CEO's
 decision; a kind of approval for that was tried and removed). A squashed milestone without a verdict
 therefore cannot be published by the guard: keep the history, or bring the verdict with it.
-**Limits:** a breach by supplied code ends when the coder has really written the file anew, not when
+**Limits:** a squash that leaves out its completion row, verdict and report leaves nothing here to see it by.
+A breach by supplied code ends when the coder has really written the file anew, not when
 its number changes. In a merge, the same lines in another order are not seen, nor is a conflict
 settled with new code on a branch that is then squashed after its verdict. An earlier milestone without
 a report is shown as not checked. The recorded text can differ from what the CEO was told.
@@ -61,6 +62,12 @@ belongs to the milestone whose revision it names, also when the other one is pub
 **After publication:** a push that changes the report, verdict or approvals of a milestone has that milestone
 judged again as it now stands, however long ago it was published. Milestones with untouched records
 are not. Works that share a number are judged together.
+**Squashed in under a taken number:** a completion row that belongs to no acceptance in the history, or that changed
+without one, is other work. It is judged by its own record: a verdict that is not the published work's, a
+report about exactly that row, and only approvals that name it. Give the yes on the branch before the squash,
+or merge the branch with its history.
+**A yes after the disclosure:** a breach told first is settled by a later row with the CEO's yes to the same kind and
+files of the same work. Told again after that yes, it needs a new one.
 **Do not suggest:** a general approval that covers whatever was found.
 
 ## D-332 — 2026-12-28 — A diagnosis sees the code, proves its blame, and may say it does not know
