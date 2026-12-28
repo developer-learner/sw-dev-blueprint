@@ -96,23 +96,43 @@ pinned, not revoked).
 held. `scripts/finished_code.py` judges a brief before the coder sees it. Both
 compare text. Neither proves authorship or intent.
 
-Replayed 2026-12-28 on every recorded first-attempt brief of four apps, each
-once (568 briefs). "Measured" is what authorship.py found in the finished file:
+**Tuning set** (568 first-attempt briefs of four apps, each once; "measured" is what
+authorship.py found in the finished file): 161 of 201 supplied briefs refused, 6 of
+244 independent ones wrongly refused, 0 of 10 approved prototypes.
 
-| Measured as | Briefs refused |
+**Unseen evaluation 1** (rules frozen at `b45e7d8`, run once; `docs/evaluation/finished-code-unseen.py`):
+
+| Material | Should be | Result |
+|---|---|---|
+| independent briefs | accepted | 5 of 200 refused (false alarms 2.5%) |
+| supplied briefs, 3 lines or more | refused | 50 of 57 (missed 12%) |
+| supplied briefs, under 3 lines | below the limit | 5 of 37 refused |
+| real functions, 3 statements up, 6 layouts the tests know | refused | 221 of 258 (missed 14%) |
+| the same in 10 layouts the tests did not know | refused | 48 of 258 (missed 81%) |
+| document sections | accepted | 45 of 377 refused; 44 held a code block, 1 held none |
+
+The layouts were then improved on tuning material only, and frozen again at `d3037f5`.
+
+**Unseen evaluation 2** (other repositories, new draw, ten layouts thought up after
+the freeze, run once): known layouts 179 of 194 refused (missed 8%); unknown layouts 51 of
+194 (missed 74%); document sections 27 of 348 refused, all holding real code. The briefs of
+evaluation 1 gave almost the same counts again, which is a regression check, not validation.
+
+So the check before the build stops careless and habitual supplying. **It does not
+stop someone who disguises code on purpose.** After the build, authorship.py compares
+the file with the prompt line by line. On 198 functions it recognised 15 of 16
+layouts every time, and code written as JSON strings 105 times. It cannot see code told in
+prose, or copied with other names.
+
+## Enforced, reported, or left to the agent (D-319 to D-327)
+
+| Protection | Kind |
 |---|---|
-| supplied | Everything 53 of 91, Testchat 72 of 75, Vortex 32 of 35 |
-| guided | 19 of 77, 0 of 2, 4 of 25, The Daily Elixir 0 of 2 |
-| independent | 2 of 186, 1 of 18, 0 of 19, 0 of 21 |
-| approved prototype | Everything 0 of 3, The Daily Elixir 0 of 7 |
-
-Everything v218 to v223: eight of nine refused; the ninth changes one version
-number. **The limits were tuned on these same briefs**, so expect somewhat worse on
-new ones. Repeat it with `scripts/finished_code.py --replay APP --spec 218-223`.
-
-What gets through: answers of one or two lines (most of what was missed), some
-of three to five lines, page elements listed inside a sentence, prose that dictates
-every step, code placed in a test, and code in an approved prototype. After
-the build authorship.py still measures the first three.
-What is wrongly refused: about one good brief in eighty, mostly formulas.
-What authorship.py misses: code the coder was told in prose, or copied with other names.
+| Finished code in spec, plan or revised brief | enforced before the build, for recognised layouts |
+| Code by another role in an open milestone | enforced: the build stops without a recorded yes |
+| A success without evidence that checks ran | enforced |
+| App guidance that recommends supplying code | enforced at the freeze, for known wording |
+| Supplied code in disguise, cosmetic freezes, edits inside a coder commit, a wrong closing report | reported by the audit, not stopped |
+| Which model held a seat | reported when given; else "not recorded" |
+| Asking the CEO first, quoting their words truthfully, reporting a local failure at once, obeying the order of instructions | depends on the agent |
+| Forged commits, approvals, evidence, or edits to Blueprint itself | not prevented: everything runs as one user |

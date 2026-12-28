@@ -43,6 +43,18 @@ _VERSION = re.compile(r"\bv\d+\b|\bversion\W+\d+")
 _BOOKKEEPING = re.compile(r"(?:^|/)(?:DELTA-v\d+\.json|(?:ERD|PRD)-DELTA-v\d+\.md|ERD-DELTA\.md|VERSION|frozen-manifest)$")
 
 
+_EDIT = re.compile(r"^<{7} SEARCH[^\n]*\n(.*?)\n?^={7}[^\n]*\n(.*?)\n?^>{7} REPLACE", re.M | re.S)
+
+
+def replayed(before: str, reply: str) -> str:
+    """`before` with the reply's edit blocks applied. A block may change part of
+    a line, so the new line itself need not stand in the reply."""
+    for old, new in _EDIT.findall(reply):
+        old, new = old.strip("\n"), new.strip("\n")
+        before = before.replace(old, new, 1) if old else before + "\n" + new
+    return before
+
+
 class Audit:
     def __init__(self, root: Path, tip: str, open_: bool) -> None:
         self.root, self.tip, self.rows = root, tip, []
@@ -130,7 +142,7 @@ class Audit:
                 was, now = self.git("show", f"{sha}^:{path}"), self.git("show", f"{sha}:{path}")
                 added = authorship.added_lines(was, now)
                 if kept["reply"]:
-                    reply = authorship.squeeze(kept["reply"])
+                    reply = authorship.squeeze(kept["reply"] + "\n" + replayed(was, kept["reply"]))
                     foreign = [line for line in added if line not in reply]
                     # The shell tidies imports and spacing (D-304); more than that is not the coder's.
                     if len(foreign) > max(2, len(added) // 5):

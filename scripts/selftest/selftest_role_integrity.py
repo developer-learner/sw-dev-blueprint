@@ -626,6 +626,16 @@ def test_edits_hidden_in_a_coder_commit_and_outside_a_freeze(past):
     assert "not in the coder's reply" in found["suspected"][0] and "outside a freeze: tidy" in found["confirmed"][0]
 
 
+def test_an_edit_of_part_of_a_line_is_the_coders_own(past):
+    old = "".join(f"const row{i} = make(one, {i}); keep(row{i});\n" for i in range(6))
+    past.commit("start", "pipeline", {"src/a.js": old})
+    past.freeze(2, "Cancel.")
+    blocks = "".join(f"<<<<<<< SEARCH\n(one, {i})\n=======\n(two, {i})\n>>>>>>> REPLACE\n\n" for i in range(6))
+    past.build("src/a.js", old.replace("one", "two"), WORDS, reply=blocks)
+    past.finish(2)
+    assert past.audit()["suspected"] == []
+
+
 def test_tests_that_changed_after_the_coder_tried_are_shown(past):
     past.freeze(2, "Cancel.", **{"tests/test_a.py": "def test_a():\n    assert cancel()\n"})
     past.build("src/a.js", BODY, WORDS)
