@@ -404,7 +404,7 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
             if not isinstance(crash, dict):
                 raise ValueError("invalid crash record")
             if crash.get("message") or p.get("longrepr"):
-                reason = clip(crash.get("message") or p["longrepr"], 600)
+                reason = clip(crash.get("message") or p["longrepr"], 800)   # both values of swbp_compare fit
                 fixed = fixed_text(crash.get("message") or p["longrepr"])
                 break
         where = source_frames(phases)

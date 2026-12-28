@@ -11464,7 +11464,8 @@ def test_check_brief_lengths_names_each_oversized_brief(tmp_path):
         capture_output=True, text=True)
     assert r.returncode == 1
     assert f"T1 — src/a.py is {MAX_BRIEF + 91} chars (max {MAX_BRIEF})" in r.stderr
-    assert "src/b.py" not in r.stderr
+    refused = [line for line in r.stderr.splitlines() if not line.startswith("WARNING")]
+    assert "src/b.py" not in "".join(refused), "a full brief is a warning (D-324)"
     erd.write_text(_synth_erd(brief_a="a" * MAX_BRIEF))
     r = subprocess.run(
         [sys.executable, str(VALIDATE_PLAN), "--check-brief-lengths", str(erd)],

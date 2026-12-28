@@ -342,7 +342,8 @@ change. Split the responsibilities:
     coder receives it word-for-word — there is no EM paraphrase in the
     mechanical lane — so write it as the coder must read it. Each brief follows
     BLUEPRINT.md Rule 8 (atomic, no negative-constraint framing, self-verify
-    step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate — refreeze
+    step) and must stay under the 2500-char `MAX_BRIEF_CHARS` gate (over 2000 is a
+    warning: split the file, D-324) — refreeze
     rejects a longer brief, and the run halts when briefs accumulated across
     freezes exceed it, never handing the plan to the EM (D-261); a brief for
     an existing file describes ONLY this delta's change to it, never the whole

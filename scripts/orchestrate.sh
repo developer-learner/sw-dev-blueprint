@@ -2432,8 +2432,9 @@ PYMYPYHASH
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
   # D-278: -p swbp_hung_test stops the run at a hung test and names it.
+  # D-324: -p swbp_compare shows both values of a failed comparison.
   local pytest_err=""
-  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test --rootdir=. --json-report \
+  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test -p swbp_compare --rootdir=. --json-report \
     --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" 2>&1 >/dev/null) || pytest_rc=$?
   LAST_PYTEST_RC=$pytest_rc
   # D-299: pytest itself exits 0 to 5; these three mean it never started. 137
