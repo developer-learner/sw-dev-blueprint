@@ -14,3 +14,5 @@ scripts/metrics-report.py	(False, "NO APPROVAL RECORDED")	(False, "you approved 
 scripts/completion-ledger.py	            if proof:	            if True:	an old row without evidence is taken as proof
 scripts/completion-ledger.py	found.get("file_sha256") != digest or 	 	proof of other bytes is accepted
 scripts/test-verdict.py	    if failed_collectors or missing or not wanted:	    if False:	tests that did not pass are counted as passed
+scripts/guidance_audit.py	        told = instructions(line)	        told = "" 	contrary lessons are never found
+scripts/guidance_audit.py	        return "|".join(cells[2:])	        return "|".join(cells)	what went wrong is read as an instruction

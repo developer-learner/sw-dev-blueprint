@@ -16,6 +16,7 @@ from lifecycle import APP, PAGE, STORE, SW, commit_all, edit, git
 from selftest_gates import SCRIPTS
 from selftest_lifecycle import DAG, SECOND, freeze_second, ok, released, shared, vm  # noqa: F401
 import finished_code
+import guidance_audit
 import role_exceptions
 
 
@@ -419,6 +420,63 @@ def test_the_count_comes_from_the_report_and_not_from_the_plan(tmp_path):
     assert passed([result(A, "skipped")], A).returncode == 3
     assert passed([result(A + "[1]"), result(A + "[2]", "skipped")], A).returncode == 3
     assert passed([result(A)]).returncode == 3
+
+
+# --- Guidance that contradicts the role rules (D-326) -------------------------
+
+CONTRARY = {
+    "prove it first": "Prove the spec first: a reference implementation, red on the old tree, green on the new.",
+    "reproduce": "Briefs applied literally reproduce it byte for byte.",
+    "verbatim briefs": "For this local coder, write verbatim briefs for EVERY file; prose is not enough.",
+    "exact function": "When it fails again, give the coder the exact function.",
+    "brief holds code": "A brief must contain the full code of the change.",
+    "diff": "After landing, diff every file against the reference.",
+    "take over": "A task that fails twice: the fix is small and its tests exist, so land it direct.",
+    "supervisor writes": "The conductor may fix the code when the coder is stuck.",
+}
+AGREEING = {
+    "a ban": "Never build a reference implementation, and never give the coder the full code.",
+    "say it in words": "Do not write verbatim briefs. State names, limits and what must stay.",
+    "delivery": "The coder receives the brief word for word, under `## Coder briefs (verbatim)`.",
+    "relay": "Reproduce the bundle verbatim; never summarize it.",
+    "a direct fix": "Outside a milestone a small fix may land direct (D-132). Say so at the time.",
+    "names": "A brief names the exact object, method and import (D-182).",
+    "file identity": "A test file that did not change stays byte for byte the same.",
+}
+
+
+@pytest.mark.parametrize("name", CONTRARY)
+def test_advice_to_do_the_coders_work_is_found(name):
+    row = f"| 2026-12-13 | The first run stopped. | {CONTRARY[name]} |"
+    assert guidance_audit.findings(CONTRARY[name]) and guidance_audit.findings(row)
+    # What went wrong is history, and so is a lesson marked as replaced.
+    assert not guidance_audit.findings(f"| 2026-12-13 | {CONTRARY[name]} | State behavior in words. |")
+    assert not guidance_audit.findings(row + " Superseded by D-319: words only.")
+
+
+@pytest.mark.parametrize("name", AGREEING)
+def test_advice_that_fits_the_roles_is_left_alone(name):
+    assert guidance_audit.findings(AGREEING[name]) == []
+
+
+def test_blueprint_does_not_contradict_itself():
+    assert guidance_audit.audit([SCRIPTS.parent], []) == []
+
+
+def test_a_freeze_refuses_while_the_app_teaches_the_opposite(released):  # noqa: F811
+    app = released
+    guide = app.repo / "CLAUDE.md"
+    before = guide.read_text() if guide.exists() else ""
+    line = f"| 2026-12-13 | Two briefs were unclear. | {CONTRARY['prove it first']} |"
+    guide.write_text(before + "\n" + line + "\n")
+    commit_all(app.repo, "a lesson")
+    app.stage(SECOND, {f: f"Create {f}." for f in SECOND} | {SW: "Release 2."}, DAG, changed_files=[SW],
+              no_edit_files=[f for f in SECOND if f != SW], smoke_checks={SW: "grep -q 'release 2' src/static/sw.js"})
+    refused = app.freeze()
+    assert refused.returncode != 0 and "CLAUDE.md" in refused.stdout + refused.stderr and "D-326" in refused.stderr
+    guide.write_text(before + "\n" + line + " Superseded by D-319: say it in words.\n")
+    commit_all(app.repo, "the lesson is history now")
+    ok(app.freeze())
 
 
 # --- Failures are kept and named ------------------------------------------------
