@@ -1307,6 +1307,15 @@ def test_a_false_report_stays_false_where_the_evidence_is_not_kept(settled):
     assert published(settled).returncode == 0
 
 
+def test_a_recorded_finding_counts_even_when_nothing_here_repeats_it(settled):
+    """Whatever it was found on: the release cannot find it again, and does not have to."""
+    row = {**reported(settled, TRUE), "false": ["something only the build could see"]}
+    settled.commit("found by the build", "human", {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": row}})})
+    settled.commit("edited", "human", {str(role_exceptions.REPORTS): json.dumps({"specs": {"2": {**row, "false": []}}})})
+    done = published(settled)
+    assert done.returncode == 1 and "something only the build could see" in done.stdout
+
+
 @pytest.mark.parametrize("said, false", [
     ("The milestone finished in 2 build runs, 0 stopped.", True), ("No build run failed.", True), ("None of the 2 runs stopped.", True),
     ("Zero runs were stopped.", True),
