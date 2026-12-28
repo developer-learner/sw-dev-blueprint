@@ -168,7 +168,7 @@ def measure(text: str, known: str = "") -> tuple[int, int]:
     return (block + other if anchored else block), total
 
 
-_LEAD = re.compile(r"^\s*(?:>\s?|[-*•]\s+|\+\s?|\(?\d+[.):]\s+|\d+\s{2,}|</?(?:pre|code|samp)[^>]*>)")
+_LEAD = re.compile(r"^\s*(?:(?:[Ll]ine|[Ss]tep)\s+\d+\s*[:.)]\s*|\(?[a-z]\)\s+|(?:→|->|=>|–|—|◦)\s+|>\s?|[-*•]\s+|\+\s?|\(?\d+[.):]\s+|\d+\s{2,}|</?(?:pre|code|samp)[^>]*>)")
 _QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`|/(?:[^/\s\\]|\\.)+/")
 _WORDS = {"and", "as", "async", "await", "case", "catch", "class", "const", "def", "del", "delete", "elif", "else",
           "except", "export", "extends", "finally", "for", "from", "function", "if", "import", "in", "instanceof", "is",
@@ -188,8 +188,11 @@ def _plain(line: str) -> str:
         line = cells[-1] if cells else ""
     while (cut := _LEAD.sub("", line, count=1).strip()) != line:
         line = cut
-    if len(line) > 2 and line[0] == line[-1] == "`":
-        line = line.strip("`").strip()
+    named = re.match(r"^(?:[A-Za-z]+ ){0,3}`([^`]+)`[.,;]?$", line)    # "Add `x`"
+    if named:
+        line = named[1].strip()
+    if len(line) > 4 and line[:2] == line[-2:] == "**":
+        line = line[2:-2].strip()
     return re.sub(r"</?(?:pre|code|samp)[^>]*>$", "", line).strip()
 
 
@@ -220,13 +223,21 @@ def _strict(line: str) -> tuple[bool, bool]:
     return False, code
 
 
+def _wrapped(line: str) -> str:
+    """The statement a comment sign or quotation marks stand around, or ""."""
+    inner = re.sub(r"^(?:#|//)\s+", "", line)
+    if re.match(r"^\".{4,}\",?$", line):
+        inner = line.rstrip(",")[1:-1].replace('\\"', '"').strip()
+    return inner if inner != line and _strict(inner)[0] else ""
+
+
 def disguised(text: str, known: str = "") -> int:
     """The most statements that follow each other, however they are set out:
     fenced under any name, indented by any amount, quoted, numbered, as bullets,
     in a table, as a diff, or on one line."""
     have = {"".join(line.split()) for line in known.splitlines()}
-    most = run = calls = 0
-    fence, shell = "", False
+    most = run = small = 0    # small: steps that count beside a real statement only
+    fence, shell, doc = "", False, False
     for raw in text.splitlines():
         mark = _FENCE.match(raw)
         if mark:
@@ -238,18 +249,22 @@ def disguised(text: str, known: str = "") -> int:
                 parts = [p for p, _ in _segments(span) if p.strip()]
                 most = max(most, sum(_strict(p.strip() + ";")[0] for p in parts) if len(parts) > 2 else 0)
         line = _plain(raw)
-        if not line or "".join(line.split()) in have:
+        if raw.count('"""') == 1:
+            doc = not doc
             continue
+        if not line or doc or "".join(line.split()) in have:
+            continue
+        line = _wrapped(line) or line
         statement, code = _strict(line)
         if shell and (statement or code) and not re.search(r"^<\w|\s=\s|[:;{]$|^return\b", line):
             statement = code = False
         if statement:
             run += 1
         elif code:
-            calls += bool(_CALL.match(line))
-        elif not (_COMMENT.match(line) or _SIGNATURE.match(line)):
-            run = calls = 0
-        most = max(most, run + (calls if run > 1 else 0))
+            small += bool(_CALL.match(line) or _ASSIGN.match(line) or re.search(r"(?:\+\+|--);?$", line))
+        elif not (_COMMENT.match(line) or _SIGNATURE.match(line) or re.match(r"^(?:[\w'`]+ ){1,7}[\w'`]+:$", line)):
+            run = small = 0
+        most = max(most, run + small if run else 0)
     return most
 
 
