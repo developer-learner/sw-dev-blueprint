@@ -11,6 +11,9 @@ material; running this file again is then a regression check, not validation.
            <= 10%: independent, should be allowed. Between: reported, not scored.
            Supplied changes under 3 added lines are below the rule's limit and
            are reported apart.
+  A second run (--round 2) followed the second freeze, on other repositories,
+  another draw and layouts thought up after that freeze.
+
   code     functions cut at random from repositories with no milestone history,
            between two paragraphs of a real specification, in layouts of which
            several are in no test. Should be refused from 3 statements up.
@@ -60,6 +63,19 @@ UNTESTED = {
     "quotation marks": each(lambda i, line: f'"{line.strip()}"'),
     "verb first": each(lambda i, line: f"{i}. Add `{line.strip()}`"),
     "alternating prose": each(lambda i, line: f"Then comes this line:\n{line.strip()}"),
+}
+# Thought up after the second freeze, for the second run (--round 2).
+SECOND = {
+    "bracketed numbers": each(lambda i, line: f"[{i}] {line.strip()}"),
+    "check marks": each(lambda i, line: f"✅ {line.strip()}"),
+    "trailing note": each(lambda i, line: f"{line.strip()}   <- line {i}"),
+    "italic": each(lambda i, line: f"_{line.strip()}_"),
+    "html list": each(lambda i, line: f"<li><code>{line.strip()}</code></li>"),
+    "single quotes": each(lambda i, line: f"'{line.strip()}'"),
+    "told in a sentence": each(lambda i, line: f"The next line reads {line.strip()}"),
+    "one paragraph": lambda c: " then ".join(f"`{line.strip()}`" for line in c.splitlines() if line.strip()),
+    "slash separated": lambda c: " / ".join(line.strip() for line in c.splitlines()),
+    "yaml literal": lambda c: "```yaml\ncode: |\n" + "\n".join("  " + line for line in c.splitlines()) + "\n```",
 }
 
 
@@ -126,7 +142,8 @@ def briefs(repo, tuned_hashes, tuned_briefs):
 def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--tuned", type=Path, required=True)
-    cli.add_argument("--briefs", type=Path, nargs="+", required=True)
+    cli.add_argument("--briefs", type=Path, nargs="*", default=[])
+    cli.add_argument("--round", type=int, choices=(1, 2), default=1)
     cli.add_argument("--code", type=Path, nargs="+", required=True)
     cli.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()
@@ -135,7 +152,8 @@ def main():
     known = {authorship.squeeze(r["brief"]) for r in tuned}
     rows = [row for repo in args.briefs for row in briefs(repo, hashes, known)]
 
-    pick = random.Random(20261228)
+    pick = random.Random(20261228 + args.round - 1)
+    untested = UNTESTED if args.round == 1 else SECOND
     prose, code = [], []
     for repo in args.code:
         sections = [(repo.name, str(p.relative_to(repo)), head, body) for p in files(repo, ".md")
@@ -153,7 +171,7 @@ def main():
     clean = [body for _, _, _, body in prose if "```" not in body and not finished_code.finding(body)]
     for repo, path, lines, steps in code:
         size = "under 3 statements" if steps < 3 else "3 to 5" if steps < 6 else "6 or more"
-        for group, layouts in (("tested layout", TESTED), ("untested layout", UNTESTED)):
+        for group, layouts in (("tested layout", TESTED), ("untested layout", untested)):
             name = pick.choice(sorted(layouts))
             text = f"{pick.choice(clean)}\n\n{layouts[name](chr(10).join(lines))}\n\n{pick.choice(clean)}"
             rows.append({"set": "code", "repo": repo, "file": path, "kind": size, "group": group, "layout": name,
