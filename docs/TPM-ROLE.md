@@ -264,6 +264,8 @@ This is what moved up the ladder and why the role exists at frontier tier:
   is not written yet, by design. Tests may observe ONLY the locked surface:
   import from `contracts.entry_points`, call routes from `contracts.routes`
   (INV-4 — `scripts/check-test-surface.py` rejects the freeze otherwise).
+- **Every test is independent (D-318).** It sets up what it needs and passes
+  alone, in any order. Never rely on what another test did or left behind.
 - **UI behavior is tested in the browser, through locked testids (D-58).**
   When a milestone has user-visible behavior, you author Playwright-for-
   Python tests as ordinary members of the frozen suite, and you lock the DOM

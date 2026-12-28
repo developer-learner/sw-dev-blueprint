@@ -21,6 +21,17 @@
 
 ## Decisions
 
+## D-318 — 2026-12-28 — Tests are independent by rule; the parallel comparison is removed
+
+**Decision (CEO):** TPM-ROLE.md says each test sets up what it needs and passes alone,
+in any order. `parallel_compare.py` (D-295, D-317) is removed; it never ran beside a
+real milestone.
+**Reason:** a comparison proves only the tests that exist, not one written later.
+Whether tests may be split depends on how they are written. A read of Everything's,
+Testchat's and Vortex's tests found no dependence between them, but no rule asked for it.
+**Do not suggest:** a trial or a gate for independence. If a dependent test ever fails,
+fix that test then.
+
 ## D-317 — 2026-12-28 — The one-worker comparison run has a clone of its own
 
 **Decision:** `parallel_compare.py` runs the single-worker suite in its own clone and
