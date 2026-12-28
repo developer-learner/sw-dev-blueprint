@@ -1,0 +1,7 @@
+# The push check and what it may touch (D-168, D-334).
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_release_gate.py
+.githooks/pre-push	unset $(git rev-parse --local-env-vars)	:	the suite is told where the real repository is
+.githooks/pre-push	&& git init -q "$TMPTREE" \	&& git clone -q --shared --no-checkout "$PUSH_REPO" "$TMPTREE" \	the tested copy can push into the real repository
+.githooks/pre-push	checkout -q --detach "$PUSH_SHA"	checkout -q --detach "$(git -C "$PUSH_REPO" rev-parse HEAD)"	the folder is tested in place of the pushed commit
+.githooks/pre-push	!= "$PUSH_GIT_DIR" ]; then	= "" ]; then	another repository is checked than the one being pushed
+.githooks/pre-push	{ [ ! -f "$common/shallow" ] || cp "$common/shallow" "$TMPTREE/.git/shallow"; }	true	a shallow repository cannot be pushed

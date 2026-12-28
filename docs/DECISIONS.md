@@ -21,6 +21,17 @@
 
 ## Decisions
 
+## D-334 — 2026-12-29 — The push check cannot reach the repository being pushed
+
+**Decision:** `.githooks/pre-push` clears git's own variables and tests the pushed commit in a repository of its
+own. That one borrows the objects and shares no settings, hooks, branches, index or remote.
+**Reason:** pushed from a linked worktree, git gives a hook `GIT_DIR`. The self-tests inherited it, so their
+`git init` and `git config` worked on the real repository: `core.bare` became true and `user.name` and
+`user.email` those of a fixture. The push was refused and both were put back. The tree under test was a linked worktree as well, which shares the same settings.
+**Limits:** a repository reached only through `GIT_DIR` or `GIT_WORK_TREE` is refused. A test that goes to the real
+folder by its path is not stopped.
+**Do not suggest:** a linked worktree for the check, or `--no-verify` to get round it.
+
 ## D-333 — 2026-12-28 — A yes counts for exactly what it names, in exactly the revision released
 
 **Decision:** gaps in D-329, found by the second outside review, are closed.
