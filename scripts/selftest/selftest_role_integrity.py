@@ -1722,6 +1722,7 @@ def test_a_squashed_breach_under_a_published_number_needs_its_own_yes(tmp_path):
         past = History(tmp_path / str(n))
         done = later(past, squashed_beside(past, "broken", B_BREACH, ("verdict", "report"), rows))
         assert done.returncode == code, (n, done.stdout)
+        assert ("BLOCKED v2, history squashed" in done.stdout) == bool(code), (n, done.stdout)
 
 
 def test_a_squashed_works_yes_does_not_clear_the_published_one(past):
@@ -1730,6 +1731,11 @@ def test_a_squashed_works_yes_does_not_clear_the_published_one(past):
                            ({**LATE, "work": "theirs"},), ours=HANDED, our_rows=(LATE,))
     done = later(past, base)
     assert done.returncode == 1 and "BLOCKED v2: the coder was handed code for src/a.js" in done.stdout and "BLOCKED v2, history" not in done.stdout
+
+
+def test_a_published_works_yes_is_not_held_against_the_squashed_one(past):
+    done = later(past, squashed_beside(past, bring=("verdict", "report"), ours=HANDED, our_rows=(LATE,)))
+    assert done.returncode == 0, done.stdout
 
 
 def test_a_second_squash_under_the_same_number_is_judged_too(past):

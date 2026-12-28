@@ -448,4 +448,4 @@ Both were reproduced on the merged version and corrected on the CEO's word. No a
 
 Limit: a squash whose conflict is settled by dropping its completion row, verdict and report leaves nothing to see it by.
 
-Fourteen new test cases and ten new planted faults. Targeted tests only; GitHub runs the complete suite on the pull request.
+New regression tests and ten new planted faults. Targeted tests only; GitHub runs the complete suite on the pull request.
