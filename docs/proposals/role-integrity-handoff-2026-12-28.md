@@ -1,7 +1,7 @@
 # Role integrity repairs: complete repair for independent review
 
 Branch `fix/role-integrity`, worktree `~/dev/swbp-role-integrity`, local, not pushed.
-Contains main up to `935dee0` (its D-324); ours are D-319 to D-322 and D-325 to D-329. Code to review: `18567f0`.
+Contains main up to `935dee0` (its D-324); ours are D-319 to D-322 and D-325 to D-329. Code to review: `8937d65`; only this document changed after it.
 **Not merged, not deployed, no application changed. The CEO decides after an independent review.**
 
 **Authorship:** everything here was written by Claude Opus 5.6 as Blueprint maintainer. No
@@ -34,6 +34,8 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 | Commit | What |
 |---|---|
+| `8937d65` | The cut-history test reaches the check it names |
+| `8736241` | Final handoff for the independent review |
 | `18567f0` | The two new stops have a named class |
 | `21f4873` | A confirmed role breach stops acceptance and release (D-329) |
 | `ef17d63` | Bring in main up to D-324; our decisions become D-325 to D-328 |
@@ -52,7 +54,16 @@ freeze is refused while the app's own guidance tells another role to produce cod
 
 ## 3. Regression and planted faults
 
-@@R@@
+Complete suite on `8736241`: 2,045 passed, none failed. After it one line of one test changed
+(`8937d65`); its file and the build-guard tests were run again and pass. Ruff and shellcheck: clean.
+
+Planted faults for this work: 36 in `role-integrity.tsv`, all caught. One survived at first ("a history
+that is cut off is judged"), because its test failed for another reason; the test was corrected and now catches it.
+
+Planted faults of the 13 older lists: 177, last run on `cc9f877`, **before** the merge of `935dee0` and before D-329,
+and not repeated in full. 176 were caught then. The one that was not, "a model failure is not named", now has a
+test and is caught. A test checks that each planted fault still fits the current code. A reviewer who
+wants them on the final code needs about an hour of machine time.
 
 The first complete run after the repairs had 52 failures. All were test stand-ins: copies that
 lacked the new script, or fake test runs that left no report. The stand-ins now leave the
