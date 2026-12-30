@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 from collections import Counter
@@ -50,8 +51,50 @@ OWN_DIFF = "That attempt changed the file like this (unified diff)"
 DIFF_END = " Fix the cause, do not just retry the same content."
 
 
+# One finish step (an audit, a report, a metrics row) reads the same history many times. Within one
+# process, a read of git objects named only by full commit or object ids is reused: those objects never
+# change, so neither does the answer. Nothing that names a branch, HEAD, the index, the working tree or
+# the clock is reused, and neither is a failed read. SWBP_GIT_CACHE=0 turns it off.
+_IMMUTABLE_READS = {"log", "rev-list", "show", "cat-file", "ls-tree", "diff-tree", "rev-parse", "merge-base"}
+_OBJECT_ID = re.compile(r"\^?[0-9a-f]{40}(?:[\^~][0-9]*|\^\{[a-z]+\})*(?:(?:\.\.\.?)\^?[0-9a-f]{40}(?:[\^~][0-9]*)*)?(?::.*)?")
+_MOVING = ("--all", "--branches", "--tags", "--remotes", "--glob", "--stdin", "--batch", "--since", "--until",
+           "--after", "--before", "--max-age", "--min-age", "--date=relative", "%cr", "%ar")
+_READS: dict[tuple, subprocess.CompletedProcess] = {}
+
+
+def _immutable(args: tuple[str, ...]) -> bool:
+    if not args or args[0] not in _IMMUTABLE_READS:
+        return False
+    named = False
+    for i, arg in enumerate(args[1:], 1):
+        if arg == "--":
+            return named    # paths inside fixed objects
+        if any(arg.startswith(m) or m in arg for m in _MOVING):
+            return False
+        if arg.startswith("-"):
+            continue
+        if _OBJECT_ID.fullmatch(arg):
+            named = True
+        elif not (args[0] == "cat-file" and i == 1 and arg in ("blob", "tree", "commit", "tag")):
+            return False    # a ref name or anything else that can move
+    return named
+
+
+def run_git(root: Path, *args: str, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run(["git", *args], cwd=root, capture_output=True, **kw), reusing immutable reads."""
+    if os.environ.get("SWBP_GIT_CACHE", "1") == "0" or "input" in kw or not _immutable(args):
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, **kw)
+    key = (str(Path(root).resolve()), args, tuple(sorted(kw.items())))
+    if key not in _READS:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, **kw)
+        if done.returncode:
+            return done
+        _READS[key] = done
+    return _READS[key]
+
+
 def git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, errors="replace").stdout
+    return run_git(root, *args, text=True, errors="replace").stdout
 
 
 def squeeze(text: str) -> str:

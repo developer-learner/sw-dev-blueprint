@@ -37,6 +37,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+try:    # reuses immutable git reads within one process; some test copies carry this file alone
+    from authorship import run_git as _run_git
+except ImportError:
+    _run_git = None
+
 RECORD = Path(".pipeline-exceptions.jsonl")
 KINDS = ("supplied-code", "direct-change", "method")
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
@@ -50,7 +55,11 @@ FIELDS = {"kind": str, "files": list, "why": str, "by": str, "approved": str, "f
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+    if _run_git is None:
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+    done = _run_git(root, *args, text=True)
+    done.check_returncode()
+    return done.stdout
 
 
 def content(root: Path, path: Path, rev: str = "") -> str | None:

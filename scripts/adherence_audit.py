@@ -106,7 +106,7 @@ class Audit:
 
     def git(self, *args: str) -> str:
         """A failed read is not an empty answer: only a file that was not there may be missing."""
-        done = subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, errors="replace")
+        done = authorship.run_git(self.root, *args, text=True, errors="replace")
         if done.returncode and not (args[0] == "show" and ":" in args[-1]):
             raise ValueError(f"git {args[0]} failed: {done.stderr.strip()[:200]}")
         return done.stdout
@@ -481,7 +481,7 @@ def successes(root: Path, spec: str) -> dict[int, str]:
     correction both ask here, so they mean the same milestone. Other branches are never looked at."""
     seen: dict[int, str] = {}
     for line_first in (["--first-parent"], ["--topo-order"]):
-        done = subprocess.run(["git", "log", *line_first, "--format=%H %s", spec], cwd=root, capture_output=True, text=True, errors="replace")
+        done = authorship.run_git(root, "log", *line_first, "--format=%H %s", spec, text=True, errors="replace")
         if done.returncode:
             raise ValueError(f"{spec} cannot be read: {done.stderr.strip()[:200]}")
         for line in done.stdout.splitlines():
