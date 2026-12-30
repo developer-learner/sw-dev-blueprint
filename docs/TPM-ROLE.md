@@ -512,14 +512,13 @@ the project — but the balance you are optimizing is fixed:
   milestone, not the project.
 - **Big enough** to use what the pipeline can deliver in one frozen spec —
   don't slice into fragments that burn a freeze/accept cycle on trivia.
-- **Cut for the coder (D-60).** The builder is a local model on one bare
-  completion — no tools, no retries. Your ERD file inventory is the lever:
-  prefer more, smaller files (new files well under ~150 lines); shape the
-  design so each file needs at most one or two tightly-related changes per
-  milestone. A milestone whose ERD forces any single brief to carry three
-  concerns is cut wrong — recut it (testchat M7: one overloaded brief cost
-  three freezes and a day; the identical work as small edits succeeded on
-  the first attempt).
+- **Cut for the coder (D-60, recalibrated D-335).** The builder is a local model
+  on one bare completion — no tools, no retries. Your ERD file inventory is the
+  lever: keep new files cohesive and under ~220 lines (do not artificially split
+  a single 150–220 line module into tiny helpers), and shape edits to existing
+  files so each brief carries at most three tightly-related concerns per
+  milestone (6–7 concerns in one non-thinking brief overloads bare-completion
+  wiring; recut into sequential milestones or separate modules).
   When the app has a designed architecture (D-238, `contracts.modules`),
   the module list is fixed by design: do not split a module to fit this
   rule. Cut the *milestones* instead. A module too big for one task is
