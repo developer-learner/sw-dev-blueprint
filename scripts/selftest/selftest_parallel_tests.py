@@ -1,4 +1,4 @@
-"""C3a: opt-in parallel execution for the initial full-suite final verdict.
+"""C3a: parallel execution for the initial full-suite final verdict.
 
 Exercises scripts/parallel-tests.py and its orchestrate.sh dispatch wiring
 using real temporary git repositories and a deterministic stub sandbox runner
@@ -532,7 +532,7 @@ def test_discovery_no_tests_reports_no_tests(tmp_path):
     assert "NO_TESTS" in v.stdout
 
 
-# --- orchestrate.sh dispatch boundaries & default-off guarantees -------------
+# --- orchestrate.sh dispatch boundaries & default-on / override guarantees ---
 
 def test_only_initial_full_verdict_sites_enable_parallel_dispatch():
     src = (SCRIPTS / "orchestrate.sh").read_text()
@@ -610,39 +610,48 @@ echo "TESTS_RC=$TESTS_RC"
     )
 
 
-def test_run_tests_dispatch_default_off_and_explicit_opt_in(tmp_path):
-    # Default OFF even on initial full verdict.
+def test_run_tests_dispatch_default_on_and_overrides(tmp_path):
+    # Default ON (9 workers) on initial full verdict with maxfail=0 and full tests/.
     r = _drive_run_tests(tmp_path / "d1", {"RUN_TESTS_INITIAL_FULL_VERDICT": "1"}, [])
-    assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
-    assert "tests parallel initial full verdict" not in r.stdout
-
-    # Opt-in parallel ONLY on initial full verdict with maxfail=0 and full tests/.
-    r = _drive_run_tests(
-        tmp_path / "d2",
-        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "SWBP_TEST_WORKERS": "9"},
-        [],
-    )
     assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
     assert "MARK:tests parallel initial full verdict (workers=9)" in r.stdout
 
-    # Without RUN_TESTS_INITIAL_FULL_VERDICT (e.g. D-219 flake re-run with maxfail=0): stays serial.
-    r = _drive_run_tests(tmp_path / "d3", {"SWBP_TEST_WORKERS": "9"}, ["tests/"])
+    # Explicit override to 1 falls back to serial even on initial full verdict.
+    r = _drive_run_tests(
+        tmp_path / "d2_serial",
+        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "SWBP_TEST_WORKERS": "1"},
+        [],
+    )
     assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
     assert "tests parallel initial full verdict" not in r.stdout
 
-    # Scoped node-IDs stay serial even if flag were set.
+    # Explicit override to another valid worker count is honored.
+    r = _drive_run_tests(
+        tmp_path / "d2_custom",
+        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "SWBP_TEST_WORKERS": "4"},
+        [],
+    )
+    assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
+    assert "MARK:tests parallel initial full verdict (workers=4)" in r.stdout
+
+    # Without RUN_TESTS_INITIAL_FULL_VERDICT (e.g. D-219 flake re-run with maxfail=0): stays serial.
+    r = _drive_run_tests(tmp_path / "d3", {}, ["tests/"])
+    assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
+    assert "tests parallel initial full verdict" not in r.stdout
+
+    # Scoped node-IDs stay serial even if flag is set under the 9-worker default.
     r = _drive_run_tests(
         tmp_path / "d4",
-        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "SWBP_TEST_WORKERS": "9"},
+        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1"},
         ["tests/test_a.py::test_0"],
     )
     assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
     assert "tests parallel initial full verdict" not in r.stdout
 
-    # Non-zero maxfail stays serial.
+    # Non-zero maxfail stays serial under the 9-worker default.
     r = _drive_run_tests(
         tmp_path / "d5",
-        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "SWBP_TEST_WORKERS": "9", "RUN_TESTS_MAXFAIL": "3"},
+        {"RUN_TESTS_INITIAL_FULL_VERDICT": "1", "RUN_TESTS_MAXFAIL": "3"},
         [],
     )
     assert r.returncode == 0 and "TESTS_RC=0" in r.stdout
