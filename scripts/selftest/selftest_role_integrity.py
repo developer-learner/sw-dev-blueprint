@@ -286,6 +286,7 @@ def test_a_file_written_outside_the_coder_stops_the_build_until_the_ceo_agrees(r
     ok(exception(app, "--kind", "direct-change", "--files", PAGE, *YES))
     built = ok(app.build())
     assert app.subjects()[0].startswith("[success] spec v2")
+    assert "kept the record the audit judged" in built.stdout  # C9: one ledger record
     saved = json.loads((app.repo / ".measurement/assessment-v2.json").read_text())
     assert saved["exceptions"][0]["approved"] == YES[-1]
     assert [f["file"] for f in saved["coding"]["files"] if f["class"] == "direct"] == [PAGE]

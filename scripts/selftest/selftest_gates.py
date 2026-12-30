@@ -770,6 +770,105 @@ def test_both_ledger_calls_read_the_validated_plan():
         assert i - snap < 400, action
 
 
+# --- C9: the completion row the audit judged is the one committed ------------
+# adherence_gate records the row into a copy of the ledger, then the audit
+# judges that copy. The success path keeps the copy only while nothing the
+# record reads has changed (record_inputs); any change records again, which
+# re-checks every accepted digest against the current bytes.
+
+def _ledger_functions():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    start = source.index("record_inputs() {")
+    return source[start:source.index("# END role gate", start)]
+
+
+LEDGER_RUN = r'''
+set -euo pipefail
+STATE_DIR=.pipeline-state TASK_STATE=.pipeline-state/tasks COMPLETION_LEDGER=.pipeline-completions.json
+BUILD_DIRS=(src/) FROZEN_V=2 PLANE_DIR="$1" COMPLETION_LEDGER_TOOL="$1/scripts/completion-ledger.py"
+die() { echo "DIE: $*"; exit 3; }
+%s
+proposed="$STATE_DIR/completions-proposed.json"
+cp "$COMPLETION_LEDGER" "$proposed"
+python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json"
+python3 "$COMPLETION_LEDGER_TOOL" record --spec-version "$FROZEN_V" --ledger "$proposed" \
+  --plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE" >/dev/null
+record_inputs > "$STATE_DIR/record-inputs"
+eval "$2"
+if ! keep_judged_ledger; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" || die "validate"
+  python3 "$COMPLETION_LEDGER_TOOL" record --spec-version "$FROZEN_V" --ledger "$COMPLETION_LEDGER" \
+    --plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE" || die "record"
+fi
+'''
+
+
+def _ledger_app(repo):
+    (repo / "src").mkdir()
+    (repo / "src/a.py").write_text("A = 1\n")
+    (repo / "src/b.py").write_text("B = 1\n")
+    (repo / "tasks/plan.json").write_text(json.dumps(good_plan()))
+    env = {k: v for k, v in os.environ.items() if k != "SWBP_ACTIVE_DELTA_FILES"}
+    snap = subprocess.run([sys.executable, str(VALIDATE_PLAN), "--validated"],
+                          cwd=repo, env=env, capture_output=True, text=True)
+    assert snap.returncode == 0, snap.stderr
+    state = repo / ".pipeline-state/tasks"
+    state.mkdir(parents=True)
+    for task in json.loads(snap.stdout)["tasks"]:
+        digest = hashlib.sha256((repo / task["file"]).read_bytes()).hexdigest()
+        fp = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
+        (state / f"{task['id']}.sha256").write_text(digest)
+        (state / f"{task['id']}.fp").write_text(fp + "\n")
+        (state / f"{task['id']}.status").write_text("done\n")
+        (state / f"{task['id']}.accepted").write_text(json.dumps({
+            "file_sha256": digest, "how": "ran", "spec": 2, "tests": len(task["tests"]), "smoke": True}))
+    (repo / ".pipeline-completions.json").write_text('{"schema_version": 1, "specs": {}}\n')
+    return env
+
+
+def _run_ledger(repo, env, between=":"):
+    return subprocess.run(["bash", "-c", LEDGER_RUN % _ledger_functions(), "x", str(SCRIPTS.parent), between],
+                          cwd=repo, env=env, capture_output=True, text=True)
+
+
+def test_success_keeps_the_ledger_the_audit_judged(repo):
+    env = _ledger_app(repo)
+    reference = repo / "reference.json"
+    reference.write_bytes((repo / ".pipeline-completions.json").read_bytes())
+    r = _run_ledger(repo, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "kept the record the audit judged" in r.stdout
+    subprocess.run([sys.executable, str(COMPLETION_LEDGER), "record", "--spec-version", "2",
+                    "--ledger", str(reference), "--plan", ".pipeline-state/plan-validated.json",
+                    "--task-state", ".pipeline-state/tasks"], cwd=repo, check=True, capture_output=True)
+    assert (repo / ".pipeline-completions.json").read_bytes() == reference.read_bytes()
+    assert not (repo / ".pipeline-state/completions-proposed.json").exists()
+
+
+@pytest.mark.parametrize("between, outcome", [
+    ("echo 'A = 9' > src/a.py", "DIE: record"),             # accepted bytes changed
+    ("echo junk > .pipeline-state/tasks/T2.fp", "DIE: record"),  # evidence changed
+    ("echo extra >> tasks/plan.json", "DIE: validate"),     # plan changed
+    ("echo '{\"schema_version\": 1, \"specs\": {\"1\": {}}}' > .pipeline-completions.json", "DIE: record"),
+    ("mkdir -p src/x && echo 'X = 1' > src/x/new.py", "recorded 2 task(s)"),  # new code, still valid
+])
+def test_success_records_again_when_an_input_changed_after_the_audit(repo, between, outcome):
+    env = _ledger_app(repo)
+    r = _run_ledger(repo, env, between)
+    assert "inputs changed after the audit" in r.stdout, r.stdout + r.stderr
+    assert outcome in r.stdout + r.stderr
+
+
+def test_the_gate_digests_the_inputs_right_after_its_record():
+    source = (SCRIPTS / "orchestrate.sh").read_text()
+    gate = source[source.index("adherence_gate() {"):source.index("# END role gate")]
+    record = gate.index('--plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE"')
+    digest = gate.index('record_inputs > "$STATE_DIR/record-inputs"')
+    audit = gate.index("adherence_audit.py\" --gate")
+    assert record < digest < audit
+    assert "  if ! keep_judged_ledger; then\n" in source
+
+
 def test_browser_test_already_on_final_task_untouched(repo):
     """A browser test already mapped to the final task is left alone."""
     (repo / "tests").mkdir()
