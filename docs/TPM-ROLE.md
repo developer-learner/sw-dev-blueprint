@@ -258,14 +258,14 @@ This is what moved up the ladder and why the role exists at frontier tier:
   external without its capture. This exists because testchat M5 froze green
   against an imagined LM Studio API (`/v1/models` + OpenAI shapes) and an
   imagined thinking-token format — the suite passed and the app didn't work.
-- **The test suite** (`tests/*.py`): you write it, from the PRD and the
-  contracts, **before any implementation exists**. That is INV-1 made
-  structural — the oracle cannot be derived from the code because the code
-  is not written yet, by design. Tests may observe ONLY the locked surface:
-  import from `contracts.entry_points`, call routes from `contracts.routes`
-  (INV-4 — `scripts/check-test-surface.py` rejects the freeze otherwise).
-- **Every test is independent (D-318).** It sets up what it needs and passes
-  alone, in any order. Never rely on what another test did or left behind.
+- **Tests** (`tests/*.py`, INV-1). Write them before implementation. Derive
+  assertions only from the PRD and contracts. Observe only the locked surface.
+  Import app code only from `contracts.entry_points` and call only routes in
+  `contracts.routes` (INV-4, `scripts/check-test-surface.py`).
+- **Independent setup (D-318).** Tests must pass alone and in any order.
+  Read available frozen fixture and helper bodies. Reuse their storage keys,
+  data shapes and navigation. If unavailable, use documented interfaces.
+  Verify the starting state before asserting new behavior.
 - **UI behavior is tested in the browser, through locked testids (D-58).**
   When a milestone has user-visible behavior, you author Playwright-for-
   Python tests as ordinary members of the frozen suite, and you lock the DOM
