@@ -51,6 +51,9 @@ from pathlib import Path
 URL_VERBS = {"get", "post", "stream", "request", "urlopen"}
 HTTP_MARKERS = ("httpx", "requests", "urllib")
 AC_ID = re.compile(r"\bAC-\d+\b")
+_PASSIVE_REPLACED_RE = re.compile(
+    r"\b(?:superseded|replaced)\s+by\b", re.I)
+_ACTIVE_REPLACES_RE = re.compile(r"\b(?:supersedes|replaces)\b", re.I)
 
 
 def _is_http_module(node: ast.expr) -> bool:
@@ -219,6 +222,156 @@ def _carried_citations(
     return findings
 
 
+# --- C2b (advisory): existing tests referencing superseded ACs ---------------
+
+
+def _section_body(text: str, heading: str) -> str:
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    nxt = re.search(r"^##\s+", rest, re.M)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def _superseded_entries(section: str) -> list[str]:
+    """Split a Superseded acceptance criteria section into bullet/entry strings."""
+    # A replacement ID can begin the next line of a wrapped bullet.
+    return [entry.strip() for entry in re.split(
+        r"\n(?:[ \t]*\n|(?=[ \t]*(?:[-*•]|\d+[.)])\s+))", section
+    ) if entry.strip()]
+
+
+def _superseded_ac_ids(staging: Path, approved: Path | None = None) -> set[str]:
+    """AC IDs explicitly superseded in staging/ERD-DELTA.md's
+    '## Superseded acceptance criteria' section. Supports multiple AC IDs on
+    one line and excludes replacement ACs."""
+    erd_delta = staging / "ERD-DELTA.md"
+    if not erd_delta.is_file():
+        return set()
+    text = erd_delta.read_text(encoding="utf-8", errors="replace")
+    section = _section_body(text, "Superseded acceptance criteria")
+    superseded: set[str] = set()
+    unqualified: set[str] = set()
+    for entry in _superseded_entries(section):
+        if re.match(r"^(?:[-*•]\s*)?none\b", entry, re.I):
+            continue
+        # Explicit direction wins even if a changed criterion refers back to
+        # the old ID. Earlier deltas need not appear in the standing PRD.
+        for clause in re.split(
+            r"[.;]\s+(?=AC-\d+\b)|\n(?=AC-\d+[^\n]*(?:supersed|replac))", entry, flags=re.I
+        ):
+            if passive := _PASSIVE_REPLACED_RE.search(clause):
+                superseded.update(AC_ID.findall(clause[:passive.start()]))
+            elif active := _ACTIVE_REPLACES_RE.search(clause):
+                superseded.update(AC_ID.findall(clause[active.end():]))
+            else:
+                unqualified.update(AC_ID.findall(clause))
+    if approved is not None and unqualified:
+        changed = _section_body(text, "Changed acceptance criteria")
+        unqualified -= set(AC_ID.findall(changed)) & _new_ac_ids(approved, staging)
+    superseded.update(unqualified)
+    return superseded
+
+
+def _leading_comment_start(lines: list[str], start_lineno: int) -> int:
+    """Walk upward from 1-based *start_lineno* through contiguous same-indent `#` lines."""
+    idx = start_lineno - 1
+    if idx <= 0 or idx >= len(lines):
+        return start_lineno
+    line = lines[idx]
+    ws = line[:len(line) - len(line.lstrip())]
+    prefix = ws + "#"
+    while idx > 0 and lines[idx - 1].startswith(prefix):
+        idx -= 1
+    return idx + 1
+
+
+def _class_header_acs(lines: list[str], cls: ast.ClassDef) -> set[str]:
+    """AC IDs in comments directly above *cls* or in *cls*'s docstring."""
+    start = min((d.lineno for d in cls.decorator_list), default=cls.lineno)
+    comment_start = _leading_comment_start(lines, start)
+    chunks = list(lines[comment_start - 1:start - 1])
+    chunks.append(ast.get_docstring(cls) or "")
+    return set(AC_ID.findall("\n".join(chunks)))
+
+
+def _function_ac_refs(source: str, tree: ast.Module) -> dict[str, set[str]]:
+    """{node-id suffix: referenced AC IDs} for every test function in *tree*,
+    including contiguous same-indent leading comments and enclosing Test* class headers."""
+    from refreeze_delta import _test_spans
+
+    lines = source.splitlines()
+    spans = _test_spans(tree)
+    class_acs: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            class_acs[node.name] = _class_header_acs(lines, node)
+    refs: dict[str, set[str]] = {}
+    for suffix, (start, end) in spans.items():
+        comment_start = _leading_comment_start(lines, start)
+        block = "\n".join(lines[comment_start - 1:end])
+        found = set(AC_ID.findall(block))
+        parts = suffix.split("::")
+        if len(parts) == 3:
+            found |= class_acs.get(parts[1], set())
+        refs[suffix] = found
+    return refs
+
+
+def _superseded_advisories(
+    staging: Path, approved: Path | None, repo_tests: Path
+) -> list[str]:
+    """Advisory-only discovery of existing test functions referencing AC IDs
+    explicitly superseded in staging/ERD-DELTA.md. Includes unchanged functions
+    inside partially modified test files, and excludes tests rewritten or removed."""
+    superseded = _superseded_ac_ids(staging, approved)
+    if not superseded or not repo_tests.is_dir():
+        return []
+    removed: set[str] = set()
+    removed_path = staging / "REMOVED"
+    if removed_path.is_file():
+        for line in removed_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                removed.add(s)
+    from refreeze_delta import _test_spans, function_changes
+
+    advisories: list[str] = []
+    for py in sorted(repo_tests.rglob("*.py")):
+        rel = "tests/" + py.relative_to(repo_tests).as_posix()
+        if rel in removed:
+            continue
+        try:
+            old_src = py.read_text(encoding="utf-8", errors="replace")
+            if not superseded.intersection(AC_ID.findall(old_src)):
+                continue
+            old_refs = _function_ac_refs(old_src, ast.parse(old_src, filename=rel))
+            staged = staging / rel
+            if staged.is_file():
+                new_src = staged.read_text(encoding="utf-8", errors="replace")
+                if new_src != old_src:
+                    # A comment-only relabel can leave the obsolete assertion
+                    # intact. Review the original citations until the test
+                    # actually changes or disappears.
+                    present = _test_spans(ast.parse(new_src, filename=rel))
+                    rewritten, _ = function_changes(rel, old_src, new_src)
+                    old_refs = {k: v for k, v in old_refs.items()
+                                if k in present and rel + k not in rewritten}
+        except (OSError, SyntaxError, RecursionError) as exc:
+            print(f"WARNING (S6 advisory): cannot inspect {rel}: {exc}", file=sys.stderr)
+            continue
+        for suffix, refs in sorted(old_refs.items()):
+            nodeid = rel + suffix
+            if nodeid in removed:
+                continue
+            for ac in sorted(refs & superseded):
+                advisories.append(
+                    f"{ac} is superseded in ERD-DELTA.md — review existing test {nodeid}"
+                )
+    return advisories
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tests-dir", required=True)
@@ -244,6 +397,16 @@ def main() -> int:
         )
     for finding in findings:
         print(f"S6 {finding}", file=sys.stderr)
+    if args.staging and args.repo_tests:
+        # This optional check cannot change the verdict of the two S6 gates.
+        try:
+            for advisory in _superseded_advisories(
+                Path(args.staging), Path(args.approved) if args.approved else None,
+                Path(args.repo_tests),
+            ):
+                print(f"WARNING (S6 advisory): {advisory}", file=sys.stderr)
+        except (ImportError, OSError, ValueError, RecursionError) as exc:
+            print(f"WARNING (S6 advisory): incomplete superseded AC scan: {exc}", file=sys.stderr)
     return 0 if not findings else 1
 
 

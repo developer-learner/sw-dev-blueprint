@@ -414,7 +414,7 @@ set_counter() { echo "$3" > "$TASK_STATE/$1.$2"; }
 die() { echo "DIE $*"; exit 5; }
 check_budget() { :; }
 mark() { :; }
-task_no_edit() { echo 0; }
+task_no_edit() { case " ${NO_EDIT_FILES:-} " in *" $2 "*) echo "1 frozen contracts.no_edit_files" ;; *) case " ${IMPLICIT_NO_EDIT_FILES:-} " in *" $2 "*) echo "1 not touched by delta v2" ;; *) echo 0 ;; esac ;; esac; }
 task_attempt_brief() { echo brief; }
 prefetch_launch() { :; }
 module_gate() { echo "GATE $1"; }
@@ -437,8 +437,10 @@ run_tests() {
   echo "RUN $(printf '%s\n' "${ids[@]}" | sed 's/.*::test_//' | tr '\n' ' ')"
   TESTS_RC=0 FAILING="" FAIL_DETAIL=""
   for t in "${ids[@]}"; do
-    name=${t##*::test_}; case $name in app) file=app ;; sw) file=sw ;; *) file=sync-*$name ;; esac
-    if ! grep -q good src/static/$file.js || { [ "$name" = "${FLAKY:-}" ] && [ ! -f .pipeline-state/flaked ]; }; then
+    name=${t##*::test_}; case $name in app) file=app ;; sw*) file=sw ;; *) file=sync-*$name ;; esac
+    if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then
+      TESTS_RC=1; FAILING="${FAILING:+$FAILING|}$t"; FAIL_DETAIL=why
+    elif ! grep -q good src/static/$file.js || { [ "$name" = "${FLAKY:-}" ] && [ ! -f .pipeline-state/flaked ]; }; then
       [ "$name" != "${FLAKY:-}" ] || : > .pipeline-state/flaked
       TESTS_RC=1; FAILING="${FAILING:+$FAILING|}$t"; FAIL_DETAIL=why
     fi
@@ -637,6 +639,231 @@ echo "$TESTS_RC $FAILING $FAIL_DETAIL $LAST_PYTEST_RC $READINESS_TRIES"'''
     assert calls.count("\n") == 1 and calls.rstrip().endswith("src/a.py src/b.py")
 
 
+# --- C1b: final edited task runs changed tests immediately, carried once ----
+
+def _setup_final_edited(repo):
+    """v231/v232 shape: final task T4 (sw.js) is edited and owns both a delta-
+    changed test (test_sw_new) and an unchanged carried test (test_sw)."""
+    changed_id = "tests/test_sw.py::test_sw_new"
+    carried_id = "tests/test_sw.py::test_sw"
+    (repo / "tests/test_sw.py").write_text("def test_sw():\n    pass\n\ndef test_sw_new():\n    pass\n")
+    approved = repo / "scripts/.approved"
+    ids = [line for line in (approved / "test-nodeids").read_text().splitlines() if line.strip()]
+    ids.append(changed_id)
+    (approved / "test-nodeids").write_text("\n".join(sorted(ids)) + "\n")
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    delta["changed_files"] = [CLIENT, SW]
+    delta["changed_tests"] = [delta["changed_tests"][0], changed_id]
+    (approved / "DELTA-v2.json").write_text(json.dumps(delta))
+    plan = json.loads((repo / "tasks/plan.json").read_text())
+    for t in plan["tasks"]:
+        if t["id"] == "T4":
+            t["tests"] = [carried_id, changed_id]
+    (repo / "tasks/plan.json").write_text(json.dumps(plan))
+    commit(repo, "final edited task with changed + carried tests")
+    state = repo / ".pipeline-state/tasks"
+    (state / "T4.status").write_text("pending\n")
+    for ext in ("recheck", "sha256", "accepted", "fp", "untested"):
+        (state / f"T4.{ext}").unlink(missing_ok=True)
+
+
+def test_c1b_final_edited_task_runs_changed_then_carried_once_in_verdict(milestone):
+    """v231 shape: final edited task runs only its changed test per-task, then
+    verifies its carried unchanged test once inside the full verdict."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+    accepted = json.loads((milestone / ".pipeline-state/tasks/T4.accepted").read_text())
+    assert accepted["how"] == "ran" and accepted["tests"] == 2
+    assert not (milestone / ".pipeline-state/tasks/T4.untested").exists()
+
+
+def test_c1b_final_edited_task_changed_test_fails_fast_before_verdict(milestone):
+    """A broken changed test on the final edited task fails immediately without
+    running the full suite, and retries normally."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1", BAD_TEST="sw_new")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_final_edited_task_carried_failure_in_verdict_routes_to_coder_retry(milestone):
+    """When attempt 1 passes its changed test but breaks a carried test in the
+    verdict, recheck_alone routes to T4's normal coder retry — not SPEC DRIFT."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1", BAD_TEST="sw")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+        "sw sw_new",
+        "CODER T4", "sw sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_final_edited_task_preserves_strike_limit_on_persistent_carried_failure(milestone):
+    """A persistent carried failure after a fast-fail strike 1 still hits
+    MAX_TASK_STRIKES=2 and escalates instead of granting extra retries."""
+    _setup_final_edited(milestone)
+    script = HARNESS.replace(
+        'if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then',
+        'if { [ "$name" = "sw_new" ] && ! grep -q "good 2" src/static/$file.js; } || [ "$name" = "sw" ]; then',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 2 and "ESCALATED" in r.stdout
+    assert r.stdout.count("CODER T4") == 2 and "T4" not in done(milestone)
+
+
+def test_c1b_final_edited_task_unrelated_verdict_failure_does_not_recode(milestone):
+    """When the verdict fails on an unrelated test/flake while T4 is deferred,
+    T4 passes recheck_alone without a second coder call and preserves the red verdict."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    (state / "T1.status").write_text("done\n")
+    (state / "T1.recheck").unlink(missing_ok=True)
+    fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                  "--task", "T1", "--field", "fingerprint"], cwd=milestone, text=True)
+    (state / "T1.fp").write_text(fp)
+    out = build(milestone, FULL="1", FLAKY="app")
+    assert runs(out) == [
+        "keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+        "sw sw_new",
+    ]
+    assert out.count("CODER T4") == 1
+    assert "END rc=1 failing=tests/test_app.py::test_app" in out
+
+
+def test_c1b_final_edited_task_survives_interrupted_verdict_without_recoding(milestone):
+    """If killed during the verdict after C1b deferral, T4 stays pending with
+    .untested (and WITHOUT overwriting .sha256) so resume verifies the committed
+    edit instead of calling the coder again."""
+    _setup_final_edited(milestone)
+    script = HARNESS.replace('check_budget() { :; }',
+                             'check_budget() { [ "$1" != "feature verdict" ] || exit 9; }')
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    state = milestone / ".pipeline-state/tasks"
+    assert r.returncode == 9 and (state / "T4.status").read_text() == "pending\n"
+    assert (state / "T4.untested").exists() and not (state / "T4.sha256").exists()
+    out = build(milestone, FULL="1")
+    assert "CODER T4" not in out and "END rc=0" in out
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_missing_or_all_changed_delta_fails_closed_to_full_acceptance(milestone):
+    """An unreadable delta fails closed in final_changed_tests, and when every
+    mapped test is changed nothing is deferred."""
+    _setup_final_edited(milestone)
+    fn = _extract_shell_function(ORCHESTRATE, "final_changed_tests")
+    r = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fn}\n"
+                        "SWBP_ACTIVE_DELTA_FILES=scripts/.approved/NO-SUCH.json "
+                        "final_changed_tests tests/test_sw.py::test_sw"],
+                       cwd=milestone, capture_output=True, text=True)
+    assert r.returncode != 0
+    delta_path = milestone / "scripts/.approved/DELTA-v2.json"
+    delta = json.loads(delta_path.read_text())
+    delta["changed_tests"].append("tests/test_sw.py::test_sw")
+    delta_path.write_text(json.dumps(delta))
+    commit(milestone, "all T4 tests changed")
+    out = build(milestone, FULL="1")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out
+
+
+def test_c1b_scoped_verdict_defers_and_routes_carried_failure_safely(milestone):
+    """Under a scoped verdict (FULL=0), VERDICT_IDS covers every mapped test:
+    C1b runs carried tests once when green and routes carried failures to coder retry."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="0")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+    state = milestone / ".pipeline-state/tasks"
+    (state / "T4.status").write_text("pending\n")
+    for ext in ("recheck", "sha256", "accepted", "fp", "untested"):
+        (state / f"T4.{ext}").unlink(missing_ok=True)
+    out_red = build(milestone, FULL="0", BAD_TEST="sw")
+    assert runs(out_red)[-4:] == ["app client keystore sw sw_new", "sw sw_new", "CODER T4", "sw sw_new"] or (
+        "CODER T4" in out_red and "END rc=0" in out_red and out_red.count("CODER T4") == 2
+    )
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_escalation_preserves_prior_sha256_for_restore_rejected(milestone):
+    """Regression: C1b must NOT overwrite prior .sha256 before acceptance, so
+    completion-ledger.py restore-rejected can roll back a C1b task that fails a
+    carried test in the verdict and escalates."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    v1_digest = subprocess.check_output([sys.executable, str(SCRIPTS / "completion-ledger.py"),
+                                         "digest", "--output", SW], cwd=milestone, text=True).strip()
+    (state / "T4.sha256").write_text(v1_digest + "\n")
+    script = HARNESS.replace(
+        'swbp_commit() { git add -- "$3"; git commit -qm "$2"; }',
+        'swbp_commit() { git add -- "$3"; git commit -qm "$(printf \'%s\\n\\nSwbp-Role: coder\\nSwbp-Task: %s\' "$2" "$id")"; }',
+    ).replace(
+        'fail_attempt() { set_counter "$1" strikes $(( $(counter "$1" strikes) + 1 )); set_counter "$1" attempts $(( $(counter "$1" attempts) + 1 )); }',
+        'fail_attempt() { set_counter "$1" strikes $(( $(counter "$1" strikes) + 1 )); set_counter "$1" attempts $(( $(counter "$1" attempts) + 1 )); '
+        'python3 "$COMPLETION_LEDGER_TOOL" digest --output "$5" > "$TASK_STATE/$1.lasthash"; }',
+    ).replace(
+        'if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then',
+        'if [ "$name" = "sw" ]; then',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 2 and "ESCALATED" in r.stdout, (r.stdout, r.stderr)
+    assert (state / "T4.sha256").read_text().strip() == v1_digest
+    rest = subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), "restore-rejected",
+                           "--plan", "tasks/plan.json", "--task-state", ".pipeline-state/tasks",
+                           "--output", "T4"], cwd=milestone, capture_output=True, text=True)
+    assert rest.returncode == 0 and rest.stdout.strip() == SW, (rest.stdout, rest.stderr)
+    assert (milestone / SW).read_text() == "good\n"
+
+
+def test_c1b_rejects_file_mutated_before_verdict_accept_without_touching_sha256(milestone):
+    """If the C1b-deferred file mutates on disk before accept_deferred, it dies
+    fail-closed without overwriting the prior .sha256."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    v1_digest = subprocess.check_output([sys.executable, str(SCRIPTS / "completion-ledger.py"),
+                                         "digest", "--output", SW], cwd=milestone, text=True).strip()
+    (state / "T4.sha256").write_text(v1_digest + "\n")
+    script = HARNESS.replace(
+        'LAST_PYTEST_RC=$TESTS_RC;',
+        f'if [ "${{#ids[@]}}" = 5 ]; then echo "tampered" > {SW}; fi; LAST_PYTEST_RC=$TESTS_RC;',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 5 and "output changed during acceptance" in r.stdout
+    assert (state / "T4.sha256").read_text().strip() == v1_digest
+
+
 def test_the_verdict_must_have_run_the_waiting_tests():
     function = _extract_shell_function(ORCHESTRATE, "verdict_covers_deferred")
 
@@ -648,3 +875,369 @@ def test_the_verdict_must_have_run_the_waiting_tests():
     assert covers("t::b t::a t::c") and covers("tests/") and covers("")
     assert not covers("t::a") and not covers("t::a t::bb")
     assert not covers("", last="-1")         # no test ran at all
+
+
+# --- C1a: unchanged no-edit final tasks defer into the verdict --------------
+
+def _reset_no_edit(repo, *tasks):
+    """Freshly reset no-edit tasks have no .recheck or .sha256 stamp yet."""
+    state = repo / ".pipeline-state/tasks"
+    for t in tasks:
+        (state / f"{t}.status").write_text("pending\n")
+        for ext in ("recheck", "sha256", "accepted", "fp"):
+            (state / f"{t}.{ext}").unlink(missing_ok=True)
+
+
+def test_c1a_no_edit_final_task_runs_once_in_verdict(milestone):
+    """Job 76 shape: final no-edit task has no .recheck stamp yet, yet defers
+    into the verdict so its tests run once instead of twice."""
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, FULL="1", NO_EDIT_FILES=SW)
+    assert runs(out) == ["app keystore", "CODER T3", "client", "app client keystore sw"]
+    assert "CODER T4" not in out and "END rc=0" in out
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+    accepted = json.loads((milestone / ".pipeline-state/tasks/T4.accepted").read_text())
+    assert accepted["how"] == "ran" and accepted["tests"] == 1
+    assert not (milestone / ".pipeline-state/tasks/T4.recheck").exists()
+
+
+def test_c1a_non_final_no_edit_task_runs_before_editable_work(milestone):
+    """A no-edit task before editable work does not wait past the coder."""
+    _reset_no_edit(milestone, "T1", "T2", "T4")
+    out = build(milestone, FULL="1", NO_EDIT_FILES=f"{PAGE} {STORE} {SW}")
+    assert runs(out) == ["app", "keystore", "CODER T3", "client", "app client keystore sw"]
+    assert "CODER T1" not in out and "CODER T2" not in out and "CODER T4" not in out
+
+
+def test_c1a_no_edit_final_task_red_verdict_falls_back_and_escalates(milestone):
+    """When a deferred no-edit final task fails in the verdict, it falls back
+    to individual acceptance without invoking the coder and escalates cleanly."""
+    edit(milestone, SW, "bad\n")
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, rc=2, FULL="1", NO_EDIT_FILES=SW)
+    assert "CODER T4" not in out and "ESCALATED" in out
+    assert runs(out)[-3:] == ["app client keystore sw", "sw", "sw"]
+    assert "T4" not in done(milestone)
+
+
+def test_c1a_no_edit_final_task_survives_interrupted_verdict(milestone):
+    """A kill during the verdict leaves the deferred no-edit task pending
+    WITHOUT writing .recheck or .sha256 (so completion-ledger never treats an
+    untested file as accepted), and a resumed run verifies it cleanly."""
+    _reset_no_edit(milestone, "T4")
+    (milestone / ".pipeline-state/spec_version").write_text("2\n")
+    (milestone / ".pipeline-state/plan-validated.json").write_text(
+        (milestone / "tasks/plan.json").read_text()
+    )
+    script = HARNESS.replace('check_budget() { :; }',
+                             'check_budget() { [ "$1" != "feature verdict" ] || exit 9; }')
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "NO_EDIT_FILES": SW,
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    state = milestone / ".pipeline-state/tasks"
+    assert r.returncode == 9
+    assert (state / "T4.status").read_text() == "pending\n"
+    assert not (state / "T4.recheck").exists() and not (state / "T4.sha256").exists()
+    # completion-ledger must NOT treat T4 as accepted or reusable before tests ran (D-266/D-267)
+    ev = subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), "evidence",
+                         "--plan", "tasks/plan.json", "--ledger", "missing.json",
+                         "--spec-version", "2", "--checkpoint", ".pipeline-state"],
+                        cwd=milestone, capture_output=True, text=True, check=True)
+    assert "\tT4\t" not in ev.stdout
+    reu = subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), "reusable",
+                          "--plan", "tasks/plan.json", "--task-state", ".pipeline-state/tasks",
+                          "--any-entry"], cwd=milestone, capture_output=True, text=True, check=True)
+    assert "T4" not in reu.stdout.splitlines()
+    out = build(milestone, FULL="1", NO_EDIT_FILES=SW)
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1a_no_edit_final_task_refuses_incomplete_verdict(milestone):
+    """An incomplete verdict (no tests ran) must never accept a deferred no-edit task."""
+    state = milestone / ".pipeline-state/tasks"
+    accept(milestone, "T3", CLIENT)
+    for t in ("T1", "T2", "T3"):
+        (state / f"{t}.status").write_text("done\n")
+        (state / f"{t}.recheck").unlink(missing_ok=True)
+        fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                      "--task", t, "--field", "fingerprint"], cwd=milestone, text=True)
+        (state / f"{t}.fp").write_text(fp)
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, FULL="1", NO_EDIT_FILES=SW, NO_TESTS_RAN="1")
+    assert runs(out) == ["app client keystore sw", "sw", "app client keystore sw"]
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1a_no_edit_final_task_rejects_file_mutated_before_verdict_accept(milestone):
+    """If the deferred no-edit file changes on disk before accept_deferred,
+    Blueprint dies fail-closed rather than accepting unverified bytes."""
+    _reset_no_edit(milestone, "T4")
+    script = HARNESS.replace(
+        'LAST_PYTEST_RC=$TESTS_RC;',
+        f'if [ "${{#ids[@]}}" = 4 ]; then echo "tampered" > {SW}; fi; LAST_PYTEST_RC=$TESTS_RC;'
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "NO_EDIT_FILES": SW,
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r.returncode == 5 and "output changed during acceptance" in r.stdout
+
+
+def test_c1a_smoke_check_fail_once_then_pass_preserves_failure_and_retry_accounting(milestone):
+    """Regression: a deferred no-edit task whose smoke check fails once and
+    passes on the next check must record the failure, increment strikes/attempts,
+    and never run smoke_gate twice on the same attempt."""
+    flaky_smoke = "test -f .pipeline-state/smoke-seen || { : > .pipeline-state/smoke-seen; exit 1; }"
+    contracts = milestone / "scripts/.approved/contracts.json"
+    contracts.write_text(json.dumps({**json.loads(contracts.read_text()),
+                                     "smoke_checks": {SW: flaky_smoke}}))
+    commit(milestone, "flaky smoke on T4")
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, FULL="1", NO_EDIT_FILES=SW)
+    assert "task T4: FAIL — smoke" in out
+    assert "task T4: PASS" in out and "END rc=0" in out
+    assert out.count(f"SMOKE {flaky_smoke}") == 2
+    assert (milestone / ".pipeline-state/tasks/T4.strikes").read_text().strip() == "1"
+    assert (milestone / ".pipeline-state/tasks/T4.attempts").read_text().strip() == "1"
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1a_smoke_check_persistent_failure_escalates_normally(milestone):
+    """A persistent smoke check failure on a deferred no-edit task still hits
+    MAX_TASK_STRIKES=2 and escalates identically to main."""
+    contracts = milestone / "scripts/.approved/contracts.json"
+    contracts.write_text(json.dumps({**json.loads(contracts.read_text()),
+                                     "smoke_checks": {SW: "false"}}))
+    commit(milestone, "broken smoke on T4")
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, rc=2, FULL="1", NO_EDIT_FILES=SW)
+    assert "ESCALATED" in out and "CODER T4" not in out
+    assert out.count("SMOKE false") == 2
+    assert (milestone / ".pipeline-state/tasks/T4.strikes").read_text().strip() == "2"
+    assert (milestone / ".pipeline-state/tasks/T4.attempts").read_text().strip() == "2"
+    assert "T4" not in done(milestone)
+
+
+def test_c1a_implicit_delta_scoped_no_edit_is_not_deferred(milestone):
+    """Only explicitly frozen contracts.no_edit_files defer under C1a; an
+    implicitly classified 'not touched by delta' file runs in place."""
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, FULL="1", IMPLICIT_NO_EDIT_FILES=SW)
+    assert runs(out) == ["app keystore", "CODER T3", "client", "sw", "app client keystore sw"]
+    assert "CODER T4" not in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1a_scoped_verdict_defers_and_falls_back_safely(milestone):
+    """Under a scoped verdict (FULL=0), VERDICT_IDS covers every mapped test:
+    C1a runs T4 once when green, and falls back to individual acceptance when red."""
+    _reset_no_edit(milestone, "T4")
+    out = build(milestone, FULL="0", NO_EDIT_FILES=SW)
+    assert runs(out) == ["app keystore", "CODER T3", "client", "app client keystore sw"]
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+    edit(milestone, SW, "bad\n")
+    _reset_no_edit(milestone, "T4")
+    out_red = build(milestone, rc=2, FULL="0", NO_EDIT_FILES=SW)
+    assert "CODER T4" not in out_red and "ESCALATED" in out_red
+    assert runs(out_red)[-3:] == ["app client keystore sw", "sw", "sw"]
+
+
+def test_c1a_js_no_edit_recheck_rejects_invalid_changed_file(milestone):
+    """Regression: a previously accepted no-edit JS file that changes on disk
+    (D-245 stale recheck) must still run js_gate and die on invalid JS."""
+    state = milestone / ".pipeline-state/tasks"
+    for t, f in (("T1", PAGE), ("T2", STORE), ("T3", CLIENT), ("T4", SW)):
+        accept(milestone, t, f)
+        (state / f"{t}.status").write_text("done\n")
+        (state / f"{t}.recheck").unlink(missing_ok=True)
+        fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                      "--task", t, "--field", "fingerprint"], cwd=milestone, text=True)
+        (state / f"{t}.fp").write_text(fp)
+    # Tamper with previously accepted no-edit JS file -> stale_ids sets recheck=1
+    edit(milestone, SW, "function broken( {\n")
+    script = HARNESS.replace(
+        'js_pending_files() { :; }; js_gate() { echo "JS $1"; }',
+        'js_pending_files() { :; }; js_gate() { echo "JS $1"; '
+        'grep -q "broken(" "$1" && { pass=0; task_catch="js-check"; evidence="js syntax error in $1"; } || true; }',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "NO_EDIT_FILES": SW,
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r.returncode == 5, (r.stdout, r.stderr)
+    assert f"JS {SW}" in r.stdout
+    assert "No-edit task T4 requires TPM review: js syntax error" in r.stdout
+    # 2. Explicit .recheck stamp on an invalid no-edit JS file must also fail js_gate
+    accept(milestone, "T4", SW)
+    r2 = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                        env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                             "NO_EDIT_FILES": SW,
+                             "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r2.returncode == 5 and f"JS {SW}" in r2.stdout
+    assert "No-edit task T4 requires TPM review: js syntax error" in r2.stdout
+
+
+def test_c1a_py_no_edit_recheck_rejects_invalid_changed_file(milestone):
+    """Regression: a previously accepted no-edit Python file that changes on
+    disk (D-245 stale recheck) must still run lint-changed (ruff) and die on
+    invalid Python syntax."""
+    py_file = "src/helper.py"
+    py_test = "tests/test_helper.py::test_helper"
+    (milestone / "src").mkdir(exist_ok=True)
+    (milestone / py_file).write_text("def ok():\n    return 1\n")
+    (milestone / "tests/test_helper.py").write_text("def test_helper():\n    pass\n")
+    approved = milestone / "scripts/.approved"
+    contracts = json.loads((approved / "contracts.json").read_text())
+    contracts["files"] = [*contracts["files"], py_file]
+    contracts["no_edit_files"] = [py_file]
+    contracts["test_mapping"] = {**(contracts.get("test_mapping") or {}), py_test: py_file}
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    delta["inventory_files"] = [*delta.get("inventory_files", contracts["files"][:-1]), py_file]
+    (approved / "DELTA-v2.json").write_text(json.dumps(delta))
+    ids = (approved / "test-nodeids").read_text().splitlines()
+    (approved / "test-nodeids").write_text("\n".join([*ids, py_test]) + "\n")
+    plan = json.loads((milestone / "tasks/plan.json").read_text())
+    plan["tasks"].append({"id": "T5", "file": py_file, "depends_on": ["T4"],
+                          "brief": "Keep helper.", "contracts": [], "tests": [py_test]})
+    (milestone / "tasks/plan.json").write_text(json.dumps(plan))
+    commit(milestone, "add no-edit py task T5")
+    state = milestone / ".pipeline-state/tasks"
+    for t, f in (("T1", PAGE), ("T2", STORE), ("T3", CLIENT), ("T4", SW), ("T5", py_file)):
+        accept(milestone, t, f)
+        (state / f"{t}.status").write_text("done\n")
+        (state / f"{t}.recheck").unlink(missing_ok=True)
+        fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                      "--task", t, "--field", "fingerprint"], cwd=milestone, text=True)
+        (state / f"{t}.fp").write_text(fp)
+    # 1. Tamper with previously accepted no-edit Python file -> stale_ids sets recheck=1
+    edit(milestone, py_file, "def broken(:\n    pass\n")
+    out = build(milestone, rc=5, FULL="1", NO_EDIT_FILES=py_file)
+    assert "No-edit task T5 requires TPM review: lint failed (D-74)" in out
+    # 2. Explicit .recheck stamp on an invalid no-edit Python file must also fail lint
+    accept(milestone, "T5", py_file)
+    out2 = build(milestone, rc=5, FULL="1", NO_EDIT_FILES=py_file)
+    assert "No-edit task T5 requires TPM review: lint failed (D-74)" in out2
+
+
+def test_c1a_legacy_py_no_edit_survives_verdict_fallback_and_interrupt(milestone):
+    """Regression: a fresh no-edit legacy Python file with a pre-existing ruff
+    violation must NOT flip to recheck=1 (and crash on whole-file lint) when
+    verdict fallback or interrupt occurs."""
+    py_file = "src/legacy.py"
+    py_test = "tests/test_legacy.py::test_legacy"
+    (milestone / "src").mkdir(exist_ok=True)
+    (milestone / py_file).write_text("import os\nVALUE = 1\n")  # F401 unused import
+    (milestone / "tests/test_legacy.py").write_text("def test_legacy():\n    pass\n")
+    approved = milestone / "scripts/.approved"
+    contracts = json.loads((approved / "contracts.json").read_text())
+    contracts["files"] = [*contracts["files"], py_file]
+    contracts["no_edit_files"] = [py_file]
+    contracts["test_mapping"] = {**(contracts.get("test_mapping") or {}), py_test: py_file}
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    delta["inventory_files"] = [*delta.get("inventory_files", contracts["files"][:-1]), py_file]
+    (approved / "DELTA-v2.json").write_text(json.dumps(delta))
+    ids = (approved / "test-nodeids").read_text().splitlines()
+    (approved / "test-nodeids").write_text("\n".join([*ids, py_test]) + "\n")
+    plan = json.loads((milestone / "tasks/plan.json").read_text())
+    plan["tasks"].append({"id": "T5", "file": py_file, "depends_on": ["T4"],
+                          "brief": "Keep legacy.", "contracts": [], "tests": [py_test]})
+    (milestone / "tasks/plan.json").write_text(json.dumps(plan))
+    commit(milestone, "add legacy no-edit py task T5")
+    state = milestone / ".pipeline-state/tasks"
+    for t, f in (("T1", PAGE), ("T2", STORE), ("T3", CLIENT), ("T4", SW)):
+        accept(milestone, t, f)
+        (state / f"{t}.status").write_text("done\n")
+        (state / f"{t}.recheck").unlink(missing_ok=True)
+        fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                      "--task", t, "--field", "fingerprint"], cwd=milestone, text=True)
+        (state / f"{t}.fp").write_text(fp)
+    _reset_no_edit(milestone, "T5")
+    # 1. Unrelated verdict flake triggers recheck_alone; T5 must stay recheck=0 and pass
+    script = HARNESS.replace(
+        'case $name in app) file=app ;; ',
+        'case $name in legacy) continue ;; app) file=app ;; ',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "NO_EDIT_FILES": py_file, "FLAKY": "app",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r.returncode == 0 and "lint failed (D-74)" not in r.stdout, (r.stdout, r.stderr)
+    assert "T5" in done(milestone) and "END rc=1 failing=tests/test_app.py::test_app" in r.stdout
+    # 2. Interrupt during verdict then resume must also succeed without crashing on legacy ruff
+    _reset_no_edit(milestone, "T5")
+    (milestone / ".pipeline-state/flaked").unlink(missing_ok=True)
+    kill_script = script.replace('check_budget() { :; }',
+                                 'check_budget() { [ "$1" != "feature verdict" ] || exit 9; }')
+    r_kill = subprocess.run(["bash", "-c", kill_script], cwd=milestone, capture_output=True, text=True,
+                            env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                                 "NO_EDIT_FILES": py_file,
+                                 "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r_kill.returncode == 9 and not (state / "T5.recheck").exists()
+    r_res = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                           env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                                "NO_EDIT_FILES": py_file,
+                                "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    assert r_res.returncode == 0 and "END rc=0" in r_res.stdout and "T5" in done(milestone)
+
+
+def test_c1a_smoke_container_stop_does_not_write_recheck_stamp(milestone):
+    """Regression: a container_stop (exit 125) during smoke_gate on a C1a
+    no-edit task must NOT write a spurious .recheck stamp via keep_marks."""
+    contracts = milestone / "scripts/.approved/contracts.json"
+    contracts.write_text(json.dumps({**json.loads(contracts.read_text()),
+                                     "smoke_checks": {SW: "true"}}))
+    commit(milestone, "smoke on T4")
+    _reset_no_edit(milestone, "T4")
+    script = HARNESS.replace(
+        'smoke_gate() { [ -n "$1" ] || return 0; echo "SMOKE $1"; sh -c "$1" || { pass=0; evidence=smoke; task_catch=smoke-check; }; }',
+        'write_state() { :; }\nsmoke_gate() { [ -n "$1" ] || return 0; container_stop "the smoke check" "podman down"; }',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "NO_EDIT_FILES": SW,
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    state = milestone / ".pipeline-state/tasks"
+    assert r.returncode == 5 and "machine fault" in r.stdout
+    assert not (state / "T4.recheck").exists() and not (state / "T4.sha256").exists()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_deferred_history_needs_actual_passing_evidence(milestone, monkeypatch, edited):
+    """A green status without T4's test record must preserve its repair history."""
+    if edited:
+        _setup_final_edited(milestone)
+    else:
+        _reset_no_edit(milestone, "T4")
+    history = milestone / ".pipeline-state/repair-history.json"
+    prior = {SW: {"tests/test_sw.py::test_sw": {"versions": [1]}}}
+    history.write_text(json.dumps(prior))
+    script = HARNESS.replace("repair_history() { :; }", _extract_shell_function(ORCHESTRATE, "repair_history"))
+    script = script.replace("for i in sys.argv[1:]]", 'for i in sys.argv[1:] if not i.endswith("::test_sw")]')
+    monkeypatch.setitem(build.__globals__, "HARNESS", script)
+    out = build(milestone, rc=5, FULL="1", NO_EDIT_FILES="" if edited else SW)
+    assert "task T4 has no proof" in out and "T4" not in done(milestone)
+    assert json.loads(history.read_text()) == prior
+
+
+def test_deferral_considers_each_active_freeze(tmp_path):
+    """The middle freeze changes one test family. Missing evidence disallows deferral."""
+    paths = [tmp_path / f"DELTA-v{i}.json" for i in (1, 2, 3)]
+    for index, path in enumerate(paths):
+        path.write_text(json.dumps({"changed_tests": ["t.py::test_a[x]"] if index == 1 else []}))
+    env = {**os.environ, "SWBP_ACTIVE_DELTA_FILES": "".join(f"{p}\n" for p in paths)}
+    funcs = "\n".join(_extract_shell_function(ORCHESTRATE, name)
+                      for name in ("recheck_can_wait", "final_changed_tests"))
+    script = f"""set -euo pipefail
+{funcs}
+APPROVED="$PWD" FROZEN_V=3 DEFER_RECHECKS=1 ceiling="" strikes=0
+mapped=('t.py::test_a' 't.py::test_b')
+if recheck_can_wait; then exit 9; fi
+final_changed_tests "${{mapped[@]}}"
+"""
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout == "t.py::test_a\n", result
+    paths[1].unlink()
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stdout, result

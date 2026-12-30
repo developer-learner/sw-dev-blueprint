@@ -3526,19 +3526,48 @@ write_state spec_version "$FROZEN_V"
 # A waiting task keeps its pending status and .recheck stamp on disk, so a
 # killed run resumes as if the recheck had not started.
 DEFERRED=""
+DEFERRED_DIGESTS=""
 DEFER_RECHECKS=1
-# recheck_can_wait <id> — the tests this freeze changed are expected to fail
-# until the file is recoded, so they never wait for the others.
+deferred_digest() {
+  local entry
+  for entry in ${DEFERRED_DIGESTS:-}; do
+    case "$entry" in "$1":*) printf '%s\n' "${entry#*:}"; return 0 ;; esac
+  done
+  cat "$TASK_STATE/$1.sha256"
+}
+# no_editable_tasks_left <id> — true when every other pending or stale task in
+# $TOPO is also no-edit, so no coder work remains before the verdict.
+no_editable_tasks_left() {
+  local other ofile one
+  for other in $TOPO; do
+    [ "$other" = "$1" ] && continue
+    if [ "$(tstat "$other")" != "pending" ] &&
+       { [ -z "${stale_ids:-}" ] || ! grep -Fxq -- "$other" <<< "$stale_ids"; }; then
+      continue
+    fi
+    ofile=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$other" --field file) || return 1
+    one=$(task_no_edit "$other" "$ofile")
+    [ "$one" = "1 frozen contracts.no_edit_files" ] || return 1
+  done
+  return 0
+}
+# Changed tests from any active freeze must run before deferral (D-113).
 recheck_can_wait() {
   [ "$DEFER_RECHECKS" = 1 ] && [ -z "$ceiling" ] && [ "${#mapped[@]}" -gt 0 ] && [ "$strikes" = 0 ] || return 1
-  python3 - "$APPROVED/DELTA-v$FROZEN_V.json" "${mapped[@]}" <<'PYWAIT'
+  python3 - "${SWBP_ACTIVE_DELTA_FILES:-$APPROVED/DELTA-v$FROZEN_V.json}" "${mapped[@]}" <<'PYWAIT'
 import json, sys
 def family(node):
     module, _, name = node.rpartition("::")
     return module + "::" + name.split("[", 1)[0]
 try:
-    changed = json.load(open(sys.argv[1]))["changed_tests"]
-except (OSError, ValueError, KeyError):
+    changed = set()
+    for path in sys.argv[1].splitlines():
+        with open(path) as delta:
+            tests = json.load(delta)["changed_tests"]
+        if not isinstance(tests, list) or not all(isinstance(t, str) for t in tests):
+            sys.exit(1)
+        changed.update(tests)
+except (OSError, ValueError, TypeError, KeyError):
     sys.exit(1)
 files = {c for c in changed if "::" not in c}
 names = {family(c) for c in changed if "::" in c}
@@ -3563,31 +3592,39 @@ note_acceptance() {
   rm -f "$TASK_STATE/$1.smoked"
 }
 accept_deferred() {
+  accept_untested_deferred
   local id file waiting="$DEFERRED" line ids ran
   DEFERRED=""
   for id in $waiting; do
     file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
-    [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$(cat "$TASK_STATE/$id.sha256")" ] \
+    local digest
+    digest=$(deferred_digest "$id") || die "task $id output changed during acceptance"
+    [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$digest" ] \
       || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    if [ -f "$STATE_DIR/repair-history.json" ]; then
-      repair_history green || die "unexpected blocked green check"
-    fi
     ids=()
     while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
       < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
     ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
-    note_acceptance "$id" "$(cat "$TASK_STATE/$id.sha256")" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
+    printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
+    note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
     rm -f "$TASK_STATE/$id.recheck"
     clear_dependent_failures "$id"
   done
+  DEFERRED_DIGESTS=""
 }
 recheck_alone() {
+  local id
   echo "  not all accepted files pass together — rechecking each on its own"
+  for id in $DEFERRED; do rm -f "$TASK_STATE/$id.smoked"; done
   DEFERRED=""
+  DEFERRED_DIGESTS=""
   DEFER_RECHECKS=0
 }
 # settle_deferred — run the waiting tests now. Returns 1 when they must be
@@ -3619,6 +3656,83 @@ verdict_covers_deferred() {
   local out
   out=$(deferred_field tests) || return 1
   ! grep -Fvxq -f <(printf '%s\n' "${VERDICT_RUN_ARGS[@]}") <<< "$out"
+}
+# accept_untested_deferred — accept any C1b-deferred task in $DEFERRED whose
+# checked digest lives in .untested (leaving .sha256 untouched until pass).
+accept_untested_deferred() {
+  local id file keep="" line ids ran digest
+  for id in $DEFERRED; do
+    if [ ! -f "$TASK_STATE/$id.untested" ]; then
+      keep="$keep $id"
+      continue
+    fi
+    file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
+    digest=$(awk 'NR==1 {print $4}' "$TASK_STATE/$id.untested")
+    [ -n "$digest" ] && [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$digest" ] \
+      || die "task $id output changed during acceptance"
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
+    ids=()
+    while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
+      < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
+    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
+    printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
+    note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
+    set_tstat "$id" done
+    echo "task $id: PASS"
+    mark "task $id PASS"
+    rm -f "$TASK_STATE/$id.untested" "$TASK_STATE/$id.lastfail" \
+      "$TASK_STATE/$id.lastdiff" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" \
+      "$TASK_STATE/$id.brief_attempts" "$TASK_STATE/$id.progress"
+    clear_dependent_failures "$id"
+  done
+  DEFERRED="$keep"
+}
+# task_is_final <id> — true when no other task in $TOPO is pending or stale.
+task_is_final() {
+  local other
+  for other in $TOPO; do
+    [ "$other" = "$1" ] && continue
+    [ "$(tstat "$other")" = "pending" ] && return 1
+    if [ -n "${stale_ids:-}" ] && grep -Fxq -- "$other" <<< "$stale_ids"; then
+      return 1
+    fi
+  done
+  return 0
+}
+# final_changed_tests <nodeid...> — print the subset touched by active delta(s).
+# Exits 0 only when at least one mapped test is unchanged (so deferring the
+# unchanged remainder saves work), and fails closed (exit 1) if any delta
+# cannot be read.
+final_changed_tests() {
+  # D-113 exports the complete active range, one path per line.
+  python3 - "${SWBP_ACTIVE_DELTA_FILES:-$APPROVED/DELTA-v$FROZEN_V.json}" "$@" <<'PYFINAL'
+import json, sys
+def family(node):
+    module, _, name = node.rpartition("::")
+    return module + "::" + name.split("[", 1)[0]
+delta_paths, mapped = sys.argv[1].splitlines(), sys.argv[2:]
+if not delta_paths or not mapped:
+    sys.exit(1)
+files, names = set(), set()
+for path in delta_paths:
+    try:
+        with open(path) as delta:
+            changed = json.load(delta)["changed_tests"]
+        if not isinstance(changed, list) or not all(isinstance(t, str) for t in changed):
+            sys.exit(1)
+    except (OSError, ValueError, TypeError, KeyError):
+        sys.exit(1)
+    files.update(c for c in changed if "::" not in c)
+    names.update(family(c) for c in changed if "::" in c)
+hit = [t for t in mapped if family(t) in names or t.split("::")[0] in files]
+if len(hit) >= len(mapped):
+    sys.exit(1)
+for t in hit:
+    print(t)
+PYFINAL
 }
 # END D-280 shared rechecks
 
@@ -3721,8 +3835,13 @@ while :; do
       recheck=1
     fi
   fi
+  ne=$(task_no_edit "$id" "$file")
+  no_edit="${ne%% *}"
+  no_edit_reason="${ne#* }"
   wait_for_group=0
   if [ -n "$recheck_stamp" ] && recheck_can_wait; then
+    wait_for_group=1
+  elif [ "$recheck" != 1 ] && [ "$no_edit" = "1" ] && [ "$no_edit_reason" = "frozen contracts.no_edit_files" ] && [ -f "$file" ] && no_editable_tasks_left "$id" && recheck_can_wait; then
     wait_for_group=1
   elif ! settle_deferred; then
     keep_marks
@@ -3752,10 +3871,6 @@ while :; do
     attempt_brief=$(task_attempt_brief "$id" "$file")
     prefetch_launch "$id"
   fi
-
-  ne=$(task_no_edit "$id" "$file")
-  no_edit="${ne%% *}"
-  no_edit_reason="${ne#* }"
 
   # acceptance = projection of the frozen oracle (D-28) + optional smoke.
   # A coder call can now fail before any file exists (bad/missing sentinel
@@ -3864,16 +3979,38 @@ while :; do
     if [ "$pass" != "1" ] && [ "$no_edit" = "1" ]; then
       die "No-edit task $id requires TPM review: $evidence"
     fi
+    smoke_failed=0; smoke_fail_evidence=""; smoke_fail_catch=""
     if [ "$pass" = 1 ] && [ "$wait_for_group" = 1 ]; then
       smoke_gate "$smoke"
       if [ "$pass" = 1 ]; then
+        [ -n "$recheck_stamp" ] || DEFERRED_DIGESTS="$DEFERRED_DIGESTS $id:$checked_digest"
+        if [ -n "$recheck_stamp" ]; then
         printf '%s\n' "$recheck_stamp" > "$TASK_STATE/$id.recheck"
+        fi
         if [ -n "$smoke" ]; then echo 1; else echo 0; fi > "$TASK_STATE/$id.smoked"
         DEFERRED="$DEFERRED $id"
         echo "  file checks pass; its ${#mapped[@]} test(s) run with the other rechecks"
         continue
       fi
-      pass=1; evidence=""; task_catch=""   # the ordinary path reports it
+      if [ "$no_edit" != "1" ]; then
+        smoke_failed=1; smoke_fail_evidence="$evidence"; smoke_fail_catch="$task_catch"
+        pass=1; evidence=""; task_catch=""   # run mapped tests first, then report original smoke failure
+      fi
+    fi
+    final_defer=0
+    all_mapped_count="${#mapped[@]}"
+    if [ "$pass" = "1" ] && [ "$DEFER_RECHECKS" = 1 ] && [ "$recheck" != 1 ] && \
+       [ "$no_edit" != "1" ] && [ -z "$ceiling" ] && [ "${#mapped[@]}" -gt 0 ] && \
+       [ -z "$(find "$ESC_DIR" -name bundle.md 2>/dev/null)" ] && \
+       task_is_final "$id"; then
+      changed_out=""
+      if changed_out=$(final_changed_tests "${mapped[@]}"); then
+        mapped=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && mapped+=("$line")
+        done <<< "$changed_out"
+        final_defer=1
+      fi
     fi
     if [ "$pass" != "1" ]; then
       :  # lint/module evidence set above; skip tests — the retry re-runs them
@@ -3898,7 +4035,13 @@ while :; do
     else
       evidence=""
     fi
-    [ "$pass" = "1" ] && smoke_gate "$smoke"
+    if [ "$pass" = "1" ]; then
+      if [ "$smoke_failed" = "1" ]; then
+        pass=0; evidence="$smoke_fail_evidence"; task_catch="$smoke_fail_catch"
+      else
+        smoke_gate "$smoke"
+      fi
+    fi
     [ "$pass" != "1" ] || [ -z "$smoke" ] || smoke_ran=1
   else
     pass=0; evidence="$CODER_EVIDENCE"; task_catch="$CODER_CATCH"
@@ -3908,6 +4051,13 @@ while :; do
     after_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
       || die "cannot verify task output $file"
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
+    if [ "$final_defer" = 1 ]; then
+      { untested_stamp "$id" "$file"; printf '%s\n' "${CODER_RECEIPT:-}"; } > "$TASK_STATE/$id.untested"
+      printf '%s\n' "$smoke_ran" > "$TASK_STATE/$id.smoked"
+      DEFERRED="$DEFERRED $id"
+      echo "  changed test(s) pass (${#mapped[@]}/$all_mapped_count); remaining unchanged test(s) run once in the verdict"
+      continue
+    fi
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
     [ "$tests_ran" -gt 0 ] || { [ "${#mapped[@]}" = 0 ] && [ "$smoke_ran" = 1 ]; } \

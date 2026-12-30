@@ -11536,6 +11536,284 @@ def test_synthesize_plan_chain_dag_and_edge_dedupe(synth_repo):
     assert t2["depends_on"] == ["T1"]
 
 
+# --- C2a: mechanical acceptance-only synthesis for explicit no_edit_files ----
+
+def _setup_c2a_no_edit(repo, *, include_smoke=True, create_file=True,
+                       no_edit_files=("src/a.py",),
+                       delta_changed_files=("src/b.py",),
+                       contract_changed_files=None,
+                       changed_tests=("tests/test_b.py::test_two",),
+                       changed_contract_ids=("route-items",),
+                       dag="- `src/a.py` depends on nothing\n- `src/b.py` depends on `src/a.py`",
+                       brief_a=None, brief_b=SYNTH_BRIEF_B):
+    approved = repo / "scripts" / ".approved"
+    contracts = dict(SYNTH_CONTRACTS, no_edit_files=list(no_edit_files))
+    if include_smoke:
+        contracts["smoke_checks"] = {"src/a.py": "true"}
+    if contract_changed_files is not None:
+        contracts["changed_files"] = list(contract_changed_files)
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (approved / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a=brief_a, brief_b=brief_b, dag=dag))
+    if create_file:
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / "a.py").write_text("VALUE = 1\n")
+    _write_delta(
+        repo,
+        changed_files=delta_changed_files,
+        changed_tests=changed_tests,
+        changed_contract_ids=changed_contract_ids,
+    )
+
+
+def test_c2a_synthesizes_acceptance_only_task_for_explicit_no_edit_file(synth_repo):
+    """Everything v231 shape: existing frozen no_edit file with no verbatim
+    brief gets a deterministic minimal acceptance-only task and passes validate()."""
+    _setup_c2a_no_edit(synth_repo)
+    r1 = run_synthesize(synth_repo, "delta.json")
+    r2 = run_synthesize(synth_repo, "delta.json")
+    assert r1.returncode == 0, r1.stderr
+    assert r1.stdout == r2.stdout
+    plan = json.loads(r1.stdout)
+    assert [t["id"] for t in plan["tasks"]] == ["T1", "T2"]
+    t1, t2 = plan["tasks"]
+    assert t1["file"] == "src/a.py" and t2["file"] == "src/b.py"
+    assert t1["depends_on"] == [] and t2["depends_on"] == ["T1"]
+    assert t1["contracts"] == [] and t2["contracts"] == ["route-items"]
+    assert t1["tests"] == [] and t2["tests"] == ["tests/test_b.py::test_two"]
+    assert t1["brief"] == (
+        "No edits permitted for src/a.py (explicitly frozen as unchanged); "
+        "run acceptance checks only."
+    )
+    assert "`" not in t1["brief"] and "src/b.py" not in t1["brief"]
+    assert t2["brief"] == SYNTH_BRIEF_B
+    # Full validate-plan.py gate accepts the synthesized plan.
+    approved = synth_repo / "scripts" / ".approved"
+    (approved / "test-nodeids").write_text("tests/test_b.py::test_two\n")
+    (approved / "DELTA-v7.json").write_text((synth_repo / "delta.json").read_text())
+    (synth_repo / "tests").mkdir(exist_ok=True)
+    (synth_repo / "tests" / "test_b.py").write_text("def test_two():\n    pass\n")
+    (synth_repo / "tasks").mkdir(exist_ok=True)
+    (synth_repo / "tasks" / "plan.json").write_text(r1.stdout)
+    v = subprocess.run([sys.executable, str(VALIDATE_PLAN)],
+                       cwd=synth_repo, capture_output=True, text=True)
+    assert v.returncode == 0, v.stderr
+
+
+def test_c2a_preserves_supplied_ids_and_allocates_missing_without_collision(synth_repo):
+    """Supplied task IDs stay verbatim; missing IDs allocate lowest unused T<n>."""
+    approved = synth_repo / "scripts" / ".approved"
+    contracts = dict(
+        SYNTH_CONTRACTS,
+        files=["src/a.py", "src/b.py", "src/c.py"],
+        no_edit_files=["src/b.py"],
+        smoke_checks={"src/b.py": "true"},
+    )
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (synth_repo / "src").mkdir(exist_ok=True)
+    (synth_repo / "src" / "b.py").write_text("VALUE = 1\n")
+    erd = "\n".join([
+        "# ERD-DELTA", "",
+        "## Coder briefs (verbatim)", "",
+        "### T1 — src/a.py (module a)", SYNTH_BRIEF_A, "",
+        "### T2 — src/c.py (module c)", "Implement module c.", "",
+        "## Dependencies", "",
+        "- `src/a.py` depends on nothing",
+        "- `src/b.py` depends on `src/a.py`",
+        "- `src/c.py` depends on `src/b.py`", "",
+        "## Test-to-file mapping", "",
+        "`tests/test_a.py::test_one` -> `src/a.py`",
+        "`tests/test_c.py::test_three` -> `src/c.py`", "",
+    ])
+    (approved / "ERD-DELTA.md").write_text(erd)
+    _write_delta(
+        synth_repo,
+        changed_files=("src/a.py", "src/c.py"),
+        changed_tests=("tests/test_a.py::test_one", "tests/test_c.py::test_three"),
+        changed_contract_ids=("src.a",),
+    )
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    by_file = {t["file"]: t for t in json.loads(r.stdout)["tasks"]}
+    assert by_file["src/a.py"]["id"] == "T1"
+    assert by_file["src/b.py"]["id"] == "T3"
+    assert by_file["src/c.py"]["id"] == "T2"
+    assert by_file["src/b.py"]["depends_on"] == ["T1"]
+    assert by_file["src/c.py"]["depends_on"] == ["T3"]
+
+
+def test_c2a_existing_complete_plan_remains_unchanged(synth_repo):
+    """When a no_edit file already carries a verbatim brief, keep it verbatim."""
+    _setup_c2a_no_edit(synth_repo, brief_a=SYNTH_BRIEF_A)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    t1, t2 = json.loads(r.stdout)["tasks"]
+    assert t1["brief"] == SYNTH_BRIEF_A
+    assert t2["brief"] == SYNTH_BRIEF_B
+
+
+def test_c2a_refuses_multi_delta_range(synth_repo):
+    """C2a applies to a single active delta only."""
+    _setup_c2a_no_edit(synth_repo)
+    approved = synth_repo / "scripts" / ".approved"
+    erd = (approved / "ERD-DELTA.md").read_text()
+    (approved / "ERD-DELTA-v6.md").write_text(erd)
+    (approved / "ERD-DELTA-v7.md").write_text(erd)
+    _write_delta(synth_repo, "DELTA-v6.json", changed_files=("src/b.py",),
+                 changed_tests=("tests/test_b.py::test_two",),
+                 changed_contract_ids=("route-items",))
+    _write_delta(synth_repo, "DELTA-v7.json", changed_files=(),
+                 changed_tests=(), changed_contract_ids=())
+    r = run_synthesize(synth_repo, "DELTA-v6.json", "DELTA-v7.json")
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr
+
+
+def test_c2a_refuses_repair_synthesis(synth_repo):
+    """Repair synthesis (--repair) is excluded from C2a."""
+    _setup_c2a_no_edit(synth_repo)
+    prior = {
+        "version": 1, "erd_version": 6,
+        "tasks": [
+            {"id": "T1", "file": "src/a.py", "depends_on": [],
+             "brief": "old", "contracts": [], "tests": []},
+            {"id": "T2", "file": "src/b.py", "depends_on": ["T1"],
+             "brief": "old", "contracts": [], "tests": ["tests/test_b.py::test_two"]},
+        ],
+    }
+    scope = {"carried": [prior["tasks"][0]], "map_nodeids": ["tests/test_b.py::test_two"]}
+    (synth_repo / "prior.json").write_text(json.dumps(prior))
+    (synth_repo / "scope.json").write_text(json.dumps(scope))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--synthesize-plan",
+         "--repair", "prior.json", "scope.json", "delta.json"],
+        cwd=synth_repo, capture_output=True, text=True,
+    )
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr
+
+
+@pytest.mark.parametrize("overrides", [
+    {"delta_changed_files": ("src/a.py", "src/b.py")},
+    {"contract_changed_files": ("src/a.py", "src/b.py")},
+    {"no_edit_files": ()},
+    {"create_file": False},
+])
+def test_c2a_refuses_ineligible_file_conditions(synth_repo, overrides):
+    """Refuse if file is in changed_files, not in no_edit_files, or absent on disk."""
+    _setup_c2a_no_edit(synth_repo, **overrides)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr and "src/a.py" in r.stderr
+
+
+def test_c2a_refuses_unchanged_file_owning_changed_contract(synth_repo):
+    """A changed contract pinned to the unbriefed no_edit file is contradictory."""
+    _setup_c2a_no_edit(synth_repo, changed_contract_ids=("src.a", "route-items"))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "own changed contract" in r.stderr and "src/a.py" in r.stderr
+
+
+@pytest.mark.parametrize("dag,expected", [
+    ("- `src/a.py` depends on nothing\n- `src/a.py` depends on `src/b.py`", "conflicting DAG"),
+    ("Task order: T1 -> T2\n- `src/b.py` depends on `src/a.py`", "ambiguous Task order"),
+    ("- `src/a.py` depends on src/b.py\n- `src/b.py` depends on `src/a.py`", "ambiguous dependency"),
+])
+def test_c2a_refuses_ambiguous_or_conflicting_dag(synth_repo, dag, expected):
+    """Conflicting, unplaced, or unparsed DAG statements must be refused."""
+    _setup_c2a_no_edit(synth_repo, dag=dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert expected in r.stderr
+
+
+@pytest.mark.parametrize("dag", [
+    "Task order: T9 (src/a.py) -> T2",
+    "Task order: T1 (src/a.py) -> T2 -> missing",
+    "Task order: T2 (src/a.py) -> T1 (src/a.py)",
+    "`src/b.py` depends on `src/a.py`, src/c.py",
+    "`src/a.py` depends on `src/b.py` and src/c.py",
+    "`src/a.py` depends on nothing; except src/c.py\n`src/b.py` depends on `src/a.py`",
+])
+def test_c2a_refuses_ambiguous_order_or_partial_list(synth_repo, dag):
+    _setup_c2a_no_edit(synth_repo, dag=dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous" in r.stderr and not r.stdout
+
+
+def test_c2a_accepts_consistent_explicit_task_order(synth_repo):
+    _setup_c2a_no_edit(synth_repo, dag="Task order: T1 (src/a.py) -> T2")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["tasks"][1]["depends_on"] == ["T1"]
+
+
+def test_c2a_does_not_reassign_empty_heading(synth_repo):
+    _setup_c2a_no_edit(synth_repo, brief_a="")
+    path = synth_repo / "scripts/.approved/ERD-DELTA.md"
+    path.write_text(path.read_text().replace("### T1 ", "### T9 "))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous task id" in r.stderr and not r.stdout
+
+
+def test_c2a_dependency_example_in_brief_is_not_placement(synth_repo):
+    _setup_c2a_no_edit(synth_repo, dag="", brief_b="Example: `src/b.py` depends on `src/a.py`")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous dependency" in r.stderr and not r.stdout
+
+
+@pytest.mark.parametrize("path,field,bad", [
+    ("scripts/.approved/contracts.json", "changed_files", None),
+    ("delta.json", "changed_contract_ids", "src.a"),
+])
+def test_c2a_requires_valid_change_lists(synth_repo, path, field, bad):
+    _setup_c2a_no_edit(synth_repo)
+    data = json.loads((synth_repo / path).read_text())
+    data[field] = bad
+    (synth_repo / path).write_text(json.dumps(data))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "no verbatim coder brief" in r.stderr and not r.stdout
+
+
+def test_c2a_refuses_omitted_unchanged_file_in_multi_file_dag(synth_repo):
+    """An unbriefed no_edit file omitted from a multi-file DAG is refused."""
+    approved = synth_repo / "scripts" / ".approved"
+    contracts = dict(
+        SYNTH_CONTRACTS,
+        files=["src/a.py", "src/b.py", "src/c.py"],
+        no_edit_files=["src/c.py"],
+        smoke_checks={"src/c.py": "true"},
+    )
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (synth_repo / "src").mkdir(exist_ok=True)
+    (synth_repo / "src" / "c.py").write_text("VALUE = 1\n")
+    (approved / "ERD-DELTA.md").write_text(
+        _synth_erd(dag="`src/b.py` depends on `src/a.py`"))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no unambiguous DAG placement" in r.stderr and "src/c.py" in r.stderr
+
+
+def test_c2a_acceptance_signal_required_and_owned_test_sufficient(synth_repo):
+    """Refuse when neither smoke_check nor owned milestone test exists; allow
+    when an existing pinned test provides acceptance without a smoke_check."""
+    _setup_c2a_no_edit(synth_repo, include_smoke=False)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no existing acceptance signal" in r.stderr and "src/a.py" in r.stderr
+    _setup_c2a_no_edit(
+        synth_repo,
+        include_smoke=False,
+        changed_tests=("tests/test_a.py::test_one", "tests/test_b.py::test_two"),
+    )
+    r_ok = run_synthesize(synth_repo, "delta.json")
+    assert r_ok.returncode == 0, r_ok.stderr
+    t1 = json.loads(r_ok.stdout)["tasks"][0]
+    assert t1["file"] == "src/a.py" and t1["tests"] == ["tests/test_a.py::test_one"]
+
+
 # --- D-261: an over-long verbatim brief halts, never falls back to the EM ---
 # Everything v92: a 2591-char TPM brief passed the freeze; the synthesized plan
 # failed the plan gate and the EM fallback paraphrased every brief.
@@ -11752,6 +12030,231 @@ def test_test_direction_carried_cites_only_known_ac_passes(tmp_path):
         tmp_path, "def test_a():\n    assert 'AC-1' in SPEC\n")
     r = _run_test_direction(staging, approved, repo_tests)
     assert r.returncode == 0, r.stderr
+
+
+# --- C2b: advisory discovery of tests referencing superseded ACs -------------
+
+_V234_STORE_FROG_BASE = (
+    "# AC-70\n"
+    "def test_frog_quota_error_keeps_previous_state():\n"
+    "    assert ['kept'] == ['kept']\n"
+    "\n\n"
+    "# AC-71\n"
+    "def test_the_box_has_a_dotted_edge_and_shows_its_frog():\n"
+    "    out = ['dashed', 'rgb(93, 111, 147)', 'visible']\n"
+    "    assert out == ['dashed', 'rgb(93, 111, 147)', 'visible']\n"
+)
+
+
+def _c2b_fixture(tmp_path, *, superseded_section, repo_files, staged_files=None,
+                 removed_lines=(), changed_section="- AC-462: New pond pen box.\n",
+                 prd_acs=("AC-70", "AC-71", "AC-72", "AC-73")):
+    approved = tmp_path / "approved"
+    staging = tmp_path / "staging"
+    repo_tests = tmp_path / "repo-tests"
+    for d in (approved, staging, repo_tests):
+        d.mkdir(parents=True)
+    (approved / "PRD.md").write_text(
+        "\n".join(f"- {ac}: Existing requirement." for ac in prd_acs) + "\n")
+    (staging / "ERD-DELTA.md").write_text(
+        "# ERD-DELTA\n\n"
+        "## Changed acceptance criteria\n\n"
+        f"{changed_section}\n"
+        "## Superseded acceptance criteria\n\n"
+        f"{superseded_section}\n\n"
+        "## Changed files\n\n- `src/static/base.css`\n"
+    )
+    for rel, content in repo_files.items():
+        p = repo_tests / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    if staged_files:
+        for rel, content in staged_files.items():
+            p = staging / "tests" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+    if removed_lines:
+        (staging / "REMOVED").write_text("\n".join(removed_lines) + "\n")
+    return staging, approved, repo_tests
+
+
+def test_c2b_v234_superseded_ac71_unchanged_function_in_partial_file(tmp_path):
+    """Everything v234 regression: test_store_frog.py is partially modified,
+    leaving # AC-71 test_the_box_has_a_dotted_edge_and_shows_its_frog unchanged.
+    C2b surfaces an advisory naming AC-71, file, and function without blocking."""
+    staged_frog = _V234_STORE_FROG_BASE.replace(
+        "assert ['kept'] == ['kept']", "assert ['kept', 'safe'] == ['kept', 'safe']"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path,
+        superseded_section="- AC-71: dotted box edge is superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": staged_frog},
+    )
+    r = _run_test_direction(staging, approved, repo_tests)
+    assert r.returncode == 0, r.stderr
+    assert (
+        "WARNING (S6 advisory): AC-71 is superseded in ERD-DELTA.md — review "
+        "existing test tests/test_store_frog.py::"
+        "test_the_box_has_a_dotted_edge_and_shows_its_frog"
+    ) in r.stderr
+    assert "test_frog_quota_error_keeps_previous_state" not in r.stderr
+    assert "AC-462" not in r.stderr
+    # Advisory only: files remain untouched.
+    assert (repo_tests / "test_store_frog.py").read_text() == _V234_STORE_FROG_BASE
+    assert (staging / "tests" / "test_store_frog.py").read_text() == staged_frog
+
+
+def test_c2b_excludes_rewritten_removed_function_and_removed_file(tmp_path):
+    """Tests rewritten in staged copy, removed from staged copy, or listed in
+    staging/REMOVED are excluded from superseded-AC advisories."""
+    # 1. Rewritten executable body (even if # AC-71 comment remains)
+    rewritten_frog = _V234_STORE_FROG_BASE.replace(
+        "'dashed'", "'solid'"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "rewritten",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": rewritten_frog},
+    )
+    r1 = _run_test_direction(staging, approved, repo_tests)
+    assert r1.returncode == 0 and "WARNING (S6 advisory):" not in r1.stderr
+
+    # 2. Function removed from staged copy
+    removed_fn_frog = (
+        "# AC-70\n"
+        "def test_frog_quota_error_keeps_previous_state():\n"
+        "    assert ['kept'] == ['kept']\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "removed_fn",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": removed_fn_frog},
+    )
+    r2 = _run_test_direction(staging, approved, repo_tests)
+    assert r2.returncode == 0 and "WARNING (S6 advisory):" not in r2.stderr
+
+    # 3. Entire test file listed in staging/REMOVED
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "removed_file",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        removed_lines=("tests/test_store_frog.py",),
+    )
+    r3 = _run_test_direction(staging, approved, repo_tests)
+    assert r3.returncode == 0 and "WARNING (S6 advisory):" not in r3.stderr
+
+
+def test_c2b_multiple_superseded_acs_on_one_line_and_test_forms(tmp_path):
+    """Multiple superseded AC IDs on one line are all discovered across
+    decorated functions, docstrings, and Test* class methods."""
+    multi_src = (
+        "# AC-71\n"
+        "@mark\n"
+        "def test_decorated():\n"
+        "    assert True\n\n"
+        "def test_docstring():\n"
+        '    """Covers AC-72."""\n'
+        "    assert True\n\n"
+        "# AC-73\n"
+        "class TestPondBox:\n"
+        "    def test_method(self):\n"
+        "        assert True\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path,
+        superseded_section="- AC-71, AC-72 and AC-73 are superseded by AC-462.",
+        repo_files={"test_multi.py": multi_src},
+    )
+    r = _run_test_direction(staging, approved, repo_tests)
+    assert r.returncode == 0, r.stderr
+    assert "AC-71 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::test_decorated" in r.stderr
+    assert "AC-72 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::test_docstring" in r.stderr
+    assert "AC-73 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::TestPondBox::test_method" in r.stderr
+    assert "AC-462" not in r.stderr
+
+
+def test_c2b_none_section_silent_and_blocking_exit_preserved(tmp_path):
+    """'None.' in Superseded section emits nothing; blocking S6 violations
+    still exit 1 even when an advisory is also emitted."""
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "none_case",
+        superseded_section="None. (AC-71 is unchanged here.)",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+    )
+    r_none = _run_test_direction(staging, approved, repo_tests)
+    assert r_none.returncode == 0 and "WARNING (S6 advisory):" not in r_none.stderr
+
+    # Blocking violation (carried test cites new AC-462) + advisory (AC-71)
+    carried_and_superseded = (
+        _V234_STORE_FROG_BASE
+        + "\ndef test_cites_new():\n    assert 'AC-462' in SPEC\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "blocking_case",
+        superseded_section="- AC-71 is superseded by AC-462.",
+        repo_files={"test_store_frog.py": carried_and_superseded},
+    )
+    r_block = _run_test_direction(staging, approved, repo_tests)
+    assert r_block.returncode == 1
+    assert "S6 " in r_block.stderr and "AC-462" in r_block.stderr
+    assert "WARNING (S6 advisory): AC-71" in r_block.stderr
+
+
+@pytest.mark.parametrize("entry", [
+    "- AC-71 is replaced by AC-462.",
+    "- AC-462 replaces AC-71.",
+    "- AC-71 is replaced by AC-462..AC-463.",
+    "- AC-71 is superseded by\nAC-462 and AC-463.",
+])
+def test_c2b_old_ac_mentioned_in_change_is_still_superseded(tmp_path, entry):
+    # Prior deltas can contain ACs absent from the standing PRD and ERD.
+    files = {"test_pond.py": "# AC-71\ndef test_old(): pass\n"
+             "# AC-462, AC-463\ndef test_new(): pass\n"}
+    args = _c2b_fixture(tmp_path, superseded_section=entry, repo_files=files,
+                        staged_files={"test_pond.py": files["test_pond.py"] + "\n"},
+                        changed_section="- AC-462: see AC-71 for the old layout.",
+                        prd_acs=("AC-70",))
+    r = _run_test_direction(*args)
+    assert r.returncode == 0, r.stderr
+    assert "AC-71 " in r.stderr and "::test_old" in r.stderr
+    assert "::test_new" not in r.stderr
+
+
+def test_c2b_two_unbulleted_replacements(tmp_path):
+    old = "# AC-71, AC-72\ndef test_old(): pass\n"
+    args = _c2b_fixture(tmp_path, superseded_section=(
+        "AC-71 is superseded by AC-462\nAC-72 is replaced by AC-463"),
+        repo_files={"test_pond.py": old})
+    r = _run_test_direction(*args)
+    assert r.returncode == 0
+    assert r.stderr.count("::test_old") == 2
+    assert "AC-71 " in r.stderr and "AC-72 " in r.stderr
+
+
+def test_c2b_comment_relabel_does_not_rewrite_the_assertion(tmp_path):
+    old = "# AC-71\ndef test_edge():\n    assert border == 'dashed'\n"
+    args = _c2b_fixture(tmp_path, superseded_section="AC-71 replaced by AC-462",
+                        repo_files={"test_box.py": old},
+                        staged_files={"test_box.py": old.replace("AC-71", "AC-462")})
+    r = _run_test_direction(*args)
+    assert r.returncode == 0 and "AC-71 " in r.stderr and "::test_edge" in r.stderr
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_c2b_unreadable_nested_file_cannot_change_s6_verdict(tmp_path, blocking):
+    files = {"test_old.py": "# AC-462\ndef test_old(): pass\n"} if blocking else {}
+    args = _c2b_fixture(tmp_path, superseded_section="AC-71 replaced by AC-462",
+                        repo_files=files)
+    broken = args[2] / "nested" / "test_missing.py"
+    broken.parent.mkdir()
+    broken.symlink_to("missing")
+    r = _run_test_direction(*args)
+    assert r.returncode == int(blocking)
+    assert "Traceback" not in r.stderr and "WARNING" in r.stderr
+    assert ("carried-forward test cites" in r.stderr) == blocking
 
 
 def test_flake_ledger_rejects_nonpositive_spec_version(tmp_path):
