@@ -1,5 +1,5 @@
 77023d9201a01f02a3b70b77ecc2f74fc993e736e273f7257d610f34be6cf00a  .githooks/pre-commit
-c7d60e206f6600c5589d3b3aa9f473a70f8d71d1e884b484b50981fab7ad7615  .githooks/pre-push
+261ad6614cbbc7d2b479d4f2f67dae266b5b36e7353e1f77a024268915ab98ea  .githooks/pre-push
 09f5f4f264fd007164b9d7872528d0291b984e0ed9ed2f8257b78bebff0fbbcb  .opencode/prompts/coder.md
 49e32ed1428e13c9a37f1d9c1c7988ddad0a85fe0fed882f02103f493cf05979  .opencode/prompts/em-plan.md
 e180fcfbb95013873115893ca3aebdebf63d860aea53069d3b826f5a463f7d5f  .opencode/prompts/em.md

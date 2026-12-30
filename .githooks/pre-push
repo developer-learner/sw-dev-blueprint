@@ -117,24 +117,34 @@ if [ -f "$TMPTREE/.swbp" ]; then
   PLANE_ROOT="$(cd "$(dirname "$HOOK_FILE")/.." && pwd -P)"
   if [ "$REMOTE_SHA" = "$ZERO" ]; then guard_spec="$PUSH_SHA"; else guard_spec="$REMOTE_SHA..$PUSH_SHA"; fi
   app_ok=1
+  advisory_warn=0
   pin=$(sed -n 's/^ref=//p' "$TMPTREE/.swbp")
   if [ -f "$PLANE_ROOT/.swbp-plane-stamped" ] && [ "${PLANE_ROOT##*/}" != "$pin" ]; then
     echo "release-gate: stale builder hook" >&2
     app_ok=0
   fi
+  ( cd "$TMPTREE" && bash "$PLANE_ROOT/scripts/phase-gate.sh" manifest HEAD ) >&2 || app_ok=0
   if [ -f "$PLANE_ROOT/scripts/release_eligibility.py" ]; then
-    # Shared fail-closed release eligibility check used by both GitHub push and production deploy.
-    SWBP_PLANE_SHA="$pin" python3 "$PLANE_ROOT/scripts/release_eligibility.py" \
-      --root "$PUSH_REPO" --commit "$PUSH_SHA" --rev-spec "$guard_spec" >&2 || app_ok=0
+    # Advisory pre-push readiness and adherence check: report findings without blocking Git push.
+    # Strict fail-closed enforcement remains at production deployment (release_deploy.py),
+    # commit-time protections, and GitHub CI.
+    if ! SWBP_PLANE_SHA="$pin" python3 "$PLANE_ROOT/scripts/release_eligibility.py" \
+      --root "$PUSH_REPO" --commit "$PUSH_SHA" --rev-spec "$guard_spec" >&2; then
+      echo "release-gate: ADVISORY WARNING — readiness/adherence check reported findings at $PUSH_SHA (push allowed; strict enforcement applies at production deployment)." >&2
+      advisory_warn=1
+    fi
   else
-    ( cd "$TMPTREE" && bash "$PLANE_ROOT/scripts/phase-gate.sh" manifest HEAD ) >&2 || app_ok=0
-    ( cd "$TMPTREE" && python3 "$PLANE_ROOT/scripts/check-app-guard.py" --rev "$guard_spec" ) >&2 || app_ok=0
-    # D-251: evidence lives in the original checkout. Require its exact tip.
+    if ! ( cd "$TMPTREE" && python3 "$PLANE_ROOT/scripts/check-app-guard.py" --rev "$guard_spec" ) >&2; then
+      echo "release-gate: ADVISORY WARNING — adherence guard reported findings at $PUSH_SHA (push allowed; strict enforcement applies at production deployment)." >&2
+      advisory_warn=1
+    fi
+    # D-251: advisory readiness check on push.
     if [ "$(git rev-parse HEAD)" != "$PUSH_SHA" ]; then
-      echo "release-gate: check out the proposed app revision and verify readiness first" >&2
-      app_ok=0
-    else
-      SWBP_PLANE_SHA="$pin" python3 "$PLANE_ROOT/scripts/readiness.py" show --require-ready >&2 || app_ok=0
+      echo "release-gate: ADVISORY WARNING — pushed revision $PUSH_SHA differs from checked-out HEAD; readiness not verified." >&2
+      advisory_warn=1
+    elif ! SWBP_PLANE_SHA="$pin" python3 "$PLANE_ROOT/scripts/readiness.py" show --require-ready >&2; then
+      echo "release-gate: ADVISORY WARNING — readiness seal missing or stale at $PUSH_SHA (push allowed; strict enforcement applies at production deployment)." >&2
+      advisory_warn=1
     fi
   fi
   # The app's own tool versions win (vortex keeps mypy only in its venv).
@@ -149,7 +159,11 @@ if [ -f "$TMPTREE/.swbp" ]; then
     done
   fi
   if [ "$app_ok" = 1 ]; then
-    echo "release-gate: app checks green at $PUSH_SHA (frozen spec, guard, static) — publication allowed." >&2
+    if [ "$advisory_warn" = 1 ]; then
+      echo "release-gate: push allowed with advisory readiness/adherence warnings at $PUSH_SHA (strict enforcement applies at production deployment)." >&2
+    else
+      echo "release-gate: app checks green at $PUSH_SHA (frozen spec, guard, static) — publication allowed." >&2
+    fi
     exit 0
   fi
   echo "release-gate: REFUSED — app checks failed at $PUSH_SHA. Fix them, or override deliberately with 'git push --no-verify'." >&2

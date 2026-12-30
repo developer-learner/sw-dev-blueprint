@@ -554,8 +554,8 @@ def test_pre_push_app_mode_runs_app_checks_not_the_plane_suite(tmp_path):
     hook = str(PLANE / ".githooks" / "pre-push")
     ok = subprocess.run(["bash", hook, "origin", "url"], cwd=app, input=_push_line(head),
                         capture_output=True, text=True, env=env)
-    assert ok.returncode != 0, ok.stderr
-    assert "candidate blocked" in ok.stderr
+    assert ok.returncode == 0, ok.stderr
+    assert "ADVISORY WARNING" in ok.stderr
     assert "control-plane suite" not in ok.stderr
 
     # a hand edit to a frozen test: the frozen-spec check refuses the push
@@ -742,10 +742,11 @@ def test_pre_push_requires_exact_ready_app_tip(tmp_path):
     readiness("observe", key, "0", "0")
     _git(app, "commit", "--allow-empty", "-qm", "[success] spec v1")
     readiness("finish", key, "1", "0", "-")
-    for tip, allowed in [(_git(app, "rev-parse", "HEAD"), True), (old, False)]:
+    for tip, expects_warn in [(_git(app, "rev-parse", "HEAD"), False), (old, True)]:
         result = subprocess.run(["bash", PLANE / ".githooks/pre-push", "origin", "url"],
                                 cwd=app, input=_push_line(tip), text=True, capture_output=True)
-        assert (result.returncode == 0) == allowed, result.stderr
+        assert result.returncode == 0, result.stderr
+        assert ("ADVISORY WARNING" in result.stderr) == expects_warn, result.stderr
 
 
 def test_main_advances_between_milestones_only(tmp_path):

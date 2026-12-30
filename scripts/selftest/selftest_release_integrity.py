@@ -762,14 +762,18 @@ def test_release_188_incident_replay_and_remediation(tmp_path: Path, monkeypatch
     assert not v["checks"]["ceo_approval"]["ok"]       # Commit message '(CEO-approved)' is NOT valid authorization
     assert not v["checks"]["origin_main"]["ok"]        # GitHub origin/main still at old_commit
 
-    # Stop point B: GitHub pre-push gate blocks publication
+    # Stop point B: GitHub pre-push emits an advisory warning (allowing Git sync)
+    # while strict enforcement remains at production deployment.
     bad_push = _push_with_gate(app, plane_sha)
-    assert bad_push.returncode != 0
-    assert _git(origin, "rev-parse", "main").stdout.strip() == old_commit
+    assert bad_push.returncode == 0, bad_push.stderr
+    assert "ADVISORY WARNING" in bad_push.stderr
 
-    # Stop point C: Guarded production deployment blocks deployment
+    # Stop point C: Guarded production deployment STILL strictly blocks deployment
     with pytest.raises(release_deploy.DeployError):
         release_deploy.deploy(app, commit=bad_head)
+    assert not deployed_dir.exists()
+    # Restore origin/main to old_commit before testing clean path from v237
+    _git(app, "push", "-q", "--force", "origin", f"{old_commit}:refs/heads/main")
     assert not deployed_dir.exists()
 
     # Clean path from v237 using the new automated-versioning workflow (0 LLM calls):
@@ -1113,7 +1117,6 @@ def test_unauthorized_release_config_change_blocked_under_default_enforcement(tm
     enforcement settings (without --enforce-guard) by adherence_audit D-40.
     """
     app, _, _ = _build_app_fixture(tmp_path, require_ceo=False)
-    base = _git(app, "rev-parse", "HEAD").stdout.strip()
     (app / "src/static/extra.js").write_text('const EXTRA = "187";\n', encoding="utf-8")
     _git(app, "add", "src/static/extra.js")
     _git(app, "commit", "-q", "-m", "[task T2] add extra", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
@@ -1135,3 +1138,27 @@ def test_unauthorized_release_config_change_blocked_under_default_enforcement(tm
     assert not verdict["eligible"], verdict
     assert not verdict["checks"]["role_integrity"]["ok"], verdict["checks"]["role_integrity"]
     assert "D-40" in verdict["checks"]["role_integrity"]["detail"] or "frozen" in verdict["checks"]["role_integrity"]["detail"] or "FREEZE_ONLY" in verdict["checks"]["role_integrity"]["detail"]
+
+
+def test_pre_push_advisory_warns_while_production_deploy_strictly_blocks(tmp_path: Path):
+    """Git pre-push emits an advisory warning on unsealed readiness without blocking push,
+    while production deployment remains strictly fail-closed."""
+    deploy_marker = tmp_path / "should_not_deploy.txt"
+    app, origin, plane_sha = _build_app_fixture(
+        tmp_path,
+        require_ceo=True,
+        deploy_cmd=[sys.executable, "-c", f"open({str(deploy_marker)!r}, 'w').write('x')"],
+        verify_base_url=tmp_path.as_uri(),
+        verify_paths=["sw.js", "app.js"],
+    )
+    res = release_version.bump(app)
+    head = res["commit"]
+    # Unsealed commit can be pushed to GitHub with an advisory warning
+    push_res = _push_with_gate(app, plane_sha)
+    assert push_res.returncode == 0, push_res.stderr
+    assert "ADVISORY WARNING" in push_res.stderr
+    assert _git(origin, "rev-parse", "main").stdout.strip() == head
+    # Production deployment MUST still fail closed (missing readiness seal + missing CEO approval)
+    with pytest.raises(release_deploy.DeployError):
+        release_deploy.deploy(app, commit=head)
+    assert not deploy_marker.exists()
