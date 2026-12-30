@@ -1252,3 +1252,26 @@ def test_frozen_release_baseline_bounds_deploy_scan_and_enforces_post_baseline(t
     v_bogus = release_eligibility.evaluate(app, commit=bogus_head)
     assert not v_bogus["eligible"]
     assert "not an ancestor" in v_bogus["checks"]["role_integrity"]["detail"]
+
+
+def test_deploy_requires_nested_approval_before_running_command(tmp_path: Path) -> None:
+    marker = tmp_path / "published"
+    app, _, plane = _build_app_fixture(
+        tmp_path, require_ceo=False,
+        deploy_cmd=[sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"],
+        verify_base_url="http://127.0.0.1:1", verify_paths=["app.js"],
+    )
+    config = app / ".swbp-release.json"
+    cfg = json.loads(config.read_text())
+    cfg["deploy"]["require_ceo_approval"] = True
+    config.write_text(json.dumps(cfg, indent=2) + "\n")
+    _write_frozen_manifest(app, 238)
+    _git(app, "add", ".swbp-release.json", "scripts/.approved")
+    _git(app, "commit", "-qm", "[refreeze v238] require deployment approval",
+         "-m", f"Swbp-Role: tpm\nSwbp-Model: test-tpm\nSwbp-Plane: {plane}")
+    release_version.bump(app)
+    head = _seal_readiness(app, plane, spec_num=238)
+    _git(app, "push", "-q", "origin", "main")
+    with pytest.raises(release_deploy.DeployError, match="ceo_approval"):
+        release_deploy.deploy(app, commit=head)
+    assert not marker.exists()

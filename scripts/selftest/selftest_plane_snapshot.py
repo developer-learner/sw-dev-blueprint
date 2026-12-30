@@ -387,11 +387,19 @@ def _guard_app(tmp_path: Path) -> tuple[Path, str]:
     return app, base
 
 
+def test_guard_reports_unbrokered_source_even_in_report_mode(tmp_path: Path) -> None:
+    app, base = _guard_app(tmp_path)
+    _commit(app, "src/app.py", "x = 1\n")
+    result = _guard(app, "--rev", f"{base}..HEAD")
+    assert result.returncode == 1
+    assert "D-319" in result.stdout and "src/app.py" in result.stdout
+
+
 def test_guard_accepts_builder_commits_and_flags_hand_edits(tmp_path):
     app, base = _guard_app(tmp_path)
     _commit(app, "tests/test_a.py", "def test_a(): pass\n", role="tpm")
     _commit(app, "CLAUDE.md", "notes\n", role="human")
-    _commit(app, "src/app.py", "x = 1\n")  # product code: not guarded
+    _commit(app, "src/app.py", "x = 1\n", role="coder")
     clean = _guard(app, "--rev", f"{base}..HEAD")
     assert clean.returncode == 0 and "0 finding(s)" in clean.stdout, clean.stdout
 

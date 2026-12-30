@@ -437,10 +437,11 @@ def evaluate(
     ok, detail, release_ver = _check_version_consistency(root)
     record("version_consistency", ok, detail)
 
-    need_ceo = require_ceo_approval
-    if need_ceo is None and isinstance(cfg, dict):
-        need_ceo = bool(cfg.get("require_ceo_approval", False))
-    if need_ceo:
+    # Explicit flags can add a requirement. Neither configuration level can
+    # cancel a requirement set by the other.
+    deploy = (cfg or {}).get("deploy")
+    if (require_ceo_approval or (cfg or {}).get("require_ceo_approval")
+            or (isinstance(deploy, dict) and deploy.get("require_ceo_approval"))):
         ok, detail = verify_ceo_approval(root, candidate, release_ver, approval_file)
         record("ceo_approval", ok, detail)
 
