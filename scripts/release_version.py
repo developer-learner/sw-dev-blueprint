@@ -564,6 +564,92 @@ def verify_commit(root: Path, sha: str) -> tuple[bool, str]:
         return False, str(exc)
 
 
+def verify_full(root: Path, plane: Path | None = None, workers: int = 1) -> int:
+    """Run full-suite verification and seal readiness on a verified automated-versioning HEAD.
+
+    Preserves the full-suite readiness mechanism from feat/version-bump without requiring
+    an artificial coding milestone or synthetic [success] commit.
+    """
+    ok, detail = verify_commit(root, "HEAD")
+    if not ok:
+        raise VersionError(f"HEAD is not a verified automated-versioning commit: {detail}")
+    if git(root, "status", "--porcelain", "--untracked-files=all").strip():
+        raise VersionError("working tree is not clean")
+    if not 1 <= workers <= 9:
+        raise VersionError(f"--workers must be between 1 and 9, got {workers}")
+
+    plane_dir = (plane or Path(__file__).resolve().parent.parent).resolve()
+    readiness = str(plane_dir / "scripts/readiness.py")
+    key = subprocess.check_output(
+        [sys.executable, readiness, "begin", "full"], cwd=root, text=True
+    ).strip()
+    cache_dir = root / ".cache"
+    cache_dir.mkdir(exist_ok=True)
+    report_file = cache_dir / "test-report.json"
+    if report_file.exists():
+        report_file.unlink()
+
+    if workers > 1:
+        runner = subprocess.run(
+            [
+                sys.executable,
+                str(plane_dir / "scripts/parallel-tests.py"),
+                "--plane",
+                str(plane_dir),
+                "--workers",
+                str(workers),
+            ],
+            cwd=root,
+        )
+        pytest_rc = runner.returncode
+    else:
+        runner = subprocess.run(
+            [
+                str(plane_dir / "scripts/sandbox-run.sh"),
+                "--rw",
+                ".cache",
+                "--",
+                "pytest",
+                "-p",
+                "no:cacheprovider",
+                "-p",
+                "swbp_page_errors",
+                "-p",
+                "swbp_hung_test",
+                "-p",
+                "swbp_compare",
+                "--rootdir=.",
+                "--json-report",
+                "--json-report-file=.cache/test-report.json",
+                "tests/",
+            ],
+            cwd=root,
+        )
+        pytest_rc = runner.returncode
+
+    verdict = subprocess.run(
+        [sys.executable, str(plane_dir / "scripts/test-verdict.py"), str(pytest_rc)],
+        cwd=root,
+        text=True,
+        capture_output=True,
+    )
+    verdict_rc = verdict.returncode
+    obs = subprocess.run(
+        [sys.executable, readiness, "observe", key, str(verdict_rc), str(pytest_rc), "whole-suite"],
+        cwd=root,
+    )
+    if obs.returncode != 0:
+        raise VersionError(f"readiness observe failed (rc={obs.returncode})")
+    if verdict_rc != 0:
+        print(f"release-version verify-full: FAIL (verdict_rc={verdict_rc}, pytest_rc={pytest_rc})", file=sys.stderr)
+        return 1
+    fin = subprocess.run([sys.executable, readiness, "finish-version-bump", key], cwd=root)
+    if fin.returncode != 0:
+        raise VersionError(f"readiness finish-version-bump failed (rc={fin.returncode})")
+    print(f"release-version verify-full: PASS — full-suite readiness sealed ({detail})")
+    return 0
+
+
 def check_hardcoded_tests(root: Path) -> list[dict]:
     """Advisory scan: detect frozen tests that hardcode the current release number."""
     info = inspect_versions(root)
@@ -608,6 +694,13 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("commit")
     p_verify.add_argument("--json", action="store_true")
 
+    p_vfull = sub.add_parser(
+        "verify-full",
+        help="Run full-suite verification and seal readiness on a verified automated-versioning HEAD",
+    )
+    p_vfull.add_argument("--plane", type=Path, default=None, help="Blueprint control-plane root")
+    p_vfull.add_argument("--workers", type=int, default=1, help="Parallel worker count (1..9)")
+
     p_tests = sub.add_parser("check-tests", help="Warn on frozen tests hardcoding current release number")
     p_tests.add_argument("--json", action="store_true")
 
@@ -629,6 +722,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"{'ok' if ok else 'REJECTED'}: {reason}")
             return 0 if ok else 1
+        if args.command == "verify-full":
+            return verify_full(root, plane=args.plane, workers=args.workers)
         if args.command == "check-tests":
             hits = check_hardcoded_tests(root)
             if args.json:

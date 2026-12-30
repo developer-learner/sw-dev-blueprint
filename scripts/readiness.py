@@ -263,6 +263,24 @@ def _legacy_report_meta(path):
     }
 
 
+def finish_version_bump(data):
+    """Seal full-suite readiness on a verified deterministic automated-versioning HEAD."""
+    import release_version
+    require(data["phase"] == "observed", "Initial verdict missing")
+    require(data.get("scope") == "full", "Automated-versioning readiness requires full-suite verification")
+    require(data.get("verdict") == 0, "Initial verdict was not passing")
+    require(data["identity"] == identity(), "Inputs changed before finalization")
+    head = git("rev-parse", "HEAD")
+    require(head == data["tested"], "HEAD changed since verification began")
+    ok, detail = release_version.verify_commit(Path.cwd(), head)
+    require(ok, f"HEAD is not a verified automated-versioning commit: {detail}")
+    leg = legacy_result("-", data["identity"]["spec"])
+    data.update(phase="final", finalized=head, attempts=1, flake=False, legacy=leg,
+                automated_versioning=detail)
+    data.pop("legacy_report", None)
+    save(data)
+
+
 def finish(data, tries, flake, legacy):
     require(data["phase"] == "observed", "Initial verdict missing")
     require(data["identity"] == identity(), "Inputs changed before finalization")
@@ -492,10 +510,19 @@ def evaluate(data, args):
     require(SHA.fullmatch(data["finalized"]) and SHA.fullmatch(data["tested"]),
             "Invalid verification revision")
     git("merge-base", "--is-ancestor", data["finalized"], "HEAD")
-    require(git("log", "-1", "--format=%H", "--grep=^\\[success\\]") == data["finalized"],
-            "A later success has no matching evidence")
-    require(git("rev-parse", data["finalized"] + "^") == data["tested"],
-            "Unrelated verification history")
+    latest_success = git("log", "-1", "--format=%H", "--grep=^\\[success\\]")
+    if data.get("automated_versioning"):
+        import release_version
+        ok_vb, vb_detail = release_version.verify_commit(Path.cwd(), data["finalized"])
+        require(ok_vb, f"Finalized revision is not a verified automated-versioning commit: {vb_detail}")
+        require(data["finalized"] == data["tested"], "Unrelated automated-versioning verification history")
+        if latest_success:
+            git("merge-base", "--is-ancestor", latest_success, data["finalized"])
+    else:
+        require(latest_success == data["finalized"],
+                "A later success has no matching evidence")
+        require(git("rev-parse", data["finalized"] + "^") == data["tested"],
+                "Unrelated verification history")
     if (data["flake"] or data["attempts"] != 1 or data["failed"] or data["skipped"]):
         return "investigate", "Full suite required retries or had non-passes"
     require(data["clean"] is True and data["runner"] == data["verdict"] == 0
@@ -775,6 +802,8 @@ def main(action, *args):
         observe(data, int(args[1]), int(args[2]), args[3:] == ("whole-suite",))
     elif action == "finish":
         finish(data, int(args[1]), int(args[2]), args[3])
+    elif action == "finish-version-bump":
+        finish_version_bump(data)
     else:
         raise ValueError("Unknown verification action")
 

@@ -133,13 +133,17 @@ def deploy(
     root: Path,
     *,
     commit: str | None = None,
-    no_fetch: bool = False,
     require_ceo_approval: bool | None = None,
     approval_file: Path | None = None,
     command_override: list[str] | None = None,
     pre_staged_dir: Path | None = None,
 ) -> dict:
-    """Run controlled, eligibility-gated deployment with safe commit-bound retries."""
+    """Run controlled, eligibility-gated production deployment with mandatory live verification.
+
+    Always fetches `origin/main` fresh (stale remote references are never allowed) and
+    requires live served-asset SHA-256 verification on initial deploys, retries, and
+    previously deployed commits.
+    """
     git_dir_p = subprocess.run(
         ["git", "rev-parse", "--absolute-git-dir"], cwd=root, capture_output=True, text=True
     )
@@ -157,13 +161,20 @@ def deploy(
         deploy_cfg = cfg.get("deploy")
         if not isinstance(deploy_cfg, dict):
             raise DeployError(".swbp-release.json has no 'deploy' configuration")
+        verify_base = str(deploy_cfg.get("verify_base_url") or "").strip()
+        verify_paths = list(deploy_cfg.get("verify_paths") or [])
+        if not verify_base or not verify_paths:
+            raise DeployError(
+                "production deployment requires deploy.verify_base_url and non-empty deploy.verify_paths "
+                "for live asset verification (fail-closed)"
+            )
 
-        # 1. Shared fail-closed eligibility gate (always requires origin/main alignment!).
+        # 1. Shared fail-closed eligibility gate (always fetches origin/main fresh!).
         verdict = release_eligibility.evaluate(
             root,
             commit=commit,
             require_origin_main=True,
-            fetch=not no_fetch,
+            fetch=True,
             require_ceo_approval=require_ceo_approval,
             approval_file=approval_file,
             deploy_dir=pre_staged_dir,
@@ -177,11 +188,20 @@ def deploy(
         state_path = root / DEPLOY_STATE
         prior = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
         if prior.get("commit") == candidate and prior.get("status") == "deployed":
+            # Re-verify live served assets even for previously deployed commits (fail-closed on drift).
+            with tempfile.TemporaryDirectory(prefix="swbp-deploy-reverify-") as tmpdir:
+                expected_hashes = _stage_from_commit(root, candidate, Path(tmpdir), deploy_cfg)
+                ok, detail = _verify_served_assets(verify_base, verify_paths, expected_hashes)
+                if not ok:
+                    raise DeployError(
+                        f"previously deployed commit {candidate[:12]} failed live asset verification: {detail}"
+                    )
             return {
                 "status": "already_deployed",
                 "commit": candidate,
                 "release_version": rel_ver,
                 "attempts": prior.get("attempts", 1),
+                "live_verified": True,
             }
         attempt = (prior.get("attempts", 0) + 1) if prior.get("commit") == candidate else 1
 
@@ -232,19 +252,17 @@ def deploy(
                     f"{state['error']}"
                 )
 
-            # 3. Optional served-asset verification.
-            verify_base = deploy_cfg.get("verify_base_url")
-            verify_paths = deploy_cfg.get("verify_paths") or []
-            if verify_base and verify_paths:
-                ok, detail = _verify_served_assets(verify_base, verify_paths, staged_hashes)
-                if not ok:
-                    state.update(status="verify_failed", error=detail, updated_at=_utc_now())
-                    _atomic_write_json(state_path, state)
-                    _append_history(root, state)
-                    raise DeployError(f"post-deploy verification failed: {detail}")
+            # 3. Mandatory live served-asset SHA-256 verification (including on retries).
+            ok, detail = _verify_served_assets(verify_base, verify_paths, staged_hashes)
+            if not ok:
+                state.update(status="verify_failed", error=detail, updated_at=_utc_now())
+                _atomic_write_json(state_path, state)
+                _append_history(root, state)
+                raise DeployError(f"post-deploy live asset verification failed: {detail}")
 
             state.update(
                 status="deployed",
+                live_verified=True,
                 staged_asset_count=len(staged_hashes),
                 output=proc.stdout.strip()[-400:],
                 updated_at=_utc_now(),
@@ -258,7 +276,6 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--commit", default=None)
-    ap.add_argument("--no-fetch", action="store_true")
     ap.add_argument("--require-ceo-approval", action="store_true")
     ap.add_argument("--approval-file", type=Path, default=None)
     ap.add_argument("--json", action="store_true")
@@ -267,7 +284,6 @@ def main(argv: list[str] | None = None) -> int:
         res = deploy(
             args.root.resolve(),
             commit=args.commit,
-            no_fetch=args.no_fetch,
             require_ceo_approval=True if args.require_ceo_approval else None,
             approval_file=args.approval_file,
         )

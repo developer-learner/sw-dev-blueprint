@@ -68,6 +68,7 @@ def _write_frozen_manifest(root: Path, spec_num: int, *, host_checks: list[str] 
         json.dumps({"host_checks": host_checks or [], "critical_mutations": []}, indent=2) + "\n",
         encoding="utf-8",
     )
+    (approved / "test-nodeids").write_text("tests/test_app.py::test_ok\n", encoding="utf-8")
     entries = []
     for rel in sorted(
         [
@@ -75,6 +76,7 @@ def _write_frozen_manifest(root: Path, spec_num: int, *, host_checks: list[str] 
             "scripts/.approved/PRD.md",
             "scripts/.approved/ERD-DELTA.md",
             "scripts/.approved/contracts.json",
+            "scripts/.approved/test-nodeids",
         ]
         + [p.relative_to(root).as_posix() for p in sorted((root / "tests").rglob("*.py"))]
     ):
@@ -362,7 +364,13 @@ def test_verification_on_previous_commit_blocks(tmp_path: Path):
 def test_github_push_rejected_blocks_deployment(tmp_path: Path):
     deploy_marker = tmp_path / "deployed.txt"
     deploy_cmd = [sys.executable, "-c", f"open({str(deploy_marker)!r}, 'w').write('deployed')"]
-    app, origin, plane_sha = _build_app_fixture(tmp_path, require_ceo=False, deploy_cmd=deploy_cmd)
+    app, origin, plane_sha = _build_app_fixture(
+        tmp_path,
+        require_ceo=False,
+        deploy_cmd=deploy_cmd,
+        verify_base_url=tmp_path.as_uri(),
+        verify_paths=["sw.js", "app.js"],
+    )
 
     # Install a pre-receive hook on origin that rejects pushes
     hook = origin / "hooks/pre-receive"
@@ -387,7 +395,13 @@ def test_github_push_rejected_blocks_deployment(tmp_path: Path):
 def test_remote_commit_differs_blocks_deployment(tmp_path: Path):
     deploy_marker = tmp_path / "deployed.txt"
     deploy_cmd = [sys.executable, "-c", f"open({str(deploy_marker)!r}, 'w').write('deployed')"]
-    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False, deploy_cmd=deploy_cmd)
+    app, _, plane_sha = _build_app_fixture(
+        tmp_path,
+        require_ceo=False,
+        deploy_cmd=deploy_cmd,
+        verify_base_url=tmp_path.as_uri(),
+        verify_paths=["sw.js", "app.js"],
+    )
 
     release_version.bump(app)
     head = _seal_readiness(app, plane_sha, spec_num=237)
@@ -404,7 +418,13 @@ def test_remote_commit_differs_blocks_deployment(tmp_path: Path):
 def test_modified_deployment_assets_blocks(tmp_path: Path):
     deploy_marker = tmp_path / "deployed.txt"
     deploy_cmd = [sys.executable, "-c", f"open({str(deploy_marker)!r}, 'w').write('deployed')"]
-    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False, deploy_cmd=deploy_cmd)
+    app, _, plane_sha = _build_app_fixture(
+        tmp_path,
+        require_ceo=False,
+        deploy_cmd=deploy_cmd,
+        verify_base_url=tmp_path.as_uri(),
+        verify_paths=["sw.js", "app.js"],
+    )
     head = _seal_readiness(app, plane_sha, commit_success=False)
 
     stage_dir = tmp_path / "tampered_stage"
@@ -479,19 +499,42 @@ def test_conflicting_release_numbers_blocks(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# 9. Fabricated CEO approval -> Block
+# 9. Fabricated CEO approval & unavailable verification -> Block (fail closed)
 # ---------------------------------------------------------------------------
 def test_fabricated_ceo_approval_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=True)
     release_version.bump(app)
     head = _seal_readiness(app, plane_sha, spec_num=237)
 
-    # Case A: Missing approval file
+    # Case A: Trusted approval verification unavailable (no key) -> fail closed even with checksummed JSON
+    monkeypatch.delenv("SWBP_CEO_APPROVAL_KEY", raising=False)
+    monkeypatch.delenv("SWBP_CEO_APPROVAL_KEY_FILE", raising=False)
+    unsigned_rec = {"version": 1, "commit": head, "approved_by": "Yusuf", "words": "Ship 188", "release_version": "188"}
+    unsigned_path = app / release_eligibility.APPROVAL_FILE
+    unsigned_path.parent.mkdir(parents=True, exist_ok=True)
+    unsigned_path.write_text(
+        json.dumps({"checksum": release_eligibility._digest(unsigned_rec), "record": unsigned_rec}),
+        encoding="utf-8",
+    )
+    v_nokey = release_eligibility.evaluate(app, commit=head)
+    assert not v_nokey["eligible"]
+    assert "unavailable" in v_nokey["checks"]["ceo_approval"]["detail"]
+    with pytest.raises(ValueError, match="SWBP_CEO_APPROVAL_KEY"):
+        release_eligibility.write_ceo_approval(app, head, "Yusuf", "Ship 188", release_ver="188")
+
+    # Activate trusted key; unsigned file must still be rejected
+    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "real-secret-key")
+    v_unsigned = release_eligibility.evaluate(app, commit=head)
+    assert not v_unsigned["eligible"]
+    assert "missing HMAC" in v_unsigned["checks"]["ceo_approval"]["detail"]
+
+    # Case B: Missing approval file
+    unsigned_path.unlink()
     v_missing = release_eligibility.evaluate(app, commit=head)
     assert not v_missing["eligible"]
     assert not v_missing["checks"]["ceo_approval"]["ok"]
 
-    # Case B: Tampered checksum
+    # Case C: Tampered checksum
     approval_path = release_eligibility.write_ceo_approval(app, head, "Yusuf", "Ship 188", release_ver="188")
     env_data = json.loads(approval_path.read_text(encoding="utf-8"))
     env_data["record"]["words"] = "Fabricated override"
@@ -500,14 +543,13 @@ def test_fabricated_ceo_approval_blocks(tmp_path: Path, monkeypatch: pytest.Monk
     assert not v_tampered["eligible"]
     assert "checksum" in v_tampered["checks"]["ceo_approval"]["detail"]
 
-    # Case C: Agent identity instead of CEO
+    # Case D: Agent identity instead of CEO
     release_eligibility.write_ceo_approval(app, head, "agent", "Self-approved", release_ver="188")
     v_agent = release_eligibility.evaluate(app, commit=head)
     assert not v_agent["eligible"]
     assert "invalid CEO approver" in v_agent["checks"]["ceo_approval"]["detail"]
 
-    # Case D: Wrong HMAC when SWBP_CEO_APPROVAL_KEY is active
-    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "real-secret-key")
+    # Case E: Wrong HMAC signature
     release_eligibility.write_ceo_approval(app, head, "Yusuf", "Ship 188", release_ver="188")
     data = json.loads(approval_path.read_text(encoding="utf-8"))
     data["hmac"] = "0" * 64
@@ -518,24 +560,29 @@ def test_fabricated_ceo_approval_blocks(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 # ---------------------------------------------------------------------------
-# 10. Failed deployment followed by retry -> Safe recovery
+# 10. Failed deployment followed by retry -> Safe recovery (+ live verify on retry & already_deployed)
 # ---------------------------------------------------------------------------
-def test_failed_deployment_followed_by_retry_recovers_safely(tmp_path: Path):
+def test_failed_deployment_followed_by_retry_recovers_safely(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "test-ceo-hmac-key")
     attempts_file = tmp_path / "deploy_attempts.txt"
+    deployed_dir = tmp_path / "retry_deployed"
     deploy_script = tmp_path / "flaky_deploy.py"
     deploy_script.write_text(
-        f"import pathlib, sys\n"
+        f"import os, pathlib, shutil, sys\n"
         f"p = pathlib.Path({str(attempts_file)!r})\n"
         f"n = int(p.read_text()) if p.exists() else 0\n"
         f"n += 1\n"
         f"p.write_text(str(n))\n"
-        f"sys.exit(1 if n == 1 else 0)\n",
+        f"if n == 1: sys.exit(1)\n"
+        f"shutil.copytree(os.environ['SWBP_DEPLOY_STAGE'], {str(deployed_dir)!r}, dirs_exist_ok=True)\n",
         encoding="utf-8",
     )
     app, _, plane_sha = _build_app_fixture(
         tmp_path,
         require_ceo=True,
         deploy_cmd=[sys.executable, str(deploy_script)],
+        verify_base_url=deployed_dir.as_uri(),
+        verify_paths=["sw.js", "app.js"],
     )
     release_version.bump(app)
     head = _seal_readiness(app, plane_sha, spec_num=237)
@@ -553,17 +600,22 @@ def test_failed_deployment_followed_by_retry_recovers_safely(tmp_path: Path):
     assert state_after_fail["commit"] == head
     assert state_after_fail["attempts"] == 1
 
-    # Attempt 2 retries safely on the SAME verified commit without repeating push/verification
+    # Attempt 2 retries safely on the SAME verified commit and verifies live assets
     second = release_deploy.deploy(app, commit=head)
     assert second["status"] == "deployed"
     assert second["commit"] == head
     assert second["attempts"] == 2
     assert int(attempts_file.read_text()) == 2
 
-    # Attempt 3 is idempotent (already_deployed)
+    # Attempt 3 is idempotent (already_deployed) AND still re-verifies live served assets
     third = release_deploy.deploy(app, commit=head)
     assert third["status"] == "already_deployed"
     assert int(attempts_file.read_text()) == 2
+
+    # If live assets drift after deployment, even already_deployed MUST fail closed
+    (deployed_dir / "sw.js").write_text("// drifted live asset\n", encoding="utf-8")
+    with pytest.raises(release_deploy.DeployError, match="failed live asset verification"):
+        release_deploy.deploy(app, commit=head)
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +648,8 @@ def test_legitimate_automated_version_bump_zero_llm_calls(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # 12. Valid end-to-end release -> Pass
 # ---------------------------------------------------------------------------
-def test_valid_end_to_end_release_passes(tmp_path: Path):
+def test_valid_end_to_end_release_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "test-ceo-hmac-key")
     deployed_dir = tmp_path / "deployed_out"
     deploy_script = tmp_path / "copy_deploy.py"
     deploy_script.write_text(
@@ -639,16 +692,24 @@ def test_valid_end_to_end_release_passes(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # 13. Release 188 Incident Replay (isolated fixtures)
 # ---------------------------------------------------------------------------
-def test_release_188_incident_replay_and_remediation(tmp_path: Path):
+def test_release_188_incident_replay_and_remediation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Replays Everything Release 188 and proves every stop point in the new governance."""
-    deploy_marker = tmp_path / "r188_deployed.txt"
-    deploy_cmd = [sys.executable, "-c", f"open({str(deploy_marker)!r}, 'w').write('live')"]
+    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "test-ceo-hmac-key")
+    deployed_dir = tmp_path / "r188_deployed"
+    deploy_script = tmp_path / "r188_copy.py"
+    deploy_script.write_text(
+        f"import os, shutil\n"
+        f"shutil.copytree(os.environ['SWBP_DEPLOY_STAGE'], {str(deployed_dir)!r}, dirs_exist_ok=True)\n",
+        encoding="utf-8",
+    )
     app, origin, plane_sha = _build_app_fixture(
         tmp_path,
         initial_release=187,
         spec_num=237,
         require_ceo=True,
-        deploy_cmd=deploy_cmd,
+        deploy_cmd=[sys.executable, str(deploy_script)],
+        verify_base_url=deployed_dir.as_uri(),
+        verify_paths=["sw.js", "app.js"],
         required_host_checks=["iphone-safari"],
     )
     # 1. Seal an older readiness record (simulating stale v235 seal from Release 188)
@@ -707,7 +768,7 @@ def test_release_188_incident_replay_and_remediation(tmp_path: Path):
     # Stop point C: Guarded production deployment blocks deployment
     with pytest.raises(release_deploy.DeployError):
         release_deploy.deploy(app, commit=bad_head)
-    assert not deploy_marker.exists()
+    assert not deployed_dir.exists()
 
     # Clean path from v237 using the new automated-versioning workflow (0 LLM calls):
     _git(app, "reset", "--hard", "-q", old_commit)
@@ -720,5 +781,214 @@ def test_release_188_incident_replay_and_remediation(tmp_path: Path):
     assert good_push.returncode == 0, good_push.stderr
     good_deploy = release_deploy.deploy(app, commit=good_head)
     assert good_deploy["status"] == "deployed"
-    assert deploy_marker.exists()
+    assert (deployed_dir / "sw.js").is_file()
     assert _git(origin, "rev-parse", "main").stdout.strip() == good_head
+
+
+# ---------------------------------------------------------------------------
+# 14. Mandatory live verification & rejection of --no-fetch in production deploy
+# ---------------------------------------------------------------------------
+def test_live_verification_mandatory_and_no_fetch_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", "test-ceo-hmac-key")
+    app, _, plane_sha = _build_app_fixture(
+        tmp_path,
+        require_ceo=False,
+        verify_base_url="",
+        verify_paths=[],
+    )
+    release_version.bump(app)
+    head = _seal_readiness(app, plane_sha, spec_num=237)
+    push_res = _push_with_gate(app, plane_sha)
+    assert push_res.returncode == 0, push_res.stderr
+
+    # Missing verify_base_url / verify_paths MUST fail closed before running deploy command
+    with pytest.raises(release_deploy.DeployError, match="verify_base_url"):
+        release_deploy.deploy(app, commit=head)
+
+    # Production deploy CLI MUST NOT accept --no-fetch
+    cli = subprocess.run(
+        [sys.executable, str(SCRIPTS / "release_deploy.py"), "--root", str(app), "--no-fetch"],
+        capture_output=True,
+        text=True,
+    )
+    assert cli.returncode != 0
+    assert "unrecognized arguments: --no-fetch" in cli.stderr
+
+
+# ---------------------------------------------------------------------------
+# 15. Production-command E2E release with Night Manager (NO synthetic readiness, NO [success] commit, NO helper approval)
+# ---------------------------------------------------------------------------
+def test_production_commands_e2e_with_night_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Proves full production-command E2E release: NM bump -> real pytest + readiness finish-version-bump ->
+    real swbp approve-release -> real pre-push -> real localhost HTTP server -> NM deploy_blueprint -> SHA-256 live verify.
+    """
+    import functools
+    import http.server
+    import sqlite3
+    import threading
+
+    nm_root = Path("/Users/arc.elixir/dev/nightshift-release-integrity")
+    assert (nm_root / "manager/release.py").is_file(), "Night Manager worktree not found"
+
+    served_dir = tmp_path / "live_http_root"
+    served_dir.mkdir()
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served_dir))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        deploy_script = tmp_path / "http_deploy.py"
+        deploy_script.write_text(
+            f"import os, shutil\n"
+            f"shutil.copytree(os.environ['SWBP_DEPLOY_STAGE'], {str(served_dir)!r}, dirs_exist_ok=True)\n",
+            encoding="utf-8",
+        )
+        app, origin, plane_sha = _build_app_fixture(
+            tmp_path,
+            initial_release=187,
+            spec_num=237,
+            require_ceo=True,
+            deploy_cmd=[sys.executable, str(deploy_script)],
+            verify_base_url=f"http://127.0.0.1:{port}",
+            verify_paths=["sw.js", "app.js"],
+        )
+        # Add .cache/ and __pycache__/ to .gitignore so real pytest json report leaves the repo clean
+        (app / ".gitignore").write_text(".measurement/\n.pipeline-state/\n.cache/\n__pycache__/\n*.pyc\n", encoding="utf-8")
+        _git(app, "add", ".gitignore")
+        _git(app, "commit", "-q", "-m", "[task T1] ignore .cache", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+        _git(app, "push", "-q", "origin", "main")
+
+        ceo_key = "prod-e2e-ceo-signing-key"
+        monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", ceo_key)
+        monkeypatch.setenv("SWBP_PLANE_SHA", plane_sha)
+
+        # Step 1: Night Manager invokes Blueprint's production automated-versioning CLI (0 LLM calls)
+        if str(nm_root) not in sys.path:
+            sys.path.insert(0, str(nm_root))
+        from manager import blueprint as nm_blueprint
+        from manager import release as nm_release
+
+        monkeypatch.setattr(nm_blueprint, "BUILDER", REPO)
+        monkeypatch.setattr(nm_release, "app_path", lambda _name: app)
+
+        bump_out = nm_release.bump_release("everything")
+        assert bump_out["from"] == "187" and bump_out["to"] == "188"
+        assert bump_out["llm_calls"] == 0
+        release_sha = bump_out["commit"]
+
+        # Step 2: Real full-suite readiness sealing (NO synthetic readiness.json, NO manufactured [success] commit!)
+        env = dict(os.environ, SWBP_PLANE_SHA=plane_sha, SWBP_CEO_APPROVAL_KEY=ceo_key)
+        key = subprocess.check_output(
+            [sys.executable, str(SCRIPTS / "readiness.py"), "begin", "full"],
+            cwd=app,
+            env=env,
+            text=True,
+        ).strip()
+        (app / ".cache").mkdir(exist_ok=True)
+        pt = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "no:cacheprovider",
+                "--json-report",
+                "--json-report-file=.cache/test-report.json",
+                "tests/",
+            ],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert pt.returncode == 0, pt.stdout + pt.stderr
+        tv = subprocess.run(
+            [sys.executable, str(SCRIPTS / "test-verdict.py"), str(pt.returncode)],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert tv.returncode == 0, tv.stdout + tv.stderr
+        obs = subprocess.run(
+            [sys.executable, str(SCRIPTS / "readiness.py"), "observe", key, str(tv.returncode), str(pt.returncode), "whole-suite"],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert obs.returncode == 0, obs.stdout + obs.stderr
+        fin = subprocess.run(
+            [sys.executable, str(SCRIPTS / "readiness.py"), "finish-version-bump", key],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert fin.returncode == 0, fin.stdout + fin.stderr
+
+        # Confirm readiness.py show --json reports ready at the exact automated-versioning commit (NO [success] commit)
+        rd = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(SCRIPTS / "readiness.py"), "show", "--json"],
+                cwd=app,
+                env=env,
+                text=True,
+            )
+        )
+        assert rd["status"] == "ready", rd
+        assert rd["current"] == release_sha
+
+        # Step 3: Real production CLI `scripts/swbp approve-release` (NO test-helper approval)
+        approve = subprocess.run(
+            [
+                str(SCRIPTS / "swbp"),
+                "approve-release",
+                "--app",
+                str(app),
+                "--",
+                "--commit",
+                release_sha,
+                "--approved-by",
+                "Yusuf",
+                "--words",
+                "Approved Release 188 for production",
+                "--json",
+            ],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert approve.returncode == 0, approve.stdout + approve.stderr
+
+        # Step 4: Publish to GitHub through real `.githooks/pre-push`
+        push_res = _push_with_gate(app, plane_sha)
+        assert push_res.returncode == 0, push_res.stdout + push_res.stderr
+        assert _git(origin, "rev-parse", "main").stdout.strip() == release_sha
+
+        # Step 5: Night Manager Release.deploy_blueprint() invokes real release_deploy.py -> real HTTP SHA-256 live verify
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE events(job INT, at REAL, text TEXT)")
+        job_folder = tmp_path / "nm_job"
+        (job_folder / "work" / app.name).mkdir(parents=True)
+        (job_folder / "release.json").write_text(json.dumps({"merged": release_sha}), encoding="utf-8")
+        messages: list[str] = []
+        rel = nm_release.Release(
+            db,
+            {"id": 188, "app": "everything"},
+            job_folder,
+            app,
+            {"mode": "blueprint-deploy"},
+            messages.append,
+        )
+        rel.deploy_blueprint()
+        assert rel.st.get("live") is not None
+        assert any("deployed via Blueprint" in m for m in messages)
+        assert (served_dir / "sw.js").read_text(encoding="utf-8").startswith("// release 188\n")
+        assert (served_dir / "app.js").read_text(encoding="utf-8").startswith('const RELEASE = "188";')
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

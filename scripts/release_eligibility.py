@@ -156,6 +156,22 @@ def _check_origin_main(root: Path, candidate: str, *, fetch: bool = True) -> tup
     return True, f"origin/main aligned at {candidate[:12]}"
 
 
+def _load_ceo_approval_key() -> str:
+    """Load trusted HMAC key for CEO release approval verification."""
+    key = os.environ.get("SWBP_CEO_APPROVAL_KEY", "").strip()
+    if key:
+        return key
+    key_file = os.environ.get("SWBP_CEO_APPROVAL_KEY_FILE", "").strip()
+    if key_file:
+        p = Path(key_file)
+        if p.is_file() and not p.is_symlink():
+            try:
+                return p.read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
+    return ""
+
+
 def verify_ceo_approval(
     root: Path,
     candidate: str,
@@ -164,8 +180,16 @@ def verify_ceo_approval(
 ) -> tuple[bool, str]:
     """Verify explicit CEO release authorization bound to the exact candidate commit.
 
-    Commit-message claims like '(CEO-approved)' are NEVER accepted as authorization.
+    Fail-closed: requires a trusted HMAC verification key (SWBP_CEO_APPROVAL_KEY or
+    SWBP_CEO_APPROVAL_KEY_FILE) and a valid HMAC signature over the record checksum.
+    Unsigned checksum-only files and commit-message claims are NEVER accepted.
     """
+    key = _load_ceo_approval_key()
+    if not key:
+        return False, (
+            "trusted CEO approval verification unavailable "
+            "(set SWBP_CEO_APPROVAL_KEY or SWBP_CEO_APPROVAL_KEY_FILE)"
+        )
     path = approval_path or (root / APPROVAL_FILE)
     if path.is_symlink() or not path.is_file():
         return False, f"missing CEO release authorization record ({path.name})"
@@ -181,14 +205,12 @@ def verify_ceo_approval(
     expected_checksum = _digest(rec)
     if envelope.get("checksum") != expected_checksum:
         return False, "CEO release authorization checksum mismatch (tampered or fabricated)"
-    key = os.environ.get("SWBP_CEO_APPROVAL_KEY", "")
-    if key:
-        expected_mac = hmac.new(key.encode("utf-8"), expected_checksum.encode("utf-8"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(str(envelope.get("hmac", "")), expected_mac):
-            return False, "CEO release authorization HMAC verification failed (fabricated approval)"
-    elif envelope.get("hmac"):
-        # If an HMAC is present without key, we cannot verify it — fail closed.
-        return False, "CEO release authorization carries HMAC but SWBP_CEO_APPROVAL_KEY is not set"
+    provided_mac = str(envelope.get("hmac", "")).strip()
+    if not provided_mac:
+        return False, "CEO release authorization missing HMAC signature (unsigned approval rejected)"
+    expected_mac = hmac.new(key.encode("utf-8"), expected_checksum.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(provided_mac, expected_mac):
+        return False, "CEO release authorization HMAC verification failed (fabricated approval)"
     if rec.get("commit") != candidate:
         return False, (
             f"CEO release authorization is for commit {str(rec.get('commit', 'none'))[:12]}, "
@@ -216,11 +238,16 @@ def write_ceo_approval(
     release_ver: str | None = None,
     approval_path: Path | None = None,
 ) -> Path:
-    """Create a commit-bound CEO release authorization record."""
+    """Create a commit-bound, HMAC-signed CEO release authorization record."""
     if not SHA_RE.fullmatch(candidate):
         raise ValueError("candidate must be a full 40-char commit SHA")
     if not approved_by.strip() or not words.strip():
         raise ValueError("approved_by and words are required")
+    key = _load_ceo_approval_key()
+    if not key:
+        raise ValueError(
+            "SWBP_CEO_APPROVAL_KEY or SWBP_CEO_APPROVAL_KEY_FILE is required to issue a trusted CEO approval"
+        )
     rec: dict[str, object] = {
         "version": 1,
         "commit": candidate,
@@ -230,10 +257,11 @@ def write_ceo_approval(
     if release_ver is not None:
         rec["release_version"] = str(release_ver)
     checksum = _digest(rec)
-    envelope: dict[str, object] = {"checksum": checksum, "record": rec}
-    key = os.environ.get("SWBP_CEO_APPROVAL_KEY", "")
-    if key:
-        envelope["hmac"] = hmac.new(key.encode("utf-8"), checksum.encode("utf-8"), hashlib.sha256).hexdigest()
+    envelope: dict[str, object] = {
+        "checksum": checksum,
+        "hmac": hmac.new(key.encode("utf-8"), checksum.encode("utf-8"), hashlib.sha256).hexdigest(),
+        "record": rec,
+    }
     path = approval_path or (root / APPROVAL_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(envelope, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -372,7 +400,55 @@ def evaluate(
     }
 
 
+def _main_approve(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="Issue an HMAC-signed CEO release authorization record")
+    ap.add_argument("--root", type=Path, default=Path.cwd())
+    ap.add_argument("--commit", default="HEAD", help="Commit ref/SHA to authorize (default: HEAD)")
+    ap.add_argument("--approved-by", required=True, help="Human CEO approver identity")
+    ap.add_argument("--words", required=True, help="Explicit CEO release authorization words")
+    ap.add_argument("--release-version", default=None, help="Release version (auto-detected if omitted)")
+    ap.add_argument("--approval-file", type=Path, default=None)
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+
+    root = args.root.resolve()
+    rp = _git(root, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
+    if rp.returncode != 0:
+        print(f"approve-release: cannot resolve commit {args.commit}", file=sys.stderr)
+        return 1
+    candidate = rp.stdout.strip()
+    rel_ver = args.release_version
+    if rel_ver is None and (root / release_version.CONFIG_FILE).is_file():
+        try:
+            rel_ver = release_version.inspect_versions(root, rev=candidate)["current"]
+        except release_version.VersionError as exc:
+            print(f"approve-release: {exc}", file=sys.stderr)
+            return 1
+    try:
+        out_path = write_ceo_approval(
+            root,
+            candidate,
+            args.approved_by,
+            args.words,
+            release_ver=rel_ver,
+            approval_path=args.approval_file,
+        )
+    except ValueError as exc:
+        print(f"approve-release: {exc}", file=sys.stderr)
+        return 1
+    payload = {"ok": True, "commit": candidate, "release_version": rel_ver, "approval_file": str(out_path)}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"approve-release: signed CEO approval for {candidate[:12]} -> {out_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "approve":
+        return _main_approve(raw_argv[1:])
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", type=Path, default=Path.cwd())
     ap.add_argument("--commit", default=None, help="Expected candidate commit SHA")
@@ -384,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deploy-dir", type=Path, default=None)
     ap.add_argument("--enforce-guard", action="store_true")
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(raw_argv)
 
     result = evaluate(
         args.root.resolve(),
