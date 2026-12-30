@@ -30,6 +30,9 @@ Modes:
   validate-plan.py --task ID --field F      print field F of task ID
                                             (F: file|brief|tests|contracts|smoke_check|fingerprint)
                                             smoke_check reads from contracts.json, not the plan
+  validate-plan.py --schedule               validate once; per task in topological
+                                            order print id, fingerprint and
+                                            depends_on (space-joined), tab-separated
   validate-plan.py --affected DELTA.json [DELTA.json ...]
                                             print ids invalidated across re-freezes
                                             delta, including transitive dependents
@@ -4421,6 +4424,18 @@ def main(argv):
         # fingerprinted the on-disk T6, and record died "stale").
         plan, _ = validate()
         print(json.dumps(plan, indent=2))
+        return
+    if argv == ["--schedule"]:
+        # C7: the task loop's scheduling pass read --topo, then one --task
+        # call per done task (fingerprint) and per candidate (depends_on),
+        # each re-running this same validate() on unchanged inputs. One call
+        # answers them all from one validation; the values are exactly what
+        # --task ID --field fingerprint|depends_on print for that plan.
+        plan, order = validate()
+        by_id = {t["id"]: t for t in plan["tasks"]}
+        for tid in order:
+            task = by_id[tid]
+            print(f"{tid}\t{fingerprint(task)}\t{' '.join(task['depends_on'])}")
         return
     if argv[0] == "--task" and len(argv) == 4 and argv[2] == "--field":
         plan, _ = validate()
