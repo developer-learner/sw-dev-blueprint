@@ -309,11 +309,23 @@ def direct_changes(root: Path, lanes: list[str]) -> list[dict[str, object]]:
         return []
     before = [f"^{sha}" for sha in git(root, "log", "-1", "--format=%P", start).split()]    # the freeze itself counts
     out = git(root, "log", "--first-parent", "--no-merges", "--format=%h%x1f%s%x1f"
-              "%(trailers:key=Swbp-Role,valueonly,separator=%x2c)", "HEAD", *before, "--", *lanes)
+              "%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
+              "%(trailers:key=Swbp-Operation,valueonly,separator=%x2c)", "HEAD", *before, "--", *lanes)
     changes = []
     for line in out.splitlines():
-        sha, subject, role = line.split("\x1f")
-        if role.strip().lower() not in CODE_ROLES:
+        sha, subject, role, op = line.split("\x1f")
+        role_l = role.strip().lower()
+        op_l = op.strip().lower()
+        if op_l == "automated-versioning" or subject.startswith("[release-version]"):
+            import release_version
+            ok, reason = release_version.verify_commit(root, sha)
+            if ok:
+                continue
+            changes.append({"sha": sha, "subject": subject,
+                            "role": f"automated-versioning INVALID ({reason})",
+                            "files": git(root, "show", "--name-only", "--format=", sha, "--", *lanes).split("\n")[:-1]})
+            continue
+        if role_l not in CODE_ROLES:
             changes.append({"sha": sha, "subject": subject, "role": role.strip() or "not recorded",
                             "files": git(root, "show", "--name-only", "--format=", sha, "--", *lanes).split("\n")[:-1]})
     for line in git(root, "log", "--first-parent", "--merges", "--format=%h%x1f%s", "HEAD", *before).splitlines():

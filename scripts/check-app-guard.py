@@ -48,6 +48,7 @@ from pathlib import Path
 FREEZE_ONLY = ("tests/", "scripts/.approved/")
 ADAPTATIONS = frozenset({
     ".swbp",
+    ".swbp-release.json",
     ".gate-paths",
     "opencode.json",
     # D-222: apps normally carry no sandbox files (the builder owns the

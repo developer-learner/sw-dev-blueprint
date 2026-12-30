@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Shared fail-closed release eligibility gate for Blueprint and Night Manager.
+
+Used by:
+- `.githooks/pre-push` (before GitHub publication)
+- `scripts/release_deploy.py` (before production deployment)
+- Night Manager `manager/release.py` (avoiding duplicated policy in NM)
+
+Checks (fail-closed whenever evidence is missing, stale, or unverifiable):
+1. Clean working tree and exact candidate commit SHA.
+2. Frozen-spec manifest integrity (`phase-gate.sh manifest HEAD`).
+3. Valid readiness seal (`readiness.py show --json`) for the EXACT candidate commit,
+   including all required application-specific host checks.
+4. Role-integrity & approval checks (`check-app-guard.py --enforce`, which also runs
+   `adherence_audit.py --release` and verifies any automated-versioning commits).
+5. Release-version consistency across configured targets (when `.swbp-release.json` exists).
+6. CEO release authorization bound to the exact candidate commit (when required).
+7. Confirmed GitHub `origin/main` alignment with the exact candidate commit (for deployment).
+8. Clean, verified deployment contents derived byte-for-byte from the candidate commit
+   (when `--deploy-dir` is provided).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import release_version
+
+HERE = Path(__file__).resolve().parent
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+APPROVAL_FILE = Path(".measurement/ceo-release-approval.json")
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, text=True, errors="replace"
+    )
+
+
+def _digest(obj: dict) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _check_clean_and_commit(root: Path, expected_commit: str | None) -> tuple[bool, str, str]:
+    head_p = _git(root, "rev-parse", "--verify", "HEAD")
+    if head_p.returncode != 0:
+        return False, "cannot resolve HEAD", ""
+    head = head_p.stdout.strip()
+    if expected_commit:
+        exp_p = _git(root, "rev-parse", "--verify", f"{expected_commit}^{{commit}}")
+        if exp_p.returncode != 0:
+            return False, f"cannot resolve expected commit {expected_commit}", head
+        if exp_p.stdout.strip() != head:
+            return False, f"HEAD ({head[:12]}) does not match candidate commit ({exp_p.stdout.strip()[:12]})", head
+    st = _git(root, "status", "--porcelain", "--untracked-files=all")
+    if st.returncode != 0 or st.stdout.strip():
+        return False, "working tree has uncommitted or untracked changes", head
+    return True, f"clean at {head[:12]}", head
+
+
+def _check_manifest(root: Path) -> tuple[bool, str]:
+    p = subprocess.run(
+        ["bash", str(HERE / "phase-gate.sh"), "manifest", "HEAD"],
+        cwd=root, capture_output=True, text=True, errors="replace",
+    )
+    if p.returncode != 0:
+        msg = (p.stderr or p.stdout).strip().splitlines()
+        return False, f"manifest gate failed: {msg[-1][:200] if msg else p.returncode}"
+    return True, "frozen manifest intact"
+
+
+def _plane_sha(root: Path) -> str:
+    env_sha = os.environ.get("SWBP_PLANE_SHA", "").strip()
+    if SHA_RE.fullmatch(env_sha):
+        return env_sha
+    swbp_pin = root / ".swbp"
+    if swbp_pin.is_file() and not swbp_pin.is_symlink():
+        for line in swbp_pin.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("ref="):
+                val = line.split("=", 1)[1].strip()
+                if SHA_RE.fullmatch(val):
+                    return val
+    return ""
+
+
+def _check_readiness(root: Path, candidate: str, required_checks: list[str]) -> tuple[bool, str, dict]:
+    plane = _plane_sha(root)
+    env = dict(os.environ)
+    if plane:
+        env["SWBP_PLANE_SHA"] = plane
+    p = subprocess.run(
+        [sys.executable, str(HERE / "readiness.py"), "show", "--json"],
+        cwd=root, env=env, capture_output=True, text=True, errors="replace",
+    )
+    if p.returncode != 0:
+        return False, f"readiness check failed: {(p.stderr or p.stdout).strip()[:200]}", {}
+    try:
+        data = json.loads(p.stdout)
+    except ValueError as exc:
+        return False, f"unreadable readiness JSON: {exc}", {}
+    status = data.get("status")
+    if status != "ready":
+        return False, f"readiness is {status!r}: {data.get('reason', 'not ready')}", data
+    if data.get("current") != candidate:
+        return False, f"readiness current ({data.get('current')}) != candidate ({candidate[:12]})", data
+    # Verify any app-specific required host checks passed.
+    host = (data.get("evidence") or {}).get("host") or {}
+    for chk in required_checks:
+        entry = host.get(chk)
+        if not isinstance(entry, dict) or entry.get("result") != "pass":
+            return False, f"required application verification check not passed: {chk}", data
+    return True, f"readiness sealed at {candidate[:12]}", data
+
+
+def _check_guard_and_adherence(root: Path, rev_spec: str, *, enforce_guard: bool = False) -> tuple[bool, str]:
+    cmd = [sys.executable, str(HERE / "check-app-guard.py"), "--rev", rev_spec]
+    if enforce_guard:
+        cmd.append("--enforce")
+    p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, errors="replace")
+    if p.returncode != 0:
+        lines = [ln.strip() for ln in (p.stdout + "\n" + p.stderr).splitlines() if ln.strip()]
+        blocked = [ln for ln in lines if "BLOCKED" in ln or "REFUSED" in ln or "swbp-guard:" in ln]
+        summary = "; ".join(blocked[:3]) if blocked else (lines[-1] if lines else "guard failed")
+        return False, f"role-integrity / guard check failed: {summary[:300]}"
+    return True, "guard and role-integrity audit passed"
+
+
+def _check_version_consistency(root: Path) -> tuple[bool, str, str | None]:
+    if not (root / release_version.CONFIG_FILE).is_file():
+        return True, "no .swbp-release.json configured", None
+    try:
+        info = release_version.inspect_versions(root)
+    except release_version.VersionError as exc:
+        return False, f"release version consistency failed: {exc}", None
+    return True, f"release version consistent ({info['current']})", info["current"]
+
+
+def _check_origin_main(root: Path, candidate: str, *, fetch: bool = True) -> tuple[bool, str]:
+    if fetch:
+        fp = _git(root, "fetch", "-q", "origin", "main")
+        if fp.returncode != 0:
+            return False, f"cannot verify GitHub origin/main (fetch failed): {fp.stderr.strip()[:200]}"
+    rp = _git(root, "rev-parse", "--verify", "origin/main")
+    if rp.returncode != 0:
+        return False, "cannot resolve origin/main"
+    remote_sha = rp.stdout.strip()
+    if remote_sha != candidate:
+        return False, f"origin/main ({remote_sha[:12]}) does not match release commit ({candidate[:12]})"
+    return True, f"origin/main aligned at {candidate[:12]}"
+
+
+def verify_ceo_approval(
+    root: Path,
+    candidate: str,
+    release_ver: str | None,
+    approval_path: Path | None = None,
+) -> tuple[bool, str]:
+    """Verify explicit CEO release authorization bound to the exact candidate commit.
+
+    Commit-message claims like '(CEO-approved)' are NEVER accepted as authorization.
+    """
+    path = approval_path or (root / APPROVAL_FILE)
+    if path.is_symlink() or not path.is_file():
+        return False, f"missing CEO release authorization record ({path.name})"
+    try:
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return False, f"unreadable CEO release authorization: {exc}"
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("record"), dict):
+        return False, "malformed CEO release authorization envelope"
+    rec = envelope["record"]
+    if rec.get("version") != 1:
+        return False, "unsupported CEO release authorization version"
+    expected_checksum = _digest(rec)
+    if envelope.get("checksum") != expected_checksum:
+        return False, "CEO release authorization checksum mismatch (tampered or fabricated)"
+    key = os.environ.get("SWBP_CEO_APPROVAL_KEY", "")
+    if key:
+        expected_mac = hmac.new(key.encode("utf-8"), expected_checksum.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(str(envelope.get("hmac", "")), expected_mac):
+            return False, "CEO release authorization HMAC verification failed (fabricated approval)"
+    elif envelope.get("hmac"):
+        # If an HMAC is present without key, we cannot verify it — fail closed.
+        return False, "CEO release authorization carries HMAC but SWBP_CEO_APPROVAL_KEY is not set"
+    if rec.get("commit") != candidate:
+        return False, (
+            f"CEO release authorization is for commit {str(rec.get('commit', 'none'))[:12]}, "
+            f"not candidate {candidate[:12]}"
+        )
+    if release_ver is not None and str(rec.get("release_version", "")) != str(release_ver):
+        return False, (
+            f"CEO release authorization is for release {rec.get('release_version')!r}, "
+            f"not {release_ver!r}"
+        )
+    words = str(rec.get("words", "")).strip()
+    approved_by = str(rec.get("approved_by", "")).strip()
+    if not words or not approved_by:
+        return False, "CEO release authorization missing approved_by or CEO words"
+    if approved_by.lower() in ("agent", "coder", "em", "tpm", "bot", "auto", "unknown"):
+        return False, f"invalid CEO approver identity: {approved_by!r}"
+    return True, f"CEO release authorization verified for {candidate[:12]}"
+
+
+def write_ceo_approval(
+    root: Path,
+    candidate: str,
+    approved_by: str,
+    words: str,
+    release_ver: str | None = None,
+    approval_path: Path | None = None,
+) -> Path:
+    """Create a commit-bound CEO release authorization record."""
+    if not SHA_RE.fullmatch(candidate):
+        raise ValueError("candidate must be a full 40-char commit SHA")
+    if not approved_by.strip() or not words.strip():
+        raise ValueError("approved_by and words are required")
+    rec: dict[str, object] = {
+        "version": 1,
+        "commit": candidate,
+        "approved_by": approved_by.strip(),
+        "words": words.strip(),
+    }
+    if release_ver is not None:
+        rec["release_version"] = str(release_ver)
+    checksum = _digest(rec)
+    envelope: dict[str, object] = {"checksum": checksum, "record": rec}
+    key = os.environ.get("SWBP_CEO_APPROVAL_KEY", "")
+    if key:
+        envelope["hmac"] = hmac.new(key.encode("utf-8"), checksum.encode("utf-8"), hashlib.sha256).hexdigest()
+    path = approval_path or (root / APPROVAL_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(envelope, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def verify_deploy_dir(root: Path, candidate: str, deploy_dir: Path, cfg: dict | None = None) -> tuple[bool, str]:
+    """Verify every file in `deploy_dir` matches the exact committed bytes of `candidate`."""
+    if not deploy_dir.is_dir() or deploy_dir.is_symlink():
+        return False, f"deployment directory missing or invalid: {deploy_dir}"
+    deploy_cfg = (cfg or {}).get("deploy") if isinstance(cfg, dict) else None
+    asset_map = deploy_cfg.get("asset_map") if isinstance(deploy_cfg, dict) else None
+
+    expected: dict[str, str] = {}
+    if isinstance(asset_map, dict) and asset_map:
+        for dest_rel, src_rel in asset_map.items():
+            blob = subprocess.run(
+                ["git", "show", f"{candidate}:{src_rel}"],
+                cwd=root, capture_output=True,
+            )
+            if blob.returncode != 0:
+                return False, f"configured deploy asset {src_rel} missing in commit {candidate[:12]}"
+            expected[dest_rel] = _sha256_bytes(blob.stdout)
+    else:
+        # Default: every file present in deploy_dir must match the same relative path in candidate.
+        ls = _git(root, "ls-tree", "-r", "--name-only", candidate)
+        if ls.returncode != 0:
+            return False, f"cannot list files in commit {candidate[:12]}"
+        tracked = set(ls.stdout.splitlines())
+        for path in sorted(deploy_dir.rglob("*")):
+            if path.is_symlink():
+                return False, f"symlink not allowed in deployment directory: {path.relative_to(deploy_dir)}"
+            if path.is_file():
+                rel = path.relative_to(deploy_dir).as_posix()
+                if rel not in tracked:
+                    return False, f"unexpected file in deployment directory not in commit {candidate[:12]}: {rel}"
+                blob = subprocess.run(["git", "show", f"{candidate}:{rel}"], cwd=root, capture_output=True)
+                if blob.returncode != 0:
+                    return False, f"cannot read {rel} from commit {candidate[:12]}"
+                expected[rel] = _sha256_bytes(blob.stdout)
+        if not expected:
+            return False, "deployment directory is empty"
+
+    actual: dict[str, str] = {}
+    for path in sorted(deploy_dir.rglob("*")):
+        if path.is_symlink():
+            return False, f"symlink not allowed in deployment directory: {path.relative_to(deploy_dir)}"
+        if path.is_file():
+            rel = path.relative_to(deploy_dir).as_posix()
+            actual[rel] = _sha256_bytes(path.read_bytes())
+
+    missing = sorted(set(expected) - set(actual))
+    if missing:
+        return False, f"missing deployment asset(s): {', '.join(missing[:5])}"
+    extra = sorted(set(actual) - set(expected))
+    if extra:
+        return False, f"unexpected deployment asset(s): {', '.join(extra[:5])}"
+    modified = [rel for rel in sorted(expected) if actual[rel] != expected[rel]]
+    if modified:
+        return False, f"modified deployment asset(s) differ from commit {candidate[:12]}: {', '.join(modified[:5])}"
+    return True, f"verified {len(actual)} deployment asset(s) match {candidate[:12]}"
+
+
+def evaluate(
+    root: Path,
+    *,
+    commit: str | None = None,
+    rev_spec: str | None = None,
+    require_origin_main: bool = False,
+    fetch: bool = True,
+    require_ceo_approval: bool | None = None,
+    approval_file: Path | None = None,
+    deploy_dir: Path | None = None,
+    enforce_guard: bool = False,
+) -> dict:
+    """Run all release eligibility checks fail-closed and return a structured verdict."""
+    checks: dict[str, dict] = {}
+    failures: list[str] = []
+
+    def record(name: str, ok: bool, detail: str) -> bool:
+        checks[name] = {"ok": ok, "detail": detail}
+        if not ok:
+            failures.append(f"{name}: {detail}")
+        return ok
+
+    ok, detail, candidate = _check_clean_and_commit(root, commit)
+    record("clean_commit", ok, detail)
+    if not candidate:
+        return {"eligible": False, "candidate": "", "checks": checks, "failures": failures}
+
+    cfg: dict | None = None
+    if (root / release_version.CONFIG_FILE).is_file():
+        try:
+            cfg, _ = release_version.load_config(root)
+        except release_version.VersionError as exc:
+            record("release_config", False, str(exc))
+
+    ok, detail = _check_manifest(root)
+    record("manifest", ok, detail)
+
+    req_host = list((cfg or {}).get("required_host_checks") or [])
+    ok, detail, _ = _check_readiness(root, candidate, req_host)
+    record("readiness", ok, detail)
+
+    ok, detail = _check_guard_and_adherence(root, rev_spec or candidate, enforce_guard=enforce_guard)
+    record("role_integrity", ok, detail)
+
+    ok, detail, release_ver = _check_version_consistency(root)
+    record("version_consistency", ok, detail)
+
+    need_ceo = require_ceo_approval
+    if need_ceo is None and isinstance(cfg, dict):
+        need_ceo = bool(cfg.get("require_ceo_approval", False))
+    if need_ceo:
+        ok, detail = verify_ceo_approval(root, candidate, release_ver, approval_file)
+        record("ceo_approval", ok, detail)
+
+    if require_origin_main:
+        ok, detail = _check_origin_main(root, candidate, fetch=fetch)
+        record("origin_main", ok, detail)
+
+    if deploy_dir is not None:
+        ok, detail = verify_deploy_dir(root, candidate, deploy_dir, cfg)
+        record("deploy_assets", ok, detail)
+
+    return {
+        "eligible": len(failures) == 0,
+        "candidate": candidate,
+        "release_version": release_ver,
+        "checks": checks,
+        "failures": failures,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", type=Path, default=Path.cwd())
+    ap.add_argument("--commit", default=None, help="Expected candidate commit SHA")
+    ap.add_argument("--rev-spec", default=None, help="Commit range/rev for guard and adherence checks")
+    ap.add_argument("--require-origin-main", action="store_true")
+    ap.add_argument("--no-fetch", action="store_true", help="Do not fetch origin/main before comparing")
+    ap.add_argument("--require-ceo-approval", action="store_true")
+    ap.add_argument("--approval-file", type=Path, default=None)
+    ap.add_argument("--deploy-dir", type=Path, default=None)
+    ap.add_argument("--enforce-guard", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+
+    result = evaluate(
+        args.root.resolve(),
+        commit=args.commit,
+        rev_spec=args.rev_spec,
+        require_origin_main=args.require_origin_main,
+        fetch=not args.no_fetch,
+        require_ceo_approval=True if args.require_ceo_approval else None,
+        approval_file=args.approval_file,
+        deploy_dir=args.deploy_dir,
+        enforce_guard=args.enforce_guard,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        status = "ELIGIBLE" if result["eligible"] else "BLOCKED"
+        print(f"release-eligibility: {status} at {result['candidate'][:12] or 'unknown'}")
+        for name, item in result["checks"].items():
+            mark = "OK" if item["ok"] else "FAIL"
+            print(f"  [{mark}] {name}: {item['detail']}")
+    return 0 if result["eligible"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
