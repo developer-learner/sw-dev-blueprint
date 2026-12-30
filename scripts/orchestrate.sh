@@ -3756,12 +3756,25 @@ fi
 RED_VERDICT_HEAD=""
 while :; do   # D-280: again only when a verdict with waiting rechecks is not green
 while :; do
-  TOPO=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --topo) || die "plan invalidated mid-run"
+  TOPO=""
+  # C7: one validation per scheduling pass. --schedule prints, per task in
+  # topological order, the same fingerprint and depends_on that a --task
+  # query of this unchanged plan prints; nothing in this pass writes the
+  # plan before those values are read, and the next pass validates afresh.
+  SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"
+  # Rows are read in-shell (no associative arrays: the selftests that cut
+  # this loop out also run under macOS's stock Bash 3.2).
+  while IFS=$'\t' read -r _sid _sfp _sdeps; do
+    if [ -n "$_sid" ]; then TOPO="${TOPO:+$TOPO$'\n'}$_sid"; fi
+  done <<< "$SCHEDULE"
 
   # fingerprint check: plan entries changed since a task completed -> redo it
   for id in $TOPO; do
     if [ "$(tstat "$id")" = "done" ]; then
-      fp_now=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint)
+      fp_now=""
+      while IFS=$'\t' read -r _sid _sfp _sdeps; do
+        if [ "$_sid" = "$id" ]; then fp_now=$_sfp; break; fi
+      done <<< "$SCHEDULE"
       fp_then=$(cat "$TASK_STATE/$id.fp" 2>/dev/null || true)
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
@@ -3787,7 +3800,11 @@ while :; do
       fi
     fi
     deps_ok=1
-    for d in $(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field depends_on); do
+    task_deps=""
+    while IFS=$'\t' read -r _sid _sfp _sdeps; do
+      if [ "$_sid" = "$id" ]; then task_deps=$_sdeps; break; fi
+    done <<< "$SCHEDULE"
+    for d in $task_deps; do
       case "$(tstat "$d")" in
         done|deferred) ;;
         escalated|blocked) set_tstat "$id" blocked; deps_ok=0; break ;;
