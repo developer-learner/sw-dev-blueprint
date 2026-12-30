@@ -21,6 +21,22 @@
 
 ## Decisions
 
+## D-335 — 2026-12-30 — Recalibrate D-60 coder sizing for Qwen4-35B-A3B and Muse Glimmer 1.5 30B
+
+**Decision:** Update the D-60 coder-sizing profile encoded in `.opencode/prompts/em-plan.md`, `scripts/orchestrate.sh`, and `docs/TPM-ROLE.md` from the original Qwen3.6-27B limits (~150 lines / at most 2 edits) to:
+- **New files:** target under ~220 lines; do not artificially split a cohesive 150–220 line module into helper files.
+- **Existing-file edits:** up to 3 tightly-related concerns per non-thinking brief (still recut 5–7+ unrelated concerns into sequential milestones or separate modules).
+- **Python `coder_conventions` (`orchestrate.sh`):** keep the existing `PY_CONV_BASE` wording unchanged.
+- **Model profiles (`~/.config/sw-dev-blueprint/model-profiles.toml`):** keep explicit per-model sampling and thinking controls (`Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit` at `temperature=0.6`, `max_output_tokens=24576`, `extra_body={reasoning_effort="none", thinking_budget=0}`; `local/qwen4-35b-a3b` unchanged).
+
+**Reason:** Controlled 34-run isolated recalibration experiments (first-attempt only, reversed passes, unchanged Blueprint gates and `authorship.py` verification) across Qwen4-35B-A3B, Muse Glimmer 1.5 30B, and Nemochonk Nano 95B-A7B established:
+1. **New-file splitting at 150 lines gave zero benefit:** Muse Glimmer scored `6/6` functional tests and `3/6` full `all_ok` on single `180–210L` modules (vs `3/6` tests split); Qwen4 scored `0/6` `all_ok` (`3/6` tests) both ways.
+2. **Concern slicing on large existing files remains critical for non-thinking coders:** On Everything Job 85 `T6` (`app.js`, 699L, 7 concerns, ceiling `41/42`), slicing to 2×3 concerns raised Qwen4 from `0/2` (`38/42`) to `2/2` (`41/42`) in `10–13s`. Muse Glimmer hit `2/2` (`41/42`) unsliced only with bounded thinking (`thinking_budget=4096`, `reasoning_effort="low"`, `~1K` reasoning chars, `~21s`), whereas Qwen4's `think_low` burned `8–16K` reasoning chars and scored `1/2`.
+3. **Existing `PY_CONV_BASE` conventions performed best on Muse Glimmer:** `5/8` `all_ok` and `8/8` functional tests on `base` vs `3/8` `all_ok` and `6/8` tests on relaxed `clean`.
+4. **Muse Glimmer 1.5 30B is the strongest tested local coder:** `14/28 (50.0%)` full `all_ok` and `23/28 (82.1%)` functional tests on Python vs `1/28 (3.6%)` / `12/28 (42.9%)` for Qwen4 and `7/28 (25.0%)` / `16/28 (57.1%)` for Nemochonk Nano (which also scored `0/6` on `app.js` `apply-edit-blocks`).
+
+**Do not suggest:** relaxing existing-file edit sizing to 6–7 concerns without bounded thinking; forcing 150-line splits on cohesive modules; or seating Nemochonk Nano without fixing its SEARCH/REPLACE edit-block adherence.
+
 ## D-334 — 2026-12-29 — The push check cannot reach the repository being pushed
 
 **Decision:** `.githooks/pre-push` clears git's own variables and tests the pushed commit in a repository of its

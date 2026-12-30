@@ -40,6 +40,15 @@
 2. **Six older planted faults do not name the tests that catch them.** Four in `test-verdict.tsv` need `selftest_acceptance_boundaries.py`; the two about an oversized request need `selftest_phase2_instruction_quality.py`. Add a `# Suite:` line to those lists.
 3. **Two more contract fields can be refused for plain names (D-319).** New names in a list beside standing ones count as an edit: `module_boundaries` (test names) and `modules` (exports). `entry_points` was fixed on 2026-12-29. No freeze is known to have been stopped by these two.
 
+### Post-C7 review: per-commit hashing and brittle selftests (2026-12-30)
+**Priority:** P3
+**Why:** Two findings from the C7 cost and complexity review, kept until real milestone timings on the updated Blueprint (C7, nine-worker verdict) show whether they matter.
+**Rough size:** Small (1), Large if done at once (2)
+**Depends on:** Measured milestone timings after PRs #50 and #51; for item 1, the end of the mutation campaign (two `build-guards.tsv` mutants target the `phase-gate.sh` call sites in `orchestrate.sh`).
+
+1. **Frozen-file hashing.** `phase-gate.sh` hashes each frozen file in its own `sha256sum` subprocess, and a task runs it twice: the explicit task gate, then the commit hook's manifest gate on the same files. On Testchat's 125 frozen files each call took 0.71–0.79 s in a 4 vCPU cloud copy; one `sha256sum -c` call over the same files took 8 ms. Testchat job 39 (17 tasks) made 37 gate calls, roughly 20–26 s (estimated from cloud timings; the Mac VM is unmeasured). Consolidate to one hashing call, keep `shasum -a 256` for macOS, keep naming the changed file on failure, and skip the second check right after a passed task gate.
+2. **Selftests tied to `orchestrate.sh` source text.** `orchestrate.sh` carries 38 BEGIN/END extract markers; 18 selftest files read its text and 45 refer to it. C7 needed a fixup (`59b9cb3`) only to keep an extractor's anchor line, and its Bash 3.2 failure surfaced through an extracted harness. When a block is next changed, move it into a sourced helper with a real function boundary instead of extracting it by marker.
+
 ### Everything M3.4–M3.5 builder findings (2026-12-18/19, Everything v92–v116, pin 18f6c674)
 **Priority:** all P1 items (1, 4, 5, 9, 19, 23) are fixed, see Status; P3 for item 28; P2 for the rest
 **Why:** Each one cost Everything one or more failed or wasted freezes.
