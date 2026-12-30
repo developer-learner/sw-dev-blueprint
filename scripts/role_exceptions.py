@@ -250,7 +250,7 @@ def merged_spec(root: Path, sha: str) -> list[str]:
     if len(parents) < 2:
         return []
     apart = [[n for n in git(root, "diff-tree", "-r", "--name-only", "-z", side, sha, "--",
-                             "tests", VERSION.parent.as_posix()).split("\0") if n] for side in parents]
+                             "tests", VERSION.parent.as_posix(), ".swbp-release.json").split("\0") if n] for side in parents]
     return sorted(min(apart, key=len))
 
 

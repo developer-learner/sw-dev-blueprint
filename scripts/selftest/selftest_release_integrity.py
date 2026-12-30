@@ -999,3 +999,139 @@ def test_production_commands_e2e_portable_and_merge_sha(tmp_path: Path, monkeypa
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_two_consecutive_normal_refreezes_preserve_release_config_pin_and_allow_bump(tmp_path: Path):
+    """Regression (Finding 1 & 6): two consecutive normal refreeze.sh runs keep .swbp-release.json
+    hash-pinned in scripts/.approved/frozen-manifest, followed by a clean automated version bump.
+    """
+    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False)
+    # Seed minimal PRD.md / ERD.md so refreeze.sh can execute two real doc refreezes (v237 -> v238 -> v239).
+    (app / "scripts/.approved/PRD.md").write_text("# PRD\nInitial\n", encoding="utf-8")
+    (app / "scripts/.approved/ERD.md").write_text("# ERD\nInitial\n", encoding="utf-8")
+    (app / "scripts/.approved/test-nodeids").write_text("tests/test_release.py::test_release_header\n", encoding="utf-8")
+    existing_gi = (app / ".gitignore").read_text(encoding="utf-8") if (app / ".gitignore").exists() else ""
+    (app / ".gitignore").write_text(existing_gi + "scripts/.approved/incoming/\n", encoding="utf-8")
+    _write_frozen_manifest(app, 237)
+    _git(app, "add", ".gitignore", "scripts/.approved")
+    _git(app, "commit", "-q", "-m", "[refreeze v237] seed docs", "-m", f"Swbp-Role: tpm\nSwbp-Model: test-tpm\nSwbp-Plane: {plane_sha}")
+
+    env = dict(
+        os.environ,
+        SWBP_TPM_MODEL="test-tpm",
+        SWBP_PLANE_SHA=plane_sha,
+        SWBP_PLANE_DIR=str(SCRIPTS.parent),
+        SWBP_PLANE_SNAPSHOT=str(SCRIPTS.parent),
+        SWBP_APP_ROOT=str(app),
+    )
+    for step, label in ((1, "First"), (2, "Second")):
+        stage = tmp_path / f"stage-{step}"
+        stage.mkdir()
+        prev_prd = (app / "scripts/.approved/PRD.md").read_text(encoding="utf-8")
+        (stage / "PRD.md").write_text(f"{prev_prd}\n## Step {step}\n{label} normal refreeze\n", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", str(SCRIPTS / "refreeze.sh"), str(stage), "--auto"],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"refreeze #{step} failed:\n{proc.stdout}\n{proc.stderr}"
+        mf = (app / "scripts/.approved/frozen-manifest").read_text(encoding="utf-8")
+        cfg_sha = hashlib.sha256((app / ".swbp-release.json").read_bytes()).hexdigest()
+        assert f"{cfg_sha}  .swbp-release.json" in mf.splitlines(), f"refreeze #{step} dropped .swbp-release.json from frozen-manifest"
+
+    assert (app / "scripts/.approved/VERSION").read_text(encoding="utf-8").strip() == "239"
+    # Automated version bump MUST succeed right after two consecutive normal refreezes
+    bump = release_version.bump(app)
+    assert bump["from"] == "187" and bump["to"] == "188"
+    ok, reason = release_version.verify_commit(app, bump["commit"])
+    assert ok, reason
+    gate = subprocess.run(["bash", str(SCRIPTS / "phase-gate.sh"), "manifest", "HEAD"], cwd=app, capture_output=True, text=True)
+    assert gate.returncode == 0, gate.stdout + gate.stderr
+
+
+def test_template_cannot_introduce_unrelated_changes(tmp_path: Path):
+    """Regression (Finding 2): regex/template pairs that alter any non-version text or whitespace are rejected."""
+    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False)
+    for bad_tmpl in (
+        'const RELEASE = "{ver}"; evil();',
+        'const RELEASE = "{ver}"; ',
+        'const RELEASE = "{ver}"\n// extra',
+        'const RELEASE = "{ver}" + "{other}"',
+    ):
+        cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+        cfg["targets"][1]["template"] = bad_tmpl
+        (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        _write_frozen_manifest(app, 237)
+        with pytest.raises(release_version.VersionError):
+            release_version.bump(app)
+
+
+def test_rejects_protected_metadata_indirect_and_symlink_paths(tmp_path: Path):
+    """Regression (Finding 3): protected/metadata paths, traversal/indirect paths, and symlink escapes are rejected."""
+    app, _, _ = _build_app_fixture(tmp_path, require_ceo=False)
+    forbidden_paths = [
+        "tests/test_release.py",
+        "scripts/.approved/contracts.json",
+        ".git/config",
+        ".githooks/pre-push",
+        ".github/workflows/ci.yml",
+        ".swbp",
+        ".swbp-release.json",
+        ".pipeline-release-versions.jsonl",
+        "../outside.js",
+        "src/../tests/test_release.py",
+        "src/./static/app.js",
+        "/etc/passwd",
+        "src/static/*.js",
+        "test_root.py",
+    ]
+    for bad_path in forbidden_paths:
+        cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+        cfg["targets"] = [{"file": bad_path, "pattern": r'^(?P<ver>\d+)$', "template": "{ver}"}]
+        (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        _write_frozen_manifest(app, 237)
+        with pytest.raises(release_version.VersionError, match="forbidden|unsafe|indirect|glob|empty"):
+            release_version.load_config(app)
+
+    # Symlink escape inside src/ pointing to a file outside repo
+    outside = tmp_path / "outside.js"
+    outside.write_text('const RELEASE = "187";\n', encoding="utf-8")
+    link = app / "src/static/escape.js"
+    link.symlink_to(outside)
+    cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+    cfg["targets"] = [{"file": "src/static/escape.js", "pattern": r'^const RELEASE = "(?P<ver>\d+)";$', "template": 'const RELEASE = "{ver}";'}]
+    (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    _write_frozen_manifest(app, 237)
+    with pytest.raises(release_version.VersionError, match="symlink"):
+        release_version.inspect_versions(app)
+
+
+def test_unauthorized_release_config_change_blocked_under_default_enforcement(tmp_path: Path):
+    """Regression (Finding 5): altering .swbp-release.json as coder/human is blocked under DEFAULT
+    enforcement settings (without --enforce-guard) by adherence_audit D-40.
+    """
+    app, _, _ = _build_app_fixture(tmp_path, require_ceo=False)
+    base = _git(app, "rev-parse", "HEAD").stdout.strip()
+    (app / "src/static/extra.js").write_text('const EXTRA = "187";\n', encoding="utf-8")
+    _git(app, "add", "src/static/extra.js")
+    _git(app, "commit", "-q", "-m", "[task T2] add extra", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+    after_t2 = _git(app, "rev-parse", "HEAD").stdout.strip()
+
+    # Coder modifies .swbp-release.json AND updates frozen-manifest outside TPM freeze
+    cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+    cfg["targets"].append(
+        {"file": "src/static/extra.js", "pattern": r'^const EXTRA = "(?P<ver>\d+)";$', "template": 'const EXTRA = "{ver}";'}
+    )
+    (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    _write_frozen_manifest(app, 237)
+    _git(app, "add", ".swbp-release.json", "scripts/.approved/frozen-manifest")
+    _git(app, "commit", "-q", "-m", "tamper release config", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+
+    bump = release_version.bump(app)
+    # Default enforcement settings (without --enforce-guard) MUST BLOCK unauthorized .swbp-release.json changes.
+    verdict = release_eligibility.evaluate(app, commit=bump["commit"], rev_spec=f"{after_t2}..{bump['commit']}")
+    assert not verdict["eligible"], verdict
+    assert not verdict["checks"]["role_integrity"]["ok"], verdict["checks"]["role_integrity"]
+    assert "D-40" in verdict["checks"]["role_integrity"]["detail"] or "frozen" in verdict["checks"]["role_integrity"]["detail"] or "FREEZE_ONLY" in verdict["checks"]["role_integrity"]["detail"]

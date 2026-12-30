@@ -119,7 +119,7 @@ def _check_readiness(root: Path, candidate: str, required_checks: list[str]) -> 
     return True, f"readiness sealed at {candidate[:12]}", data
 
 
-def _check_guard_and_adherence(root: Path, rev_spec: str, *, enforce_guard: bool = False) -> tuple[bool, str]:
+def _check_guard_and_adherence(root: Path, rev_spec: str, *, enforce_guard: bool = True) -> tuple[bool, str]:
     cmd = [sys.executable, str(HERE / "check-app-guard.py"), "--rev", rev_spec]
     if enforce_guard:
         cmd.append("--enforce")
@@ -365,7 +365,7 @@ def evaluate(
     require_ceo_approval: bool | None = None,
     approval_file: Path | None = None,
     deploy_dir: Path | None = None,
-    enforce_guard: bool = False,
+    enforce_guard: bool = True,
 ) -> dict:
     """Run all release eligibility checks fail-closed and return a structured verdict."""
     checks: dict[str, dict] = {}

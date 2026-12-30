@@ -179,11 +179,11 @@ class Audit:
         if auto_verified:
             self.facts["automated_versioning"] = auto_verified
         out = self.git("log", "--no-merges", "--format=%h%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f%s",
-                       *self.revs, "--", "tests", APPROVED)
+                       *self.revs, "--", "tests", APPROVED, ".swbp-release.json")
         for line in out.splitlines():
             sha, role, subject = line.split("\x1f")
             if role.strip().lower() not in ("tpm", "pipeline") and not subject.startswith("[refreeze"):
-                files = self.git("show", "--name-only", "--format=", sha, "--", "tests", APPROVED).split()
+                files = self.git("show", "--name-only", "--format=", sha, "--", "tests", APPROVED, ".swbp-release.json").split()
                 yes = all(self.allowed("method", f) for f in files)
                 self.add("approved" if yes else "confirmed", "D-40", "frozen",
                          f"frozen tests or spec changed outside a freeze: {subject[:80]}", sha, "frozen", tuple(files))

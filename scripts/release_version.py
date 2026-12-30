@@ -46,11 +46,57 @@ def git(root: Path, *args: str) -> str:
     return done.stdout
 
 
-def _safe_relpath(root: Path, rel: str, *, allow_missing: bool = False) -> Path:
+PROTECTED_PREFIXES = (
+    "tests/",
+    "scripts/.approved/",
+    ".git/",
+    ".githooks/",
+    ".github/",
+    ".measurement/",
+    ".cache/",
+    ".pipeline-state/",
+    ".swbp-evidence/",
+)
+PROTECTED_EXACT = frozenset({
+    ".swbp",
+    ".swbp-release.json",
+    ".gate-paths",
+    ".gitignore",
+    "conftest.py",
+})
+
+
+def _validate_target_path(rel: str) -> str:
+    """Validate and reject protected, metadata, traversal, or non-portable target paths."""
     if not isinstance(rel, str) or not rel.strip():
         raise VersionError("empty path in release config")
-    if rel.startswith("/") or ".." in Path(rel).parts or any(c in rel for c in "*?["):
+    if rel != rel.strip() or "\x00" in rel or "\\" in rel or rel.startswith("/"):
         raise VersionError(f"unsafe target path: {rel!r}")
+    if any(c in rel for c in "*?[]"):
+        raise VersionError(f"glob characters not allowed in target path: {rel!r}")
+    raw_parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in raw_parts):
+        raise VersionError(f"indirect or traversal path not allowed: {rel!r}")
+    parts = tuple(raw_parts)
+    norm = "/".join(parts)
+    if (
+        norm in PROTECTED_EXACT
+        or norm.startswith(PROTECTED_PREFIXES)
+        or norm.startswith(".pipeline-")
+        or (len(parts) == 1 and (norm.startswith("test_") or norm.endswith("_test.py")))
+    ):
+        raise VersionError(f"protected or metadata path forbidden as release target: {norm!r}")
+    return norm
+
+
+def _safe_relpath(root: Path, rel: str, *, allow_missing: bool = False, target_only: bool = False) -> Path:
+    if target_only:
+        rel = _validate_target_path(rel)
+    else:
+        if not isinstance(rel, str) or not rel.strip():
+            raise VersionError("empty path in release config")
+        if rel.startswith("/") or "\\" in rel or ".." in Path(rel).parts or any(c in rel for c in "*?[]"):
+            raise VersionError(f"unsafe target path: {rel!r}")
     full = root / rel
     # Reject symlinks anywhere along the path inside root.
     cur = root
@@ -58,6 +104,12 @@ def _safe_relpath(root: Path, rel: str, *, allow_missing: bool = False) -> Path:
         cur = cur / part
         if cur.is_symlink():
             raise VersionError(f"symlink not allowed in release target path: {rel}")
+    root_real = root.resolve()
+    full_real = full.resolve()
+    try:
+        full_real.relative_to(root_real)
+    except ValueError as exc:
+        raise VersionError(f"target path escapes repository root: {rel}") from exc
     if not allow_missing and not full.is_file():
         raise VersionError(f"release target file missing: {rel}")
     return full
@@ -125,15 +177,28 @@ def load_config(root: Path, rev: str = "") -> tuple[dict, str]:
     for idx, t in enumerate(targets):
         if not isinstance(t, dict):
             raise VersionError(f"target[{idx}] must be an object")
-        f = t.get("file")
+        f = _validate_target_path(t.get("file", ""))
         pat = t.get("pattern")
         tmpl = t.get("template")
-        if not isinstance(f, str) or not f.strip() or f.startswith("/") or ".." in Path(f).parts:
-            raise VersionError(f"target[{idx}] has invalid file path: {f!r}")
         if not isinstance(pat, str) or "(?P<ver>" not in pat:
             raise VersionError(f"target[{idx}] pattern must include named group (?P<ver>...)")
-        if not isinstance(tmpl, str) or "{ver}" not in tmpl:
-            raise VersionError(f"target[{idx}] template must include '{{ver}}'")
+        if (
+            not isinstance(tmpl, str)
+            or tmpl.count("{ver}") != 1
+            or "\n" in tmpl
+            or "\r" in tmpl
+        ):
+            raise VersionError(
+                f"target[{idx}] template must be a single line containing '{{ver}}' exactly once"
+            )
+        # Ensure template uses no other format fields besides {ver}.
+        try:
+            rendered_probe = tmpl.format(ver="1")
+        except (KeyError, IndexError, ValueError) as exc:
+            raise VersionError(f"target[{idx}] invalid template placeholders: {exc}") from exc
+        if "{" in rendered_probe or "}" in rendered_probe:
+            if tmpl.replace("{ver}", "1") != rendered_probe:
+                raise VersionError(f"target[{idx}] template may only substitute {{ver}}")
         try:
             re.compile(pat, re.M)
         except re.error as exc:
@@ -183,6 +248,12 @@ def _extract_target_match(text: str, target: dict, scheme: str) -> tuple[int, st
         if m:
             ver = m.group("ver")
             parse_version(ver, scheme)
+            # Mathematical proof that template changes ONLY the version value:
+            # rendering template with the matched version MUST equal the original line byte-for-byte.
+            if target["template"].format(ver=ver) != line:
+                raise VersionError(
+                    f"{target['file']}:{idx + 1}: template would alter non-version text on matched line"
+                )
             matches.append((idx, line, ver))
     if not matches:
         raise VersionError(f"{target['file']}: expected release pattern not found ({target['pattern']})")
