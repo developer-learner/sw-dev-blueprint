@@ -3750,18 +3750,19 @@ while :; do
   # query of this unchanged plan prints; nothing in this pass writes the
   # plan before those values are read, and the next pass validates afresh.
   SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"
-  declare -A PLAN_FP=() PLAN_DEPS=()
+  # Rows are read in-shell (no associative arrays: the selftests that cut
+  # this loop out also run under macOS's stock Bash 3.2).
   while IFS=$'\t' read -r _sid _sfp _sdeps; do
-    [ -n "$_sid" ] || continue
-    TOPO+="${TOPO:+$'\n'}$_sid"
-    PLAN_FP[$_sid]=$_sfp
-    PLAN_DEPS[$_sid]=$_sdeps
+    if [ -n "$_sid" ]; then TOPO="${TOPO:+$TOPO$'\n'}$_sid"; fi
   done <<< "$SCHEDULE"
 
   # fingerprint check: plan entries changed since a task completed -> redo it
   for id in $TOPO; do
     if [ "$(tstat "$id")" = "done" ]; then
-      fp_now=${PLAN_FP[$id]}
+      fp_now=""
+      while IFS=$'\t' read -r _sid _sfp _sdeps; do
+        if [ "$_sid" = "$id" ]; then fp_now=$_sfp; break; fi
+      done <<< "$SCHEDULE"
       fp_then=$(cat "$TASK_STATE/$id.fp" 2>/dev/null || true)
       if [ "$fp_now" != "$fp_then" ]; then
         echo "task $id changed in plan — resetting"
@@ -3787,7 +3788,11 @@ while :; do
       fi
     fi
     deps_ok=1
-    for d in ${PLAN_DEPS[$id]}; do
+    task_deps=""
+    while IFS=$'\t' read -r _sid _sfp _sdeps; do
+      if [ "$_sid" = "$id" ]; then task_deps=$_sdeps; break; fi
+    done <<< "$SCHEDULE"
+    for d in $task_deps; do
       case "$(tstat "$d")" in
         done|deferred) ;;
         escalated|blocked) set_tstat "$id" blocked; deps_ok=0; break ;;
