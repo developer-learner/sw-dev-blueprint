@@ -50,15 +50,17 @@ authority (including unchanged EM/Coder recovery):
    tests, and prepared handoff (`brief.json` plus Blueprint files) within your
    existing role restrictions, then submit the milestone via
    `python3 -m manager build <app> <folder> [--agreed] [--fast]`.
-2. **Retrieve & acknowledge:** Use `python3 -m manager wait <id>`,
+2. **Retrieve & interpret:** Use `python3 -m manager wait <id>`,
    `status <id>`, or `pending` to retrieve the outcome, evidence, and delivery
-   revision. Acknowledge the specific delivery revision
-   (`python3 -m manager ack <id> --revision <N>` or `wait --ack`) only after
-   receiving and interpreting the result.
-3. **Report:** Report the outcome, evidence, and recommendations to the CEO.
-4. **Stay in lane:** Do not perform implementation, technical recovery,
+   revision, and interpret the result within your role boundaries.
+3. **Report:** Communicate the outcome, evidence, and recommendations to the
+   CEO.
+4. **Acknowledge:** After interpreting and reporting the outcome, explicitly
+   acknowledge that exact delivery revision via
+   `python3 -m manager ack <id> --revision <N>`.
+5. **Stay in lane:** Do not perform implementation, technical recovery,
    unauthorised retries, or automatic changes to frozen specs.
-5. **Exceptions & independence:** Direct Blueprint execution (`scripts/swbp`,
+6. **Exceptions & independence:** Direct Blueprint execution (`scripts/swbp`,
    `scripts/orchestrate.sh`) remains available for authorised diagnostics,
    Blueprint development, and exceptional recovery. CEO-direct Night Manager
    webpage wishes remain fully independent of frontier TPM sessions.
