@@ -3587,6 +3587,7 @@ note_acceptance() {
   rm -f "$TASK_STATE/$1.smoked"
 }
 accept_deferred() {
+  accept_untested_deferred
   local id file waiting="$DEFERRED" line ids ran
   DEFERRED=""
   for id in $waiting; do
@@ -3650,6 +3651,90 @@ verdict_covers_deferred() {
   local out
   out=$(deferred_field tests) || return 1
   ! grep -Fvxq -f <(printf '%s\n' "${VERDICT_RUN_ARGS[@]}") <<< "$out"
+}
+# accept_untested_deferred — accept any C1b-deferred task in $DEFERRED whose
+# checked digest lives in .untested (leaving .sha256 untouched until pass).
+accept_untested_deferred() {
+  local id file keep="" line ids ran digest
+  for id in $DEFERRED; do
+    if [ ! -f "$TASK_STATE/$id.untested" ]; then
+      keep="$keep $id"
+      continue
+    fi
+    file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
+    digest=$(awk 'NR==1 {print $4}' "$TASK_STATE/$id.untested")
+    [ -n "$digest" ] && [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$digest" ] \
+      || die "task $id output changed during acceptance"
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
+    ids=()
+    while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
+      < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
+    ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
+    printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
+    note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
+    set_tstat "$id" done
+    echo "task $id: PASS"
+    mark "task $id PASS"
+    rm -f "$TASK_STATE/$id.untested" "$TASK_STATE/$id.lastfail" \
+      "$TASK_STATE/$id.lastdiff" "$TASK_STATE/$id.lastsig" "$TASK_STATE/$id.lasthash" \
+      "$TASK_STATE/$id.brief_attempts" "$TASK_STATE/$id.progress"
+    clear_dependent_failures "$id"
+  done
+  DEFERRED="$keep"
+}
+# task_is_final <id> — true when no other task in $TOPO is pending or stale.
+task_is_final() {
+  local other
+  for other in $TOPO; do
+    [ "$other" = "$1" ] && continue
+    [ "$(tstat "$other")" = "pending" ] && return 1
+    if [ -n "${stale_ids:-}" ] && grep -Fxq -- "$other" <<< "$stale_ids"; then
+      return 1
+    fi
+  done
+  return 0
+}
+# final_changed_tests <nodeid...> — print the subset touched by active delta(s).
+# Exits 0 only when at least one mapped test is unchanged (so deferring the
+# unchanged remainder saves work), and fails closed (exit 1) if any delta
+# cannot be read.
+final_changed_tests() {
+  local deltas=()
+  if [ -n "${ACTIVE_DELTA_FILES[*]+x}" ] && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
+    deltas=("${ACTIVE_DELTA_FILES[@]}")
+  elif [ -n "${SWBP_ACTIVE_DELTA_FILES:-}" ]; then
+    read -r -a deltas <<< "$SWBP_ACTIVE_DELTA_FILES"
+  else
+    deltas=("$APPROVED/DELTA-v$FROZEN_V.json")
+  fi
+  python3 - "${#deltas[@]}" "${deltas[@]}" "$@" <<'PYFINAL'
+import json, sys
+def family(node):
+    module, _, name = node.rpartition("::")
+    return module + "::" + name.split("[", 1)[0]
+n = int(sys.argv[1])
+delta_paths, mapped = sys.argv[2:2 + n], sys.argv[2 + n:]
+if not delta_paths or not mapped:
+    sys.exit(1)
+files, names = set(), set()
+for path in delta_paths:
+    try:
+        changed = json.load(open(path))["changed_tests"]
+    except (OSError, ValueError, KeyError):
+        sys.exit(1)
+    if not isinstance(changed, list):
+        sys.exit(1)
+    files.update(c for c in changed if "::" not in c)
+    names.update(family(c) for c in changed if "::" in c)
+hit = [t for t in mapped if family(t) in names or t.split("::")[0] in files]
+if len(hit) >= len(mapped):
+    sys.exit(1)
+for t in hit:
+    print(t)
+PYFINAL
 }
 # END D-280 shared rechecks
 
@@ -3914,6 +3999,21 @@ while :; do
         pass=1; evidence=""; task_catch=""   # run mapped tests first, then report original smoke failure
       fi
     fi
+    final_defer=0
+    all_mapped_count="${#mapped[@]}"
+    if [ "$pass" = "1" ] && [ "$DEFER_RECHECKS" = 1 ] && [ "$recheck" != 1 ] && \
+       [ "$no_edit" != "1" ] && [ -z "$ceiling" ] && [ "${#mapped[@]}" -gt 0 ] && \
+       [ -z "$(find "$ESC_DIR" -name bundle.md 2>/dev/null)" ] && \
+       task_is_final "$id"; then
+      changed_out=""
+      if changed_out=$(final_changed_tests "${mapped[@]}"); then
+        mapped=()
+        while IFS= read -r line; do
+          [ -n "$line" ] && mapped+=("$line")
+        done <<< "$changed_out"
+        final_defer=1
+      fi
+    fi
     if [ "$pass" != "1" ]; then
       :  # lint/module evidence set above; skip tests — the retry re-runs them
     elif [ "${#mapped[@]}" -gt 0 ]; then
@@ -3953,6 +4053,13 @@ while :; do
     after_digest=$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file") \
       || die "cannot verify task output $file"
     [ "$after_digest" = "$checked_digest" ] || die "task $id output changed during acceptance"
+    if [ "$final_defer" = 1 ]; then
+      { untested_stamp "$id" "$file"; printf '%s\n' "${CODER_RECEIPT:-}"; } > "$TASK_STATE/$id.untested"
+      printf '%s\n' "$smoke_ran" > "$TASK_STATE/$id.smoked"
+      DEFERRED="$DEFERRED $id"
+      echo "  changed test(s) pass (${#mapped[@]}/$all_mapped_count); remaining unchanged test(s) run once in the verdict"
+      continue
+    fi
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
     printf '%s\n' "$checked_digest" > "$TASK_STATE/$id.sha256"
     [ "$tests_ran" -gt 0 ] || { [ "${#mapped[@]}" = 0 ] && [ "$smoke_ran" = 1 ]; } \

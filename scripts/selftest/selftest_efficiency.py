@@ -437,8 +437,10 @@ run_tests() {
   echo "RUN $(printf '%s\n' "${ids[@]}" | sed 's/.*::test_//' | tr '\n' ' ')"
   TESTS_RC=0 FAILING="" FAIL_DETAIL=""
   for t in "${ids[@]}"; do
-    name=${t##*::test_}; case $name in app) file=app ;; sw) file=sw ;; *) file=sync-*$name ;; esac
-    if ! grep -q good src/static/$file.js || { [ "$name" = "${FLAKY:-}" ] && [ ! -f .pipeline-state/flaked ]; }; then
+    name=${t##*::test_}; case $name in app) file=app ;; sw*) file=sw ;; *) file=sync-*$name ;; esac
+    if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then
+      TESTS_RC=1; FAILING="${FAILING:+$FAILING|}$t"; FAIL_DETAIL=why
+    elif ! grep -q good src/static/$file.js || { [ "$name" = "${FLAKY:-}" ] && [ ! -f .pipeline-state/flaked ]; }; then
       [ "$name" != "${FLAKY:-}" ] || : > .pipeline-state/flaked
       TESTS_RC=1; FAILING="${FAILING:+$FAILING|}$t"; FAIL_DETAIL=why
     fi
@@ -635,6 +637,231 @@ echo "$TESTS_RC $FAILING $FAIL_DETAIL $LAST_PYTEST_RC $READINESS_TRIES"'''
     assert r.stdout.splitlines()[-2:] == ["red", "0 keep keep 0 1"], (r.stdout, r.stderr)
     calls = (tmp_path / "calls").read_text()
     assert calls.count("\n") == 1 and calls.rstrip().endswith("src/a.py src/b.py")
+
+
+# --- C1b: final edited task runs changed tests immediately, carried once ----
+
+def _setup_final_edited(repo):
+    """v231/v232 shape: final task T4 (sw.js) is edited and owns both a delta-
+    changed test (test_sw_new) and an unchanged carried test (test_sw)."""
+    changed_id = "tests/test_sw.py::test_sw_new"
+    carried_id = "tests/test_sw.py::test_sw"
+    (repo / "tests/test_sw.py").write_text("def test_sw():\n    pass\n\ndef test_sw_new():\n    pass\n")
+    approved = repo / "scripts/.approved"
+    ids = [line for line in (approved / "test-nodeids").read_text().splitlines() if line.strip()]
+    ids.append(changed_id)
+    (approved / "test-nodeids").write_text("\n".join(sorted(ids)) + "\n")
+    delta = json.loads((approved / "DELTA-v2.json").read_text())
+    delta["changed_files"] = [CLIENT, SW]
+    delta["changed_tests"] = [delta["changed_tests"][0], changed_id]
+    (approved / "DELTA-v2.json").write_text(json.dumps(delta))
+    plan = json.loads((repo / "tasks/plan.json").read_text())
+    for t in plan["tasks"]:
+        if t["id"] == "T4":
+            t["tests"] = [carried_id, changed_id]
+    (repo / "tasks/plan.json").write_text(json.dumps(plan))
+    commit(repo, "final edited task with changed + carried tests")
+    state = repo / ".pipeline-state/tasks"
+    (state / "T4.status").write_text("pending\n")
+    for ext in ("recheck", "sha256", "accepted", "fp", "untested"):
+        (state / f"T4.{ext}").unlink(missing_ok=True)
+
+
+def test_c1b_final_edited_task_runs_changed_then_carried_once_in_verdict(milestone):
+    """v231 shape: final edited task runs only its changed test per-task, then
+    verifies its carried unchanged test once inside the full verdict."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+    accepted = json.loads((milestone / ".pipeline-state/tasks/T4.accepted").read_text())
+    assert accepted["how"] == "ran" and accepted["tests"] == 2
+    assert not (milestone / ".pipeline-state/tasks/T4.untested").exists()
+
+
+def test_c1b_final_edited_task_changed_test_fails_fast_before_verdict(milestone):
+    """A broken changed test on the final edited task fails immediately without
+    running the full suite, and retries normally."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1", BAD_TEST="sw_new")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_final_edited_task_carried_failure_in_verdict_routes_to_coder_retry(milestone):
+    """When attempt 1 passes its changed test but breaks a carried test in the
+    verdict, recheck_alone routes to T4's normal coder retry — not SPEC DRIFT."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="1", BAD_TEST="sw")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+        "sw sw_new",
+        "CODER T4", "sw sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_final_edited_task_preserves_strike_limit_on_persistent_carried_failure(milestone):
+    """A persistent carried failure after a fast-fail strike 1 still hits
+    MAX_TASK_STRIKES=2 and escalates instead of granting extra retries."""
+    _setup_final_edited(milestone)
+    script = HARNESS.replace(
+        'if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then',
+        'if { [ "$name" = "sw_new" ] && ! grep -q "good 2" src/static/$file.js; } || [ "$name" = "sw" ]; then',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 2 and "ESCALATED" in r.stdout
+    assert r.stdout.count("CODER T4") == 2 and "T4" not in done(milestone)
+
+
+def test_c1b_final_edited_task_unrelated_verdict_failure_does_not_recode(milestone):
+    """When the verdict fails on an unrelated test/flake while T4 is deferred,
+    T4 passes recheck_alone without a second coder call and preserves the red verdict."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    (state / "T1.status").write_text("done\n")
+    (state / "T1.recheck").unlink(missing_ok=True)
+    fp = subprocess.check_output([sys.executable, str(SCRIPTS / "validate-plan.py"),
+                                  "--task", "T1", "--field", "fingerprint"], cwd=milestone, text=True)
+    (state / "T1.fp").write_text(fp)
+    out = build(milestone, FULL="1", FLAKY="app")
+    assert runs(out) == [
+        "keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+        "sw sw_new",
+    ]
+    assert out.count("CODER T4") == 1
+    assert "END rc=1 failing=tests/test_app.py::test_app" in out
+
+
+def test_c1b_final_edited_task_survives_interrupted_verdict_without_recoding(milestone):
+    """If killed during the verdict after C1b deferral, T4 stays pending with
+    .untested (and WITHOUT overwriting .sha256) so resume verifies the committed
+    edit instead of calling the coder again."""
+    _setup_final_edited(milestone)
+    script = HARNESS.replace('check_budget() { :; }',
+                             'check_budget() { [ "$1" != "feature verdict" ] || exit 9; }')
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"})
+    state = milestone / ".pipeline-state/tasks"
+    assert r.returncode == 9 and (state / "T4.status").read_text() == "pending\n"
+    assert (state / "T4.untested").exists() and not (state / "T4.sha256").exists()
+    out = build(milestone, FULL="1")
+    assert "CODER T4" not in out and "END rc=0" in out
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_missing_or_all_changed_delta_fails_closed_to_full_acceptance(milestone):
+    """An unreadable delta fails closed in final_changed_tests, and when every
+    mapped test is changed nothing is deferred."""
+    _setup_final_edited(milestone)
+    fn = _extract_shell_function(ORCHESTRATE, "final_changed_tests")
+    r = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fn}\n"
+                        "SWBP_ACTIVE_DELTA_FILES=scripts/.approved/NO-SUCH.json "
+                        "final_changed_tests tests/test_sw.py::test_sw"],
+                       cwd=milestone, capture_output=True, text=True)
+    assert r.returncode != 0
+    delta_path = milestone / "scripts/.approved/DELTA-v2.json"
+    delta = json.loads(delta_path.read_text())
+    delta["changed_tests"].append("tests/test_sw.py::test_sw")
+    delta_path.write_text(json.dumps(delta))
+    commit(milestone, "all T4 tests changed")
+    out = build(milestone, FULL="1")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out
+
+
+def test_c1b_scoped_verdict_defers_and_routes_carried_failure_safely(milestone):
+    """Under a scoped verdict (FULL=0), VERDICT_IDS covers every mapped test:
+    C1b runs carried tests once when green and routes carried failures to coder retry."""
+    _setup_final_edited(milestone)
+    out = build(milestone, FULL="0")
+    assert runs(out) == [
+        "app keystore", "CODER T3", "client",
+        "CODER T4", "sw_new",
+        "app client keystore sw sw_new",
+    ]
+    assert "END rc=0" in out and done(milestone) == {"T1", "T2", "T3", "T4"}
+    state = milestone / ".pipeline-state/tasks"
+    (state / "T4.status").write_text("pending\n")
+    for ext in ("recheck", "sha256", "accepted", "fp", "untested"):
+        (state / f"T4.{ext}").unlink(missing_ok=True)
+    out_red = build(milestone, FULL="0", BAD_TEST="sw")
+    assert runs(out_red)[-4:] == ["app client keystore sw sw_new", "sw sw_new", "CODER T4", "sw sw_new"] or (
+        "CODER T4" in out_red and "END rc=0" in out_red and out_red.count("CODER T4") == 2
+    )
+    assert done(milestone) == {"T1", "T2", "T3", "T4"}
+
+
+def test_c1b_escalation_preserves_prior_sha256_for_restore_rejected(milestone):
+    """Regression: C1b must NOT overwrite prior .sha256 before acceptance, so
+    completion-ledger.py restore-rejected can roll back a C1b task that fails a
+    carried test in the verdict and escalates."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    v1_digest = subprocess.check_output([sys.executable, str(SCRIPTS / "completion-ledger.py"),
+                                         "digest", "--output", SW], cwd=milestone, text=True).strip()
+    (state / "T4.sha256").write_text(v1_digest + "\n")
+    script = HARNESS.replace(
+        'swbp_commit() { git add -- "$3"; git commit -qm "$2"; }',
+        'swbp_commit() { git add -- "$3"; git commit -qm "$(printf \'%s\\n\\nSwbp-Role: coder\\nSwbp-Task: %s\' "$2" "$id")"; }',
+    ).replace(
+        'fail_attempt() { set_counter "$1" strikes $(( $(counter "$1" strikes) + 1 )); set_counter "$1" attempts $(( $(counter "$1" attempts) + 1 )); }',
+        'fail_attempt() { set_counter "$1" strikes $(( $(counter "$1" strikes) + 1 )); set_counter "$1" attempts $(( $(counter "$1" attempts) + 1 )); '
+        'python3 "$COMPLETION_LEDGER_TOOL" digest --output "$5" > "$TASK_STATE/$1.lasthash"; }',
+    ).replace(
+        'if [ -n "${BAD_TEST:-}" ] && [ "$name" = "$BAD_TEST" ] && ! grep -q "good 2" src/static/$file.js; then',
+        'if [ "$name" = "sw" ]; then',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 2 and "ESCALATED" in r.stdout, (r.stdout, r.stderr)
+    assert (state / "T4.sha256").read_text().strip() == v1_digest
+    rest = subprocess.run([sys.executable, str(SCRIPTS / "completion-ledger.py"), "restore-rejected",
+                           "--plan", "tasks/plan.json", "--task-state", ".pipeline-state/tasks",
+                           "--output", "T4"], cwd=milestone, capture_output=True, text=True)
+    assert rest.returncode == 0 and rest.stdout.strip() == SW, (rest.stdout, rest.stderr)
+    assert (milestone / SW).read_text() == "good\n"
+
+
+def test_c1b_rejects_file_mutated_before_verdict_accept_without_touching_sha256(milestone):
+    """If the C1b-deferred file mutates on disk before accept_deferred, it dies
+    fail-closed without overwriting the prior .sha256."""
+    _setup_final_edited(milestone)
+    state = milestone / ".pipeline-state/tasks"
+    v1_digest = subprocess.check_output([sys.executable, str(SCRIPTS / "completion-ledger.py"),
+                                         "digest", "--output", SW], cwd=milestone, text=True).strip()
+    (state / "T4.sha256").write_text(v1_digest + "\n")
+    script = HARNESS.replace(
+        'LAST_PYTEST_RC=$TESTS_RC;',
+        f'if [ "${{#ids[@]}}" = 5 ]; then echo "tampered" > {SW}; fi; LAST_PYTEST_RC=$TESTS_RC;',
+    )
+    r = subprocess.run(["bash", "-c", script], cwd=milestone, capture_output=True, text=True,
+                       env={**os.environ, "PLANE_DIR": str(SCRIPTS.parent), "FULL": "1",
+                            "SWBP_ACTIVE_DELTA_FILES": "scripts/.approved/DELTA-v2.json"}, timeout=60)
+    assert r.returncode == 5 and "output changed during acceptance" in r.stdout
+    assert (state / "T4.sha256").read_text().strip() == v1_digest
 
 
 def test_the_verdict_must_have_run_the_waiting_tests():
