@@ -11536,6 +11536,236 @@ def test_synthesize_plan_chain_dag_and_edge_dedupe(synth_repo):
     assert t2["depends_on"] == ["T1"]
 
 
+# --- C2a: mechanical acceptance-only synthesis for explicit no_edit_files ----
+
+def _setup_c2a_no_edit(repo, *, include_smoke=True, create_file=True,
+                       no_edit_files=("src/a.py",),
+                       delta_changed_files=("src/b.py",),
+                       contract_changed_files=None,
+                       changed_tests=("tests/test_b.py::test_two",),
+                       changed_contract_ids=("route-items",),
+                       dag="- `src/a.py` depends on nothing\n- `src/b.py` depends on `src/a.py`",
+                       brief_a=None, brief_b=SYNTH_BRIEF_B):
+    approved = repo / "scripts" / ".approved"
+    contracts = dict(SYNTH_CONTRACTS, no_edit_files=list(no_edit_files))
+    if include_smoke:
+        contracts["smoke_checks"] = {"src/a.py": "true"}
+    if contract_changed_files is not None:
+        contracts["changed_files"] = list(contract_changed_files)
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (approved / "ERD-DELTA.md").write_text(
+        _synth_erd(brief_a=brief_a, brief_b=brief_b, dag=dag))
+    if create_file:
+        (repo / "src").mkdir(exist_ok=True)
+        (repo / "src" / "a.py").write_text("VALUE = 1\n")
+    _write_delta(
+        repo,
+        changed_files=delta_changed_files,
+        changed_tests=changed_tests,
+        changed_contract_ids=changed_contract_ids,
+    )
+
+
+def test_c2a_synthesizes_acceptance_only_task_for_explicit_no_edit_file(synth_repo):
+    """Everything v231 shape: existing frozen no_edit file with no verbatim
+    brief gets a deterministic minimal acceptance-only task and passes validate()."""
+    _setup_c2a_no_edit(synth_repo)
+    r1 = run_synthesize(synth_repo, "delta.json")
+    r2 = run_synthesize(synth_repo, "delta.json")
+    assert r1.returncode == 0, r1.stderr
+    assert r1.stdout == r2.stdout
+    plan = json.loads(r1.stdout)
+    assert [t["id"] for t in plan["tasks"]] == ["T1", "T2"]
+    t1, t2 = plan["tasks"]
+    assert t1["file"] == "src/a.py" and t2["file"] == "src/b.py"
+    assert t1["depends_on"] == [] and t2["depends_on"] == ["T1"]
+    assert t1["contracts"] == [] and t2["contracts"] == ["route-items"]
+    assert t1["tests"] == [] and t2["tests"] == ["tests/test_b.py::test_two"]
+    assert t1["brief"] == (
+        "No edits permitted for src/a.py (explicitly frozen as unchanged); "
+        "run acceptance checks only."
+    )
+    assert "`" not in t1["brief"] and "src/b.py" not in t1["brief"]
+    assert t2["brief"] == SYNTH_BRIEF_B
+    # Full validate-plan.py gate accepts the synthesized plan.
+    approved = synth_repo / "scripts" / ".approved"
+    (approved / "test-nodeids").write_text("tests/test_b.py::test_two\n")
+    (approved / "DELTA-v7.json").write_text((synth_repo / "delta.json").read_text())
+    (synth_repo / "tests").mkdir(exist_ok=True)
+    (synth_repo / "tests" / "test_b.py").write_text("def test_two():\n    pass\n")
+    (synth_repo / "tasks").mkdir(exist_ok=True)
+    (synth_repo / "tasks" / "plan.json").write_text(r1.stdout)
+    v = subprocess.run([sys.executable, str(VALIDATE_PLAN)],
+                       cwd=synth_repo, capture_output=True, text=True)
+    assert v.returncode == 0, v.stderr
+
+
+def test_c2a_preserves_supplied_ids_and_allocates_missing_without_collision(synth_repo):
+    """Supplied task IDs stay verbatim; missing IDs allocate lowest unused T<n>."""
+    approved = synth_repo / "scripts" / ".approved"
+    contracts = dict(
+        SYNTH_CONTRACTS,
+        files=["src/a.py", "src/b.py", "src/c.py"],
+        no_edit_files=["src/b.py"],
+        smoke_checks={"src/b.py": "true"},
+    )
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (synth_repo / "src").mkdir(exist_ok=True)
+    (synth_repo / "src" / "b.py").write_text("VALUE = 1\n")
+    erd = "\n".join([
+        "# ERD-DELTA", "",
+        "## Coder briefs (verbatim)", "",
+        "### T1 — src/a.py (module a)", SYNTH_BRIEF_A, "",
+        "### T2 — src/c.py (module c)", "Implement module c.", "",
+        "## Dependencies", "",
+        "- `src/a.py` depends on nothing",
+        "- `src/b.py` depends on `src/a.py`",
+        "- `src/c.py` depends on `src/b.py`", "",
+        "## Test-to-file mapping", "",
+        "`tests/test_a.py::test_one` -> `src/a.py`",
+        "`tests/test_c.py::test_three` -> `src/c.py`", "",
+    ])
+    (approved / "ERD-DELTA.md").write_text(erd)
+    _write_delta(
+        synth_repo,
+        changed_files=("src/a.py", "src/c.py"),
+        changed_tests=("tests/test_a.py::test_one", "tests/test_c.py::test_three"),
+        changed_contract_ids=("src.a",),
+    )
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    by_file = {t["file"]: t for t in json.loads(r.stdout)["tasks"]}
+    assert by_file["src/a.py"]["id"] == "T1"
+    assert by_file["src/b.py"]["id"] == "T3"
+    assert by_file["src/c.py"]["id"] == "T2"
+    assert by_file["src/b.py"]["depends_on"] == ["T1"]
+    assert by_file["src/c.py"]["depends_on"] == ["T3"]
+
+
+def test_c2a_existing_complete_plan_remains_unchanged(synth_repo):
+    """When a no_edit file already carries a verbatim brief, keep it verbatim."""
+    _setup_c2a_no_edit(synth_repo, brief_a=SYNTH_BRIEF_A)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    t1, t2 = json.loads(r.stdout)["tasks"]
+    assert t1["brief"] == SYNTH_BRIEF_A
+    assert t2["brief"] == SYNTH_BRIEF_B
+
+
+def test_c2a_refuses_multi_delta_range(synth_repo):
+    """C2a applies to a single active delta only."""
+    _setup_c2a_no_edit(synth_repo)
+    approved = synth_repo / "scripts" / ".approved"
+    erd = (approved / "ERD-DELTA.md").read_text()
+    (approved / "ERD-DELTA-v6.md").write_text(erd)
+    (approved / "ERD-DELTA-v7.md").write_text(erd)
+    _write_delta(synth_repo, "DELTA-v6.json", changed_files=("src/b.py",),
+                 changed_tests=("tests/test_b.py::test_two",),
+                 changed_contract_ids=("route-items",))
+    _write_delta(synth_repo, "DELTA-v7.json", changed_files=(),
+                 changed_tests=(), changed_contract_ids=())
+    r = run_synthesize(synth_repo, "DELTA-v6.json", "DELTA-v7.json")
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr
+
+
+def test_c2a_refuses_repair_synthesis(synth_repo):
+    """Repair synthesis (--repair) is excluded from C2a."""
+    _setup_c2a_no_edit(synth_repo)
+    prior = {
+        "version": 1, "erd_version": 6,
+        "tasks": [
+            {"id": "T1", "file": "src/a.py", "depends_on": [],
+             "brief": "old", "contracts": [], "tests": []},
+            {"id": "T2", "file": "src/b.py", "depends_on": ["T1"],
+             "brief": "old", "contracts": [], "tests": ["tests/test_b.py::test_two"]},
+        ],
+    }
+    scope = {"carried": [prior["tasks"][0]], "map_nodeids": ["tests/test_b.py::test_two"]}
+    (synth_repo / "prior.json").write_text(json.dumps(prior))
+    (synth_repo / "scope.json").write_text(json.dumps(scope))
+    r = subprocess.run(
+        [sys.executable, str(VALIDATE_PLAN), "--synthesize-plan",
+         "--repair", "prior.json", "scope.json", "delta.json"],
+        cwd=synth_repo, capture_output=True, text=True,
+    )
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr
+
+
+@pytest.mark.parametrize("overrides", [
+    {"delta_changed_files": ("src/a.py", "src/b.py")},
+    {"contract_changed_files": ("src/a.py", "src/b.py")},
+    {"no_edit_files": ()},
+    {"create_file": False},
+])
+def test_c2a_refuses_ineligible_file_conditions(synth_repo, overrides):
+    """Refuse if file is in changed_files, not in no_edit_files, or absent on disk."""
+    _setup_c2a_no_edit(synth_repo, **overrides)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no verbatim coder brief" in r.stderr and "src/a.py" in r.stderr
+
+
+def test_c2a_refuses_unchanged_file_owning_changed_contract(synth_repo):
+    """A changed contract pinned to the unbriefed no_edit file is contradictory."""
+    _setup_c2a_no_edit(synth_repo, changed_contract_ids=("src.a", "route-items"))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "own changed contract" in r.stderr and "src/a.py" in r.stderr
+
+
+@pytest.mark.parametrize("dag,expected", [
+    ("- `src/a.py` depends on nothing\n- `src/a.py` depends on `src/b.py`", "conflicting DAG"),
+    ("Task order: T1 -> T2\n- `src/b.py` depends on `src/a.py`", "ambiguous Task order"),
+    ("- `src/a.py` depends on src/b.py\n- `src/b.py` depends on `src/a.py`", "ambiguous dependency"),
+])
+def test_c2a_refuses_ambiguous_or_conflicting_dag(synth_repo, dag, expected):
+    """Conflicting, unplaced, or unparsed DAG statements must be refused."""
+    _setup_c2a_no_edit(synth_repo, dag=dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert expected in r.stderr
+
+
+def test_c2a_refuses_omitted_unchanged_file_in_multi_file_dag(synth_repo):
+    """An unbriefed no_edit file omitted from a multi-file DAG is refused."""
+    approved = synth_repo / "scripts" / ".approved"
+    contracts = dict(
+        SYNTH_CONTRACTS,
+        files=["src/a.py", "src/b.py", "src/c.py"],
+        no_edit_files=["src/c.py"],
+        smoke_checks={"src/c.py": "true"},
+    )
+    (approved / "contracts.json").write_text(json.dumps(contracts))
+    (synth_repo / "src").mkdir(exist_ok=True)
+    (synth_repo / "src" / "c.py").write_text("VALUE = 1\n")
+    (approved / "ERD-DELTA.md").write_text(
+        _synth_erd(dag="`src/b.py` depends on `src/a.py`"))
+    _write_delta(synth_repo)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no unambiguous DAG placement" in r.stderr and "src/c.py" in r.stderr
+
+
+def test_c2a_acceptance_signal_required_and_owned_test_sufficient(synth_repo):
+    """Refuse when neither smoke_check nor owned milestone test exists; allow
+    when an existing pinned test provides acceptance without a smoke_check."""
+    _setup_c2a_no_edit(synth_repo, include_smoke=False)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1
+    assert "no existing acceptance signal" in r.stderr and "src/a.py" in r.stderr
+    _setup_c2a_no_edit(
+        synth_repo,
+        include_smoke=False,
+        changed_tests=("tests/test_a.py::test_one", "tests/test_b.py::test_two"),
+    )
+    r_ok = run_synthesize(synth_repo, "delta.json")
+    assert r_ok.returncode == 0, r_ok.stderr
+    t1 = json.loads(r_ok.stdout)["tasks"][0]
+    assert t1["file"] == "src/a.py" and t1["tests"] == ["tests/test_a.py::test_one"]
+
+
 # --- D-261: an over-long verbatim brief halts, never falls back to the EM ---
 # Everything v92: a 2591-char TPM brief passed the freeze; the synthesized plan
 # failed the plan gate and the EM fallback paraphrased every brief.

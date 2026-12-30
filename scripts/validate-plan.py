@@ -3265,6 +3265,61 @@ def preview_ownership(delta, contracts, current, version, body, runtime_only=Fal
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
 
 
+_DAG_NO_DEPS_RE = re.compile(
+    r"`([^`\n]+)`\s+depends on\s+(?:nothing|none)[ \t]*(?:[.;)]|$)",
+    re.I | re.M)
+_DAG_UNPARSED_DEPS_RE = re.compile(
+    r"`([^`\n]+)`\s+depends\s+on\s+(?!`)(?!(?:nothing|none)[ \t]*(?:[.;)]|$))",
+    re.I | re.M)
+
+
+def _acceptance_only_brief(file_path: str) -> str:
+    """Deterministic minimal brief for an explicitly frozen unchanged file
+    (C2a): never carries forward obsolete implementation instructions and never
+    manufactures dependencies, contracts, tests or acceptance criteria."""
+    return (
+        f"No edits permitted for {file_path} (explicitly frozen as unchanged); "
+        "run acceptance checks only."
+    )
+
+
+def _unchanged_no_brief_ineligible(
+    missing: list[str],
+    paths: list[Path],
+    deltas: list[dict],
+    contracts: dict,
+    repair_inputs,
+) -> list[str]:
+    """Return missing-brief files NOT eligible for C2a mechanical
+    acceptance-only synthesis. Fail-closed on any missing, malformed or
+    out-of-scope input."""
+    if repair_inputs is not None or len(paths) != 1 or len(deltas) != 1:
+        return list(missing)
+    no_edit = contracts.get("no_edit_files", [])
+    contract_files = contracts.get("files", [])
+    delta_changed = deltas[0].get("changed_files")
+    contract_changed = contracts.get("changed_files", [])
+    if (not isinstance(no_edit, list) or not all(isinstance(x, str) for x in no_edit)
+            or not isinstance(contract_files, list)
+            or not all(isinstance(x, str) for x in contract_files)
+            or not isinstance(delta_changed, list)
+            or not all(isinstance(x, str) for x in delta_changed)
+            or (contract_changed is not None and (
+                not isinstance(contract_changed, list)
+                or not all(isinstance(x, str) for x in contract_changed)))):
+        return list(missing)
+    no_edit_set = set(no_edit)
+    contract_files_set = set(contract_files)
+    changed_set = set(delta_changed) | set(contract_changed or ())
+    return [
+        f for f in missing
+        if f not in no_edit_set
+        or f not in contract_files_set
+        or f in changed_set
+        or not (Path(f).is_file() and not Path(f).is_symlink())
+    ]
+
+
 def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
     complete decomposition — a verbatim coder brief for EVERY inventory file,
@@ -3335,15 +3390,41 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
             print(f"PLAN GATE FAIL: --synthesize-plan: {m}", file=sys.stderr)
         sys.exit(BRIEF_TOO_LONG_RC)
     missing = [f for f in files if f not in briefs]
+    auto_no_edit: set[str] = set()
     if missing:
-        fail(["--synthesize-plan: no verbatim coder brief for "
-              f"{len(missing)} inventory file(s): {sorted(missing)} — TPM "
-              "briefs for every file are the mechanical-lane precondition; "
-              "the EM must emit the full plan"])
-    ids = [briefs[f][0] for f in files]
-    if len(set(ids)) != len(ids):
-        ids = [f"T{i}" for i in range(1, len(files) + 1)]
-    task_ids = dict(zip(files, ids))
+        ineligible = _unchanged_no_brief_ineligible(
+            missing, paths, deltas, contracts, repair_inputs,
+        )
+        if ineligible:
+            fail(["--synthesize-plan: no verbatim coder brief for "
+                  f"{len(ineligible)} inventory file(s): {sorted(ineligible)} — TPM "
+                  "briefs for every file are the mechanical-lane precondition; "
+                  "the EM must emit the full plan"])
+        auto_no_edit = set(missing)
+    if auto_no_edit:
+        supplied_ids = [briefs[f][0] for f in files if f in briefs]
+        if len(set(supplied_ids)) != len(supplied_ids):
+            fail(["--synthesize-plan: duplicate task id(s) across supplied "
+                  "verbatim briefs — cannot allocate missing task ids "
+                  "unambiguously"])
+        used_ids = set(supplied_ids)
+        task_ids = {}
+        next_num = 1
+        for f in files:
+            if f in briefs:
+                task_ids[f] = briefs[f][0]
+            else:
+                while f"T{next_num}" in used_ids:
+                    next_num += 1
+                tid = f"T{next_num}"
+                task_ids[f] = tid
+                used_ids.add(tid)
+                next_num += 1
+    else:
+        ids = [briefs[f][0] for f in files]
+        if len(set(ids)) != len(ids):
+            ids = [f"T{i}" for i in range(1, len(files) + 1)]
+        task_ids = dict(zip(files, ids))
     if repair_inputs:
         prior = _load_plan_lenient(repair_inputs[0])
         scope = load_json(Path(repair_inputs[1]), "subtree scope")
@@ -3363,12 +3444,25 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
                 task_ids[file] = next(fresh)
 
     edges = {}
+    unplaced = []
+    no_deps = set()
+    unparsed_deps = set()
     for _, body in erd_texts:
         local_briefs = _parse_brief_blocks(body)
-        for file_path, deps_for_file in _parse_delta_dag(
-            body, local_briefs,
-        ).items():
+        local_edges, local_unplaced, _ = _read_delta_dag(body, local_briefs)
+        for file_path, deps_for_file in local_edges.items():
             edges.setdefault(file_path, []).extend(deps_for_file)
+        unplaced.extend(local_unplaced)
+        if auto_no_edit:
+            preamble, sections = _top_sections(body)
+            non_brief_text = "\n".join(
+                [preamble, *(sec_body for heading, sec_body in sections
+                             if heading != "Coder briefs (verbatim)")]
+            )
+            no_deps.update(
+                m.group(1) for m in _DAG_NO_DEPS_RE.finditer(non_brief_text))
+            unparsed_deps.update(
+                m.group(1) for m in _DAG_UNPARSED_DEPS_RE.finditer(non_brief_text))
     unknown = sorted(set(edges) - set(files))
     if unknown:
         fail(["--synthesize-plan: DAG prose references non-inventory file(s) "
@@ -3383,6 +3477,28 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
               "`<file> depends on <file>` line and no Task-order chain) — "
               "dependencies are semantic, never assumed empty; the EM must "
               "emit the full plan"])
+    if auto_no_edit:
+        if unplaced:
+            fail(["--synthesize-plan: ambiguous Task order step(s) "
+                  f"{sorted(set(unplaced))} cannot be resolved to inventory "
+                  "files"])
+        ambiguous_prose = sorted(auto_no_edit & unparsed_deps)
+        if ambiguous_prose:
+            fail(["--synthesize-plan: ambiguous dependency statement for "
+                  f"unchanged file(s) {ambiguous_prose} in ERD-DELTA"])
+        conflicting_dag = sorted(
+            f for f in auto_no_edit if f in no_deps and edges.get(f))
+        if conflicting_dag:
+            fail(["--synthesize-plan: conflicting DAG statements for "
+                  f"unchanged file(s) {conflicting_dag} (both `depends on "
+                  "nothing` and explicit dependencies)"])
+        if len(files) > 1:
+            placed = set(edges) | targets | (no_deps & set(files))
+            omitted_dag = sorted(f for f in auto_no_edit if f not in placed)
+            if omitted_dag:
+                fail(["--synthesize-plan: unchanged file(s) "
+                      f"{omitted_dag} have no unambiguous DAG placement in "
+                      "ERD-DELTA"])
     deps = {f: sorted({task_ids[d] for d in edges.get(f, [])}) for f in files}
     for f in files:
         if task_ids[f] in deps[f]:
@@ -3400,17 +3516,44 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
         changed_contracts |= set(d.get("changed_contract_ids", []))
     cpins = contract_file_pins(contracts)
 
+    if auto_no_edit:
+        changed_owned = sorted(
+            f for f in auto_no_edit
+            if any(cpins.get(c) == f for c in changed_contracts))
+        if changed_owned:
+            fail(["--synthesize-plan: unchanged file(s) "
+                  f"{changed_owned} own changed contract(s) in this delta — "
+                  "cannot synthesize acceptance-only task without a brief"])
+        smoke_checks = contracts.get("smoke_checks", {})
+        if smoke_checks is not None and not isinstance(smoke_checks, dict):
+            fail(["--synthesize-plan: invalid contracts.smoke_checks — "
+                  "cannot verify acceptance signal for unchanged file(s)"])
+        smoke_map = smoke_checks if isinstance(smoke_checks, dict) else {}
+        no_acceptance = sorted(
+            f for f in auto_no_edit
+            if not any(owner == f for owner in ownership.values())
+            and not (isinstance(smoke_map.get(f), str)
+                     and smoke_map[f].strip()))
+        if no_acceptance:
+            fail(["--synthesize-plan: no existing acceptance signal (no owned "
+                  "milestone tests and no frozen smoke_check) for unchanged "
+                  f"file(s) {no_acceptance}"])
+
     tasks = []
     for f in files:
+        brief = (_acceptance_only_brief(f) if f in auto_no_edit
+                 else briefs[f][1])
         tasks.append({
             "id": task_ids[f],
             "file": f,
             "depends_on": deps[f],
-            "brief": briefs[f][1],
+            "brief": brief,
             "contracts": sorted(c for c in changed_contracts
                                 if cpins.get(c) == f),
             "tests": sorted(n for n, owner in ownership.items() if owner == f),
         })
+    if auto_no_edit and toposort(tasks) is None:
+        fail(["--synthesize-plan: dependency cycle detected in ERD-DELTA DAG"])
     version = 1
     if repair_inputs:
         carried_files = {t["file"] for t in scope["carried"]}
