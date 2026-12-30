@@ -48,9 +48,15 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from refreeze_delta import _test_spans, function_changes  # noqa: E402
+
 URL_VERBS = {"get", "post", "stream", "request", "urlopen"}
 HTTP_MARKERS = ("httpx", "requests", "urllib")
 AC_ID = re.compile(r"\bAC-\d+\b")
+_PASSIVE_REPLACED_RE = re.compile(
+    r"\b(?:superseded|replaced)\s+by\b[^;.\n)]*", re.I)
+_ACTIVE_REPLACES_RE = re.compile(r"\b(?:supersedes|replaces)\b", re.I)
 
 
 def _is_http_module(node: ast.expr) -> bool:
@@ -219,6 +225,191 @@ def _carried_citations(
     return findings
 
 
+# --- C2b (advisory): existing tests referencing superseded ACs ---------------
+
+
+def _section_body(text: str, heading: str) -> str:
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    nxt = re.search(r"^##\s+", rest, re.M)
+    return (rest[:nxt.start()] if nxt else rest).strip()
+
+
+def _superseded_entries(section: str) -> list[str]:
+    """Split a Superseded acceptance criteria section into bullet/entry strings."""
+    entries: list[str] = []
+    current: list[str] = []
+    for raw in section.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            if current:
+                entries.append(" ".join(current))
+                current = []
+            continue
+        if re.match(r"^(?:[-*•]|\d+[.)])\s+", stripped) or (
+            not raw[:1].isspace() and AC_ID.match(stripped)
+        ):
+            if current:
+                entries.append(" ".join(current))
+            current = [stripped]
+        elif current:
+            current.append(stripped)
+        else:
+            current = [stripped]
+    if current:
+        entries.append(" ".join(current))
+    return entries
+
+
+def _superseded_ac_ids(staging: Path, approved: Path | None = None) -> set[str]:
+    """AC IDs explicitly superseded in staging/ERD-DELTA.md's
+    '## Superseded acceptance criteria' section. Supports multiple AC IDs on
+    one line and excludes replacement ACs."""
+    erd_delta = staging / "ERD-DELTA.md"
+    if not erd_delta.is_file():
+        return set()
+    text = erd_delta.read_text(encoding="utf-8", errors="replace")
+    section = _section_body(text, "Superseded acceptance criteria")
+    if not section or re.match(r"^(?:[-*•]\s*)?none\b", section, re.I):
+        return set()
+    superseded: set[str] = set()
+    for entry in _superseded_entries(section):
+        if re.match(r"^(?:[-*•]\s*)?none\b", entry, re.I):
+            continue
+        if _PASSIVE_REPLACED_RE.search(entry):
+            superseded.update(
+                AC_ID.findall(_PASSIVE_REPLACED_RE.sub("", entry)))
+        else:
+            active = _ACTIVE_REPLACES_RE.search(entry)
+            if active:
+                superseded.update(AC_ID.findall(entry[active.end():]))
+            else:
+                superseded.update(AC_ID.findall(entry))
+    if approved is not None and superseded:
+        changed_sec = _section_body(text, "Changed acceptance criteria")
+        known: set[str] = set()
+        for rel in ("PRD.md", "ERD.md"):
+            p = approved / rel
+            if p.is_file():
+                known.update(AC_ID.findall(p.read_text(encoding="utf-8", errors="replace")))
+        if known:
+            superseded -= set(AC_ID.findall(changed_sec)) - known
+    return superseded
+
+
+def _leading_comment_start(lines: list[str], start_lineno: int) -> int:
+    """Walk upward from 1-based *start_lineno* through contiguous same-indent `#` lines."""
+    idx = start_lineno - 1
+    if idx <= 0 or idx >= len(lines):
+        return start_lineno
+    line = lines[idx]
+    ws = line[:len(line) - len(line.lstrip())]
+    prefix = ws + "#"
+    while idx > 0 and lines[idx - 1].startswith(prefix):
+        idx -= 1
+    return idx + 1
+
+
+def _class_header_acs(lines: list[str], cls: ast.ClassDef) -> set[str]:
+    """AC IDs in comments directly above *cls* or in *cls*'s docstring."""
+    start = min((d.lineno for d in cls.decorator_list), default=cls.lineno)
+    comment_start = _leading_comment_start(lines, start)
+    chunks = list(lines[comment_start - 1:start - 1])
+    if (cls.body and isinstance(cls.body[0], ast.Expr)
+            and isinstance(cls.body[0].value, ast.Constant)
+            and isinstance(cls.body[0].value.value, str)):
+        chunks.append(cls.body[0].value.value)
+    return set(AC_ID.findall("\n".join(chunks)))
+
+
+def _function_ac_refs(source: str, tree: ast.Module) -> dict[str, set[str]]:
+    """{node-id suffix: referenced AC IDs} for every test function in *tree*,
+    including contiguous same-indent leading comments and enclosing Test* class headers."""
+    lines = source.splitlines()
+    spans = _test_spans(tree)
+    class_acs: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            class_acs[node.name] = _class_header_acs(lines, node)
+    refs: dict[str, set[str]] = {}
+    for suffix, (start, end) in spans.items():
+        comment_start = _leading_comment_start(lines, start)
+        block = "\n".join(lines[comment_start - 1:end])
+        found = set(AC_ID.findall(block))
+        parts = suffix.split("::")
+        if len(parts) == 3:
+            found |= class_acs.get(parts[1], set())
+        refs[suffix] = found
+    return refs
+
+
+def _superseded_advisories(
+    staging: Path, approved: Path | None, repo_tests: Path
+) -> list[str]:
+    """Advisory-only discovery of existing test functions referencing AC IDs
+    explicitly superseded in staging/ERD-DELTA.md. Includes unchanged functions
+    inside partially modified test files, and excludes tests rewritten or removed."""
+    superseded = _superseded_ac_ids(staging, approved)
+    if not superseded or not repo_tests.is_dir():
+        return []
+    removed: set[str] = set()
+    removed_path = staging / "REMOVED"
+    if removed_path.is_file():
+        for line in removed_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                removed.add(s)
+    staged_root = staging / "tests"
+    advisories: list[str] = []
+    for py in sorted(repo_tests.rglob("*.py")):
+        rel_sub = py.relative_to(repo_tests)
+        rel = f"tests/{rel_sub.as_posix()}"
+        if rel in removed:
+            continue
+        old_src = py.read_text(encoding="utf-8", errors="replace")
+        try:
+            old_tree = ast.parse(old_src, filename=rel)
+        except SyntaxError:
+            continue
+        old_refs = _function_ac_refs(old_src, old_tree)
+        if not any(acs & superseded for acs in old_refs.values()):
+            continue
+        staged_file = staged_root / rel_sub
+        rewritten: set[str] = set()
+        new_refs: dict[str, set[str]] | None = None
+        if staged_file.is_file():
+            new_src = staged_file.read_text(encoding="utf-8", errors="replace")
+            if new_src != old_src:
+                try:
+                    new_tree = ast.parse(new_src, filename=rel)
+                except SyntaxError:
+                    new_tree = None
+                if new_tree is not None:
+                    new_refs = _function_ac_refs(new_src, new_tree)
+                    rewritten, _ = function_changes(rel, old_src, new_src)
+        for suffix in sorted(old_refs):
+            nodeid = f"{rel}{suffix}"
+            if nodeid in removed or nodeid in rewritten:
+                continue
+            if new_refs is not None:
+                if suffix not in new_refs:
+                    continue
+                hits = new_refs[suffix] & superseded
+            else:
+                hits = old_refs[suffix] & superseded
+            if not hits:
+                continue
+            func_name = suffix.lstrip(":")
+            for ac in sorted(hits, key=lambda x: int(x.split("-")[1])):
+                advisories.append(
+                    f"{ac} is superseded in ERD-DELTA.md — review existing "
+                    f"test {rel}::{func_name}"
+                )
+    return advisories
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tests-dir", required=True)
@@ -244,6 +435,14 @@ def main() -> int:
         )
     for finding in findings:
         print(f"S6 {finding}", file=sys.stderr)
+    if args.staging and args.repo_tests:
+        advisories = _superseded_advisories(
+            Path(args.staging),
+            Path(args.approved) if args.approved else None,
+            Path(args.repo_tests),
+        )
+        for advisory in advisories:
+            print(f"WARNING (S6 advisory): {advisory}", file=sys.stderr)
     return 0 if not findings else 1
 
 

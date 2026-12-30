@@ -12032,6 +12032,177 @@ def test_test_direction_carried_cites_only_known_ac_passes(tmp_path):
     assert r.returncode == 0, r.stderr
 
 
+# --- C2b: advisory discovery of tests referencing superseded ACs -------------
+
+_V234_STORE_FROG_BASE = (
+    "# AC-70\n"
+    "def test_frog_quota_error_keeps_previous_state():\n"
+    "    assert ['kept'] == ['kept']\n"
+    "\n\n"
+    "# AC-71\n"
+    "def test_the_box_has_a_dotted_edge_and_shows_its_frog():\n"
+    "    out = ['dashed', 'rgb(93, 111, 147)', 'visible']\n"
+    "    assert out == ['dashed', 'rgb(93, 111, 147)', 'visible']\n"
+)
+
+
+def _c2b_fixture(tmp_path, *, superseded_section, repo_files, staged_files=None,
+                 removed_lines=(), changed_section="- AC-462: New pond pen box.\n",
+                 prd_acs=("AC-70", "AC-71", "AC-72", "AC-73")):
+    approved = tmp_path / "approved"
+    staging = tmp_path / "staging"
+    repo_tests = tmp_path / "repo-tests"
+    for d in (approved, staging, repo_tests):
+        d.mkdir(parents=True)
+    (approved / "PRD.md").write_text(
+        "\n".join(f"- {ac}: Existing requirement." for ac in prd_acs) + "\n")
+    (staging / "ERD-DELTA.md").write_text(
+        "# ERD-DELTA\n\n"
+        "## Changed acceptance criteria\n\n"
+        f"{changed_section}\n"
+        "## Superseded acceptance criteria\n\n"
+        f"{superseded_section}\n\n"
+        "## Changed files\n\n- `src/static/base.css`\n"
+    )
+    for rel, content in repo_files.items():
+        p = repo_tests / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content)
+    if staged_files:
+        for rel, content in staged_files.items():
+            p = staging / "tests" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+    if removed_lines:
+        (staging / "REMOVED").write_text("\n".join(removed_lines) + "\n")
+    return staging, approved, repo_tests
+
+
+def test_c2b_v234_superseded_ac71_unchanged_function_in_partial_file(tmp_path):
+    """Everything v234 regression: test_store_frog.py is partially modified,
+    leaving # AC-71 test_the_box_has_a_dotted_edge_and_shows_its_frog unchanged.
+    C2b surfaces an advisory naming AC-71, file, and function without blocking."""
+    staged_frog = _V234_STORE_FROG_BASE.replace(
+        "assert ['kept'] == ['kept']", "assert ['kept', 'safe'] == ['kept', 'safe']"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path,
+        superseded_section="- AC-71: dotted box edge is superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": staged_frog},
+    )
+    r = _run_test_direction(staging, approved, repo_tests)
+    assert r.returncode == 0, r.stderr
+    assert (
+        "WARNING (S6 advisory): AC-71 is superseded in ERD-DELTA.md — review "
+        "existing test tests/test_store_frog.py::"
+        "test_the_box_has_a_dotted_edge_and_shows_its_frog"
+    ) in r.stderr
+    assert "test_frog_quota_error_keeps_previous_state" not in r.stderr
+    assert "AC-462" not in r.stderr
+    # Advisory only: files remain untouched.
+    assert (repo_tests / "test_store_frog.py").read_text() == _V234_STORE_FROG_BASE
+    assert (staging / "tests" / "test_store_frog.py").read_text() == staged_frog
+
+
+def test_c2b_excludes_rewritten_removed_function_and_removed_file(tmp_path):
+    """Tests rewritten in staged copy, removed from staged copy, or listed in
+    staging/REMOVED are excluded from superseded-AC advisories."""
+    # 1. Rewritten executable body (even if # AC-71 comment remains)
+    rewritten_frog = _V234_STORE_FROG_BASE.replace(
+        "'dashed'", "'solid'"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "rewritten",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": rewritten_frog},
+    )
+    r1 = _run_test_direction(staging, approved, repo_tests)
+    assert r1.returncode == 0 and "WARNING (S6 advisory):" not in r1.stderr
+
+    # 2. Function removed from staged copy
+    removed_fn_frog = (
+        "# AC-70\n"
+        "def test_frog_quota_error_keeps_previous_state():\n"
+        "    assert ['kept'] == ['kept']\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "removed_fn",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        staged_files={"test_store_frog.py": removed_fn_frog},
+    )
+    r2 = _run_test_direction(staging, approved, repo_tests)
+    assert r2.returncode == 0 and "WARNING (S6 advisory):" not in r2.stderr
+
+    # 3. Entire test file listed in staging/REMOVED
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "removed_file",
+        superseded_section="- AC-71: superseded by AC-462.",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+        removed_lines=("tests/test_store_frog.py",),
+    )
+    r3 = _run_test_direction(staging, approved, repo_tests)
+    assert r3.returncode == 0 and "WARNING (S6 advisory):" not in r3.stderr
+
+
+def test_c2b_multiple_superseded_acs_on_one_line_and_test_forms(tmp_path):
+    """Multiple superseded AC IDs on one line are all discovered across
+    decorated functions, docstrings, and Test* class methods."""
+    multi_src = (
+        "# AC-71\n"
+        "@mark\n"
+        "def test_decorated():\n"
+        "    assert True\n\n"
+        "def test_docstring():\n"
+        '    """Covers AC-72."""\n'
+        "    assert True\n\n"
+        "# AC-73\n"
+        "class TestPondBox:\n"
+        "    def test_method(self):\n"
+        "        assert True\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path,
+        superseded_section="- AC-71, AC-72 and AC-73 are superseded by AC-462.",
+        repo_files={"test_multi.py": multi_src},
+    )
+    r = _run_test_direction(staging, approved, repo_tests)
+    assert r.returncode == 0, r.stderr
+    assert "AC-71 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::test_decorated" in r.stderr
+    assert "AC-72 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::test_docstring" in r.stderr
+    assert "AC-73 is superseded in ERD-DELTA.md — review existing test tests/test_multi.py::TestPondBox::test_method" in r.stderr
+    assert "AC-462" not in r.stderr
+
+
+def test_c2b_none_section_silent_and_blocking_exit_preserved(tmp_path):
+    """'None.' in Superseded section emits nothing; blocking S6 violations
+    still exit 1 even when an advisory is also emitted."""
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "none_case",
+        superseded_section="None. (AC-71 is unchanged here.)",
+        repo_files={"test_store_frog.py": _V234_STORE_FROG_BASE},
+    )
+    r_none = _run_test_direction(staging, approved, repo_tests)
+    assert r_none.returncode == 0 and "WARNING (S6 advisory):" not in r_none.stderr
+
+    # Blocking violation (carried test cites new AC-462) + advisory (AC-71)
+    carried_and_superseded = (
+        _V234_STORE_FROG_BASE
+        + "\ndef test_cites_new():\n    assert 'AC-462' in SPEC\n"
+    )
+    staging, approved, repo_tests = _c2b_fixture(
+        tmp_path / "blocking_case",
+        superseded_section="- AC-71 is superseded by AC-462.",
+        repo_files={"test_store_frog.py": carried_and_superseded},
+    )
+    r_block = _run_test_direction(staging, approved, repo_tests)
+    assert r_block.returncode == 1
+    assert "S6 " in r_block.stderr and "AC-462" in r_block.stderr
+    assert "WARNING (S6 advisory): AC-71" in r_block.stderr
+
+
 def test_flake_ledger_rejects_nonpositive_spec_version(tmp_path):
     r = _run_flake_ledger(tmp_path, "record", "--spec-version", "0",
                           "--nodeid", "tests/test_x.py::test_y",
