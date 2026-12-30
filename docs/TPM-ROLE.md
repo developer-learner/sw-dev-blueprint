@@ -283,6 +283,16 @@ This is what moved up the ladder and why the role exists at frontier tier:
   external without its capture. This exists because testchat M5 froze green
   against an imagined LM Studio API (`/v1/models` + OpenAI shapes) and an
   imagined thinking-token format — the suite passed and the app didn't work.
+  **A file format another program writes is an external too (D-336):** an
+  e-book, an email file, a spreadsheet, a PDF, a photo's metadata. Declare it
+  the same way, with one real sample as the capture: a public-domain file or
+  one the operator makes with the real program, never the CEO's own data.
+  Give at least one test that reads that sample and checks what a person would
+  see. Made-up fixtures may add cases; they never replace the sample. A binary
+  sample travels as text: stage `captures/<name>.b64` (`base64` of the file)
+  and have the test decode it. Testchat v169 froze green on MOBI fixtures
+  built by its own tests, read the book header with the wrong layout, and
+  needed v171 to correct it.
 - **Tests** (`tests/*.py`, INV-1). Write them before implementation. Derive
   assertions only from the PRD and contracts. Observe only the locked surface.
   Limit app imports to `contracts.entry_points` and routes to
