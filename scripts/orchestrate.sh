@@ -46,6 +46,7 @@ die() { DIE_MESSAGE="$*"; echo "FAIL: $*" >&2; exit 1; }
 # set by plane_entry_guard below — snapshot root inside a snapshot, and also
 # under DRYRUN so a dry-run continuation can never build "/scripts/..." paths.
 PLANE_DIR=""
+unset RUN_TESTS_INITIAL_FULL_VERDICT
 
 # --- D-168: pinned-plane immutable snapshot (BEGIN extract markers) ----------
 # Ruling 2026-08-22: pinned ref = authority · immutable snapshot = execution.
@@ -2499,13 +2500,24 @@ PYMYPYHASH
   local maxfail_args=() maxfail="${RUN_TESTS_MAXFAIL:-0}"
   case "$maxfail" in ''|*[!0-9]*) die "RUN_TESTS_MAXFAIL must be a non-negative integer, got '$maxfail'" ;; esac
   [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
+  local test_workers="${SWBP_TEST_WORKERS:-1}"
+  case "$test_workers" in [1-9]) ;; *) die "SWBP_TEST_WORKERS must be a positive integer from 1 to 9, got '$test_workers'" ;; esac
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
   # D-278: -p swbp_hung_test stops the run at a hung test and names it.
   # D-324: -p swbp_compare shows both values of a failed comparison.
   local pytest_err=""
-  pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test -p swbp_compare --rootdir=. --json-report \
-    --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" 2>&1 >/dev/null) || pytest_rc=$?
+  if [ "${RUN_TESTS_INITIAL_FULL_VERDICT:-0}" = "1" ] \
+     && [ "$test_workers" -gt 1 ] \
+     && [ "${RUN_TESTS_TYPES_ONLY:-0}" != "1" ] \
+     && [ "$maxfail" -eq 0 ] \
+     && [ "${#test_args[@]}" -eq 1 ] && [ "${test_args[0]}" = "tests/" ]; then
+    mark "tests parallel initial full verdict (workers=$test_workers)"
+    pytest_err=$(python3 "$PLANE_DIR/scripts/parallel-tests.py" --plane "$PLANE_DIR" --workers "$test_workers" 2>&1 >/dev/null) || pytest_rc=$?
+  else
+    pytest_err=$("$PLANE_DIR/scripts/sandbox-run.sh" --rw .cache -- pytest -p no:cacheprovider -p swbp_page_errors -p swbp_hung_test -p swbp_compare --rootdir=. --json-report \
+      --json-report-file=.cache/test-report.json ${maxfail_args[@]+"${maxfail_args[@]}"} "${test_args[@]}" 2>&1 >/dev/null) || pytest_rc=$?
+  fi
   LAST_PYTEST_RC=$pytest_rc
   # D-299: pytest itself exits 0 to 5; these three mean it never started. 137
   # (killed: time or memory) may be the generated code, so it stays "no verdict".
@@ -4283,7 +4295,7 @@ WHOLE_SUITE=0
 if [ "$FULL_SUITE_CHECK" = "1" ]; then
   readiness_begin full
   echo "=== Full frozen suite (on-demand regression check, D-112) ==="
-  run_tests
+  RUN_TESTS_INITIAL_FULL_VERDICT=1 run_tests
 else
   VERDICT_IDS=()
   while IFS= read -r _vid; do
@@ -4331,7 +4343,7 @@ print('\n'.join(ids))")
   if [ "$DEP_LOOKUP" = "uncertain" ]; then
     readiness_begin fallback
     echo "=== Verdict: full frozen suite (dependent lookup uncertain, D-191) ==="
-    run_tests
+    RUN_TESTS_INITIAL_FULL_VERDICT=1 run_tests
   elif [ "${#VERDICT_IDS[@]}" -gt 0 ] || [ "${#DEP_IDS[@]}" -gt 0 ]; then
     readiness_begin scoped
     echo "=== Verdict: ${#VERDICT_IDS[@]} delta-mapped + ${#DEP_IDS[@]} dependent test(s) (D-112) ==="
@@ -4358,7 +4370,7 @@ PYWHOLE
     printf '%s\n' ${DEP_IDS[@]+"${DEP_IDS[@]}"} > "${STATE_DIR:-.pipeline-state}/skip-tolerated"
     export SWBP_SKIP_TOLERATED_FILE="${STATE_DIR:-.pipeline-state}/skip-tolerated"
     VERDICT_SKIP_TOLERATED="$SWBP_SKIP_TOLERATED_FILE"
-    run_tests ${VERDICT_RUN_ARGS[@]+"${VERDICT_RUN_ARGS[@]}"}
+    RUN_TESTS_INITIAL_FULL_VERDICT="$WHOLE_SUITE" run_tests ${VERDICT_RUN_ARGS[@]+"${VERDICT_RUN_ARGS[@]}"}
     unset SWBP_SKIP_TOLERATED_FILE
   else
     readiness_begin scoped
