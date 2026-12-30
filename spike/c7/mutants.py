@@ -13,7 +13,7 @@ M = {
     '  SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"',
     '  if [ -z "${SCHEDULE:-}" ]; then SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"; fi'),
  "M5 done task read against its deps": ("scripts/orchestrate.sh",
-    '      fp_now=${PLAN_FP[$id]}\n', '      fp_now=${PLAN_DEPS[$id]}\n'),
+    'then fp_now=$_sfp; break; fi', 'then fp_now=$_sdeps; break; fi'),
  "M6 schedule in file order, not topological": ("scripts/validate-plan.py",
     "        for tid in order:\n            task = by_id[tid]\n",
     "        for task in plan['tasks']:\n            tid = task['id']\n"),

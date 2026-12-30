@@ -1,10 +1,10 @@
 # C7 measurement evidence (review only, not for merge)
 
 Scripts that produced the C7 before/after numbers. They need two Blueprint
-checkouts (baseline `0f9126c` and the change `c7/scheduler-plan-view`) and a
+checkouts (baseline: latest `main`, or `0f9126c` for the original numbers; change: `c7/scheduler-plan-view`) and a
 Nightshift checkout at `f27bfc7` for the workload.
 
-    git worktree add /tmp/bp-base 0f9126c
+    git worktree add /tmp/bp-base origin/main   # or 0f9126c
     git worktree add /tmp/bp-new  origin/c7/scheduler-plan-view
     python3 spike/c7/make_workload.py NIGHTSHIFT /tmp/tc /tmp/bp-base   # prints "plan ok"
     python3 spike/c7/equiv_schedule.py /tmp/bp-base /tmp/bp-new /tmp/tc  # 11 plan cases, all SAME
