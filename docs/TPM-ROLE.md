@@ -260,12 +260,12 @@ This is what moved up the ladder and why the role exists at frontier tier:
   imagined thinking-token format — the suite passed and the app didn't work.
 - **Tests** (`tests/*.py`, INV-1). Write them before implementation. Derive
   assertions only from the PRD and contracts. Observe only the locked surface.
-  Import app code only from `contracts.entry_points` and call only routes in
+  Limit app imports to `contracts.entry_points` and routes to
   `contracts.routes` (INV-4, `scripts/check-test-surface.py`).
 - **Independent setup (D-318).** Tests must pass alone and in any order.
-  Read available frozen fixture and helper bodies. Reuse their storage keys,
-  data shapes and navigation. If unavailable, use documented interfaces.
-  Verify the starting state before asserting new behavior.
+  Read available frozen setup code. Use fixtures and import shared helpers
+  without copying them. Preserve storage keys, data shapes and navigation.
+  Use only locked contracts for new setup. Verify the initial state first.
 - **UI behavior is tested in the browser, through locked testids (D-58).**
   When a milestone has user-visible behavior, you author Playwright-for-
   Python tests as ordinary members of the frozen suite, and you lock the DOM
