@@ -1188,9 +1188,12 @@ def departure(row: dict) -> str:
             + (f" Your words: \"{row['approved']}\"" if row["approved"] else ""))
 
 
-def closing_report(a: dict, late: list[dict]) -> str:
+def closing_report(a: dict, late: list[dict], repairs: list[dict] | None = None) -> str:
     """The milestone for the CEO, from its assessment (D-322). `late` holds the
     exceptions as recorded now, since a breach may be found afterwards.
+    `repairs` holds the hand commits to the build lane between the previous
+    success and this milestone's first freeze (D-211, shown here by D-337);
+    None when there is no previous success or no freeze to measure from.
     Files, attempts and tasks are named as such; what is unknown says so."""
     def many(n: int, one: str) -> str:
         return f"{n} {one}{'' if n == 1 else 's'}"
@@ -1239,6 +1242,18 @@ def closing_report(a: dict, late: list[dict]) -> str:
     out.append("  older tests: " + (f"not run properly: {full['legacy_run_problem']}" if full["legacy_run_problem"]
                                     else "not run in this build" if full["legacy_regressions"] is None
                                     else f"{len(full['legacy_regressions'])} newly failing"))
+    out += ["", "Code changed by hand after the last finished milestone (D-337)"]
+    if repairs is None:
+        out.append("  not known: no earlier finished milestone to count from")
+    elif not repairs:
+        out.append("  none")
+    else:
+        out.append(f"  {many(len(repairs), 'commit')} changed the build lane outside the pipeline. "
+                   "Fixes among them are faults the earlier milestone shipped green; "
+                   "features built directly are listed too")
+        out += [f"    {row['sha']} {row['subject'][:100]}" for row in repairs[:10]]
+        if len(repairs) > 10:
+            out.append(f"    and {len(repairs) - 10} more")
     out += ["", "Departures from the method"]
     departures = []
     for kind, names, what in (("direct-change", direct, "code written outside the coder"),
@@ -1271,7 +1286,17 @@ def closing_text(root: Path, assessment: dict) -> tuple[str, list[dict]]:
     first = previous_spec(root, str(assessment.get("milestone_sha") or "")) or 0
     since = [row for row in exceptions_of(root, first, int(spec) if spec.isdigit() else None)
              if row["found_late"] and row not in saved]
-    return closing_report(assessment, saved + since), since
+    return closing_report(assessment, saved + since, post_success_repairs(root, str(assessment.get("milestone_sha") or ""))), since
+
+
+def post_success_repairs(root: Path, milestone: str) -> list[dict] | None:
+    """The commits `post_success_fixes` counts (D-211), with their subjects (D-337)."""
+    if not milestone:
+        return None
+    prev, start = milestone_window(root, milestone)
+    if not prev or not start:
+        return None
+    return hand_commit_details(root, f"{start}^", *own_revs(root, milestone)[1:])
 
 
 def recorded_text(root: Path, spec: str, sha: str) -> str:

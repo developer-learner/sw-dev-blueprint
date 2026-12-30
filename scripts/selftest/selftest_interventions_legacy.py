@@ -519,3 +519,45 @@ def test_assessment_em_validity_vs_resolution_and_unknown_metrics(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def _metrics_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("metrics_report_d337", METRICS)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(SCRIPTS))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_closing_report_lists_the_hand_repairs_after_the_last_success(history):
+    """D-337: the commits post_success_fixes counts are named in the closing
+    report, so a fault shipped green shows without anyone labelling it."""
+    root, v1 = history
+    m = _metrics_module()
+    tip = git(root, "rev-parse", "HEAD")
+    repairs = m.post_success_repairs(root, tip)
+    assert [r["subject"] for r in repairs] == ["fix what v1 shipped"]   # docs and mid-run edits excluded
+    assert m.post_success_repairs(root, v1) is None                       # nothing to count from
+    assert m.post_success_repairs(root, "") is None
+
+
+def test_closing_report_says_none_unknown_or_names_each_commit():
+    m = _metrics_module()
+    kind = {"files": 0, "first_attempt_accepted": 0, "rate": None}
+    a = {"feature": "v2", "milestone": "abc", "roles": {},
+         "coding": {"files": [], "by_model": {"m": {"independent": dict(kind)}}},
+         "first_attempt_acceptance": {"tasks_total": 1, "first_attempt_passed": 1},
+         "runs": {"total": 0, "stopped": 0, "stops": []},
+         "acceptance_checks": {"tasks": None},
+         "escaped_task_defects": {"accepted_verdict_flakes": 0},
+         "full_suite_only_regressions": {"legacy_run_problem": None, "legacy_regressions": None},
+         "exceptions": [], "duration": {"minutes_from_first_freeze": None, "minutes_building": None},
+         "model_usage": []}
+    assert "not known: no earlier finished milestone" in m.closing_report(a, [])
+    assert "Code changed by hand after the last finished milestone (D-337)\n  none\n" in m.closing_report(a, [], [])
+    many = [{"sha": f"a{i}", "subject": f"fix {i}", "role": "untagged"} for i in range(12)]
+    text = m.closing_report(a, [], many)
+    assert "12 commits changed the build lane outside the pipeline" in text
+    assert "    a0 fix 0" in text and "    a9 fix 9" in text and "a10 fix 10" not in text
+    assert "and 2 more" in text
