@@ -1201,3 +1201,43 @@ def test_c1a_smoke_container_stop_does_not_write_recheck_stamp(milestone):
     state = milestone / ".pipeline-state/tasks"
     assert r.returncode == 5 and "machine fault" in r.stdout
     assert not (state / "T4.recheck").exists() and not (state / "T4.sha256").exists()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_deferred_history_needs_actual_passing_evidence(milestone, monkeypatch, edited):
+    """A green status without T4's test record must preserve its repair history."""
+    if edited:
+        _setup_final_edited(milestone)
+    else:
+        _reset_no_edit(milestone, "T4")
+    history = milestone / ".pipeline-state/repair-history.json"
+    prior = {SW: {"tests/test_sw.py::test_sw": {"versions": [1]}}}
+    history.write_text(json.dumps(prior))
+    script = HARNESS.replace("repair_history() { :; }", _extract_shell_function(ORCHESTRATE, "repair_history"))
+    script = script.replace("for i in sys.argv[1:]]", 'for i in sys.argv[1:] if not i.endswith("::test_sw")]')
+    monkeypatch.setitem(build.__globals__, "HARNESS", script)
+    out = build(milestone, rc=5, FULL="1", NO_EDIT_FILES="" if edited else SW)
+    assert "task T4 has no proof" in out and "T4" not in done(milestone)
+    assert json.loads(history.read_text()) == prior
+
+
+def test_deferral_considers_each_active_freeze(tmp_path):
+    """The middle freeze changes one test family. Missing evidence disallows deferral."""
+    paths = [tmp_path / f"DELTA-v{i}.json" for i in (1, 2, 3)]
+    for index, path in enumerate(paths):
+        path.write_text(json.dumps({"changed_tests": ["t.py::test_a[x]"] if index == 1 else []}))
+    env = {**os.environ, "SWBP_ACTIVE_DELTA_FILES": "".join(f"{p}\n" for p in paths)}
+    funcs = "\n".join(_extract_shell_function(ORCHESTRATE, name)
+                      for name in ("recheck_can_wait", "final_changed_tests"))
+    script = f"""set -euo pipefail
+{funcs}
+APPROVED="$PWD" FROZEN_V=3 DEFER_RECHECKS=1 ceiling="" strikes=0
+mapped=('t.py::test_a' 't.py::test_b')
+if recheck_can_wait; then exit 9; fi
+final_changed_tests "${{mapped[@]}}"
+"""
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout == "t.py::test_a\n", result
+    paths[1].unlink()
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stdout, result

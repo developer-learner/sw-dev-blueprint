@@ -3551,18 +3551,23 @@ no_editable_tasks_left() {
   done
   return 0
 }
-# recheck_can_wait <id> — the tests this freeze changed are expected to fail
-# until the file is recoded, so they never wait for the others.
+# Changed tests from any active freeze must run before deferral (D-113).
 recheck_can_wait() {
   [ "$DEFER_RECHECKS" = 1 ] && [ -z "$ceiling" ] && [ "${#mapped[@]}" -gt 0 ] && [ "$strikes" = 0 ] || return 1
-  python3 - "$APPROVED/DELTA-v$FROZEN_V.json" "${mapped[@]}" <<'PYWAIT'
+  python3 - "${SWBP_ACTIVE_DELTA_FILES:-$APPROVED/DELTA-v$FROZEN_V.json}" "${mapped[@]}" <<'PYWAIT'
 import json, sys
 def family(node):
     module, _, name = node.rpartition("::")
     return module + "::" + name.split("[", 1)[0]
 try:
-    changed = json.load(open(sys.argv[1]))["changed_tests"]
-except (OSError, ValueError, KeyError):
+    changed = set()
+    for path in sys.argv[1].splitlines():
+        with open(path) as delta:
+            tests = json.load(delta)["changed_tests"]
+        if not isinstance(tests, list) or not all(isinstance(t, str) for t in tests):
+            sys.exit(1)
+        changed.update(tests)
+except (OSError, ValueError, TypeError, KeyError):
     sys.exit(1)
 files = {c for c in changed if "::" not in c}
 names = {family(c) for c in changed if "::" in c}
@@ -3597,13 +3602,13 @@ accept_deferred() {
     [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$digest" ] \
       || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    if [ -f "$STATE_DIR/repair-history.json" ]; then
-      repair_history green || die "unexpected blocked green check"
-    fi
     ids=()
     while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
       < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
     ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
     printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
     note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
@@ -3666,13 +3671,13 @@ accept_untested_deferred() {
     [ -n "$digest" ] && [ "$(python3 "$COMPLETION_LEDGER_TOOL" digest --output "$file")" = "$digest" ] \
       || die "task $id output changed during acceptance"
     python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint > "$TASK_STATE/$id.fp"
-    if [ -f "$STATE_DIR/repair-history.json" ]; then
-      repair_history green || die "unexpected blocked green check"
-    fi
     ids=()
     while IFS= read -r line; do [ -z "$line" ] || ids+=("$line"); done \
       < <(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
     ran=$(tests_passed ${ids[@]+"${ids[@]}"}) || die "task $id has no proof that its tests ran — needs TPM review (D-325)"
+    if [ -f "$STATE_DIR/repair-history.json" ]; then
+      repair_history green || die "unexpected blocked green check"
+    fi
     printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
     note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
     set_tstat "$id" done
@@ -3702,30 +3707,23 @@ task_is_final() {
 # unchanged remainder saves work), and fails closed (exit 1) if any delta
 # cannot be read.
 final_changed_tests() {
-  local deltas=()
-  if [ -n "${ACTIVE_DELTA_FILES[*]+x}" ] && [ "${#ACTIVE_DELTA_FILES[@]}" -gt 0 ]; then
-    deltas=("${ACTIVE_DELTA_FILES[@]}")
-  elif [ -n "${SWBP_ACTIVE_DELTA_FILES:-}" ]; then
-    read -r -a deltas <<< "$SWBP_ACTIVE_DELTA_FILES"
-  else
-    deltas=("$APPROVED/DELTA-v$FROZEN_V.json")
-  fi
-  python3 - "${#deltas[@]}" "${deltas[@]}" "$@" <<'PYFINAL'
+  # D-113 exports the complete active range, one path per line.
+  python3 - "${SWBP_ACTIVE_DELTA_FILES:-$APPROVED/DELTA-v$FROZEN_V.json}" "$@" <<'PYFINAL'
 import json, sys
 def family(node):
     module, _, name = node.rpartition("::")
     return module + "::" + name.split("[", 1)[0]
-n = int(sys.argv[1])
-delta_paths, mapped = sys.argv[2:2 + n], sys.argv[2 + n:]
+delta_paths, mapped = sys.argv[1].splitlines(), sys.argv[2:]
 if not delta_paths or not mapped:
     sys.exit(1)
 files, names = set(), set()
 for path in delta_paths:
     try:
-        changed = json.load(open(path))["changed_tests"]
-    except (OSError, ValueError, KeyError):
-        sys.exit(1)
-    if not isinstance(changed, list):
+        with open(path) as delta:
+            changed = json.load(delta)["changed_tests"]
+        if not isinstance(changed, list) or not all(isinstance(t, str) for t in changed):
+            sys.exit(1)
+    except (OSError, ValueError, TypeError, KeyError):
         sys.exit(1)
     files.update(c for c in changed if "::" not in c)
     names.update(family(c) for c in changed if "::" in c)
