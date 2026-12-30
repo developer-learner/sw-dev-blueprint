@@ -2500,7 +2500,7 @@ PYMYPYHASH
   local maxfail_args=() maxfail="${RUN_TESTS_MAXFAIL:-0}"
   case "$maxfail" in ''|*[!0-9]*) die "RUN_TESTS_MAXFAIL must be a non-negative integer, got '$maxfail'" ;; esac
   [ "$maxfail" -gt 0 ] && maxfail_args=(--maxfail="$maxfail")
-  local test_workers="${SWBP_TEST_WORKERS:-1}"
+  local test_workers="${SWBP_TEST_WORKERS:-9}"
   case "$test_workers" in [1-9]) ;; *) die "SWBP_TEST_WORKERS must be a positive integer from 1 to 9, got '$test_workers'" ;; esac
   # D-232: -p swbp_page_errors records browser page/console errors per test
   # (observer only; mounted read-only by sandbox-run.sh).
