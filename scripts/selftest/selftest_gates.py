@@ -12203,6 +12203,60 @@ def test_c2b_none_section_silent_and_blocking_exit_preserved(tmp_path):
     assert "WARNING (S6 advisory): AC-71" in r_block.stderr
 
 
+@pytest.mark.parametrize("entry", [
+    "- AC-71 is replaced by AC-462.",
+    "- AC-462 replaces AC-71.",
+    "- AC-71 is replaced by AC-462..AC-463.",
+    "- AC-71 is superseded by\nAC-462 and AC-463.",
+])
+def test_c2b_old_ac_mentioned_in_change_is_still_superseded(tmp_path, entry):
+    # Prior deltas can contain ACs absent from the standing PRD and ERD.
+    files = {"test_pond.py": "# AC-71\ndef test_old(): pass\n"
+             "# AC-462, AC-463\ndef test_new(): pass\n"}
+    args = _c2b_fixture(tmp_path, superseded_section=entry, repo_files=files,
+                        staged_files={"test_pond.py": files["test_pond.py"] + "\n"},
+                        changed_section="- AC-462: see AC-71 for the old layout.",
+                        prd_acs=("AC-70",))
+    r = _run_test_direction(*args)
+    assert r.returncode == 0, r.stderr
+    assert "AC-71 " in r.stderr and "::test_old" in r.stderr
+    assert "::test_new" not in r.stderr
+
+
+def test_c2b_two_unbulleted_replacements(tmp_path):
+    old = "# AC-71, AC-72\ndef test_old(): pass\n"
+    args = _c2b_fixture(tmp_path, superseded_section=(
+        "AC-71 is superseded by AC-462\nAC-72 is replaced by AC-463"),
+        repo_files={"test_pond.py": old})
+    r = _run_test_direction(*args)
+    assert r.returncode == 0
+    assert r.stderr.count("::test_old") == 2
+    assert "AC-71 " in r.stderr and "AC-72 " in r.stderr
+
+
+def test_c2b_comment_relabel_does_not_rewrite_the_assertion(tmp_path):
+    old = "# AC-71\ndef test_edge():\n    assert border == 'dashed'\n"
+    args = _c2b_fixture(tmp_path, superseded_section="AC-71 replaced by AC-462",
+                        repo_files={"test_box.py": old},
+                        staged_files={"test_box.py": old.replace("AC-71", "AC-462")})
+    r = _run_test_direction(*args)
+    assert r.returncode == 0 and "AC-71 " in r.stderr and "::test_edge" in r.stderr
+
+
+@pytest.mark.parametrize("blocking", [False, True])
+def test_c2b_unreadable_nested_file_cannot_change_s6_verdict(tmp_path, blocking):
+    files = {"test_old.py": "# AC-462\ndef test_old(): pass\n"} if blocking else {}
+    args = _c2b_fixture(tmp_path, superseded_section="AC-71 replaced by AC-462",
+                        repo_files=files)
+    broken = args[2] / "nested" / "test_missing.py"
+    broken.parent.mkdir()
+    broken.symlink_to("missing")
+    r = _run_test_direction(*args)
+    assert r.returncode == int(blocking)
+    assert "Traceback" not in r.stderr and "WARNING" in r.stderr
+    assert ("carried-forward test cites" in r.stderr) == blocking
+
+
 def test_flake_ledger_rejects_nonpositive_spec_version(tmp_path):
     r = _run_flake_ledger(tmp_path, "record", "--spec-version", "0",
                           "--nodeid", "tests/test_x.py::test_y",
