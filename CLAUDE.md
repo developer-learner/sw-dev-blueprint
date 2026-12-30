@@ -151,7 +151,7 @@ the TPM web chat (see `docs/TPM-ROLE.md`) and enter via `scripts/refreeze.sh`.
 |------|---------------|----------|--------|
 | **CEO** (human) | conversation with the conductor | business intent | — (runs no commands, D-40) |
 | **TPM** (CEO-assigned seat, D-139) | web chat (D-38), scoped repo agent via `scripts/tpm-agent.sh` (D-39), or the same LLM already on the job — the CEO names the holder per session | PRD, ERD + `contracts.json`, the test suite | nothing directly — installed via `scripts/refreeze.sh` (auto-applies on green preflights, D-121), frozen in `scripts/.approved/` + `tests/` |
-| **Conductor** | any chat agent the CEO chooses (Claude Code, OpenCode's Build, or a plain shell) | status reports, script invocations | docs/session notes; denied on `tests/`, `scripts/`, `src/`, control plane (D-40) |
+| **Conductor** | Night Manager for normal application milestones (`docs/TPM-ROLE.md`); any CEO-chosen chat agent or shell for authorised diagnostics, Blueprint development, and exceptional recovery | status reports, script invocations | docs/session notes; denied on `tests/`, `scripts/`, `src/`, control plane (D-40) |
 | **EM** (mid-tier LLM) | one HTTP completion via `scripts/llm-call.sh` (D-53) | `tasks/plan.json` where the TPM left the split open (D-133), `tasks/diagnosis.json` (consults) — the shell writes both, not the model | `tasks/**` only |
 | **Coder** (local LLM) | one HTTP completion via `scripts/llm-call.sh` (D-53) | one file per task, sentinel-wrapped in the reply | that one file only (gate-enforced) |
 

@@ -38,6 +38,12 @@ CEO about any breach you find at once, old ones included.
 
 ## The loop
 
+Normal application milestones execute through Night Manager as the execution
+conductor (see `docs/TPM-ROLE.md`, "Normal milestone execution via Night
+Manager"). Direct `scripts/swbp` / `scripts/orchestrate.sh` invocation below
+remains available for authorised diagnostics, Blueprint development, and
+exceptional recovery.
+
 1. For a milestone going to the CEO, use the full suite on the build:
    `SANDBOX=1 scripts/swbp orchestrate --app <path> -- --full-suite`
    from the builder, or `SANDBOX=1 scripts/orchestrate.sh --full-suite`
