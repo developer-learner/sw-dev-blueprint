@@ -13,13 +13,21 @@
 #
 # Usage:
 #   scripts/mutation-pass.sh --repo /path/to/child --mutants mutants.tsv \
-#     [--suite "python3 -m pytest tests -q"] [--out report.md]
+#     [--suite "python3 -m pytest tests -q"] [--out report.md] [--catches ledger.json]
+#
+# --catches (C11a): a ledger of the pytest tests that caught each fault in an
+# earlier run (scripts/mutation_catches.py). Those tests must pass on the
+# unchanged clone first. Then, for a fault in the ledger, they run before the
+# suite: a genuine failure of one of them is a catch. Anything else (a pass, a
+# setup or collection error, a timeout, a fault not in the ledger) runs the
+# suite exactly as without --catches, and the suite decides.
 set -euo pipefail
 
 REPO=""
 MUTANTS=""
 SUITE="python3 -m pytest tests -q"
 OUT=""
+CATCHES=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -27,6 +35,7 @@ while [ "$#" -gt 0 ]; do
     --mutants) MUTANTS="${2:?--mutants needs a file}"; shift 2 ;;
     --suite) SUITE="${2:?--suite needs a command}"; shift 2 ;;
     --out) OUT="${2:?--out needs a file}"; shift 2 ;;
+    --catches) CATCHES="${2:?--catches needs a ledger}"; shift 2 ;;
     *) echo "mutation-pass: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -41,6 +50,11 @@ done
 }
 command -v git >/dev/null 2>&1 || { echo "mutation-pass: git is required" >&2; exit 2; }
 command -v python3 >/dev/null 2>&1 || { echo "mutation-pass: python3 is required" >&2; exit 2; }
+if [ -n "$CATCHES" ]; then
+  [ -f "$CATCHES" ] || { echo "mutation-pass: catches ledger not found: $CATCHES" >&2; exit 2; }
+  CATCHES=$(cd "$(dirname "$CATCHES")" && pwd -P)/$(basename "$CATCHES")
+fi
+HELPER="$(cd "$(dirname "$0")" && pwd -P)/mutation_catches.py"
 
 REPO_ROOT=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || {
   echo "mutation-pass: --repo must resolve to a git work tree" >&2
@@ -85,6 +99,12 @@ if [ "$BASE_RC" -ne 0 ]; then
   exit 3
 fi
 echo "baseline green"
+if [ -n "$CATCHES" ]; then
+  # A ledger test counts a catch only if it passes here, before any fault.
+  python3 "$HELPER" baseline --catches "$CATCHES" --repo "$WORK" --mutants "$MUTANTS" \
+    --usable "$PASS_TMP/usable.txt" --outcomes "$PASS_TMP/catch-baseline.json" \
+    --log "$PASS_TMP/catch-baseline.log"
+fi
 
 apply_mutant() {
   python3 - "$WORK" "$1" "$2" "$3" <<'PYEOF'
@@ -109,6 +129,7 @@ PYEOF
 
 total=0
 killed=0
+killed_by_catch=0
 survived=0
 authoring_errors=0
 while IFS=$'\t' read -r file find replacement reason extra || [ -n "${file:-}" ]; do
@@ -118,7 +139,7 @@ while IFS=$'\t' read -r file find replacement reason extra || [ -n "${file:-}" ]
   if [ -n "${extra:-}" ] || [ -z "${find:-}" ] || \
      [ -z "${replacement:-}" ] || [ -z "${reason:-}" ]; then
     authoring_errors=$((authoring_errors + 1))
-    printf 'AUTHORING_ERROR\t%s\t%s\t%s\t%s\n' "$file" "$find" "$replacement" \
+    printf 'AUTHORING_ERROR\t%s\t%s\t%s\t%s\t-\n' "$file" "$find" "$replacement" \
       "expected exactly four non-empty TSV fields" >> "$RESULTS"
     echo "[$total] AUTHORING_ERROR $file"
     continue
@@ -126,9 +147,25 @@ while IFS=$'\t' read -r file find replacement reason extra || [ -n "${file:-}" ]
 
   if ! apply_error=$(apply_mutant "$file" "$find" "$replacement" 2>&1); then
     authoring_errors=$((authoring_errors + 1))
-    printf 'AUTHORING_ERROR\t%s\t%s\t%s\t%s\n' "$file" "$find" "$replacement" \
+    printf 'AUTHORING_ERROR\t%s\t%s\t%s\t%s\t-\n' "$file" "$find" "$replacement" \
       "$apply_error" >> "$RESULTS"
     echo "[$total] AUTHORING_ERROR $file — $apply_error"
+    continue
+  fi
+
+  catch="NONE"
+  if [ -n "$CATCHES" ]; then
+    catch=$(python3 "$HELPER" try --catches "$CATCHES" --repo "$WORK" --usable "$PASS_TMP/usable.txt" \
+      --outcomes "$PASS_TMP/catch-$total.json" --log "$PASS_TMP/catch-$total.log" \
+      --file="$file" --find="$find" --replacement="$replacement") || catch="INCONCLUSIVE"
+  fi
+  if [ "$catch" = "KILLED" ]; then
+    git -C "$WORK" restore --source=HEAD --staged --worktree -- .
+    verdict="KILLED"
+    killed=$((killed + 1))
+    killed_by_catch=$((killed_by_catch + 1))
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$verdict" "$file" "$find" "$replacement" "$reason" "catching test" >> "$RESULTS"
+    echo "[$total] $verdict (catching test) $file — $reason"
     continue
   fi
 
@@ -145,22 +182,24 @@ while IFS=$'\t' read -r file find replacement reason extra || [ -n "${file:-}" ]
     verdict="KILLED"
     killed=$((killed + 1))
   fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$verdict" "$file" "$find" "$replacement" "$reason" >> "$RESULTS"
+  via="suite"
+  [ "$catch" = "NONE" ] || via="suite (catching test: $catch)"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$verdict" "$file" "$find" "$replacement" "$reason" "$via" >> "$RESULTS"
   echo "[$total] $verdict (suite rc=$mutant_rc) $file — $reason"
 done < "$MUTANTS"
 
-echo "== summary: total=$total killed=$killed survived=$survived authoring_errors=$authoring_errors"
+echo "== summary: total=$total killed=$killed survived=$survived authoring_errors=$authoring_errors killed_by_catch=$killed_by_catch"
 
 if [ -n "$OUT" ]; then
   python3 - "$RESULTS" "$OUT" "$REPO_ROOT" "$SOURCE_HEAD" "$SUITE" \
-    "$total" "$killed" "$survived" "$authoring_errors" <<'PYEOF'
+    "$total" "$killed" "$survived" "$authoring_errors" "$killed_by_catch" <<'PYEOF'
 import csv
 from pathlib import Path
 import sys
 
 results, output = Path(sys.argv[1]), Path(sys.argv[2])
 repo, head, suite = sys.argv[3:6]
-total, killed, survived, errors = sys.argv[6:10]
+total, killed, survived, errors, by_catch = sys.argv[6:11]
 
 def cell(value: str) -> str:
     return value.replace("|", "\\|").replace("`", "\\`").replace("\n", " ")
@@ -172,17 +211,18 @@ lines = [
     "- baseline: green",
     f"- suite: `{cell(suite)}`",
     f"- totals: {total} mutants; {killed} killed; {survived} survived; {errors} authoring errors",
+    f"- decided by a catching test that passed on the unchanged clone: {by_catch}; every other verdict is the suite's",
     "- enforcement: report-only; survivors are evidence for oracle improvement, never a build gate",
     "",
-    "| verdict | file | mutation | reason |",
-    "|---|---|---|---|",
+    "| verdict | file | mutation | reason | decided by |",
+    "|---|---|---|---|---|",
 ]
 with results.open(encoding="utf-8", newline="") as handle:
-    for verdict, file, find, replacement, reason in csv.reader(
+    for verdict, file, find, replacement, reason, via in csv.reader(
         handle, delimiter="\t", quoting=csv.QUOTE_NONE
     ):
         lines.append(
-            f"| {cell(verdict)} | `{cell(file)}` | `{cell(find)}` → `{cell(replacement)}` | {cell(reason)} |"
+            f"| {cell(verdict)} | `{cell(file)}` | `{cell(find)}` → `{cell(replacement)}` | {cell(reason)} | {cell(via)} |"
         )
 output.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PYEOF
