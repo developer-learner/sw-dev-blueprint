@@ -872,6 +872,7 @@ adherence_gate() {  # adherence_gate <the tests' verdict>
     && python3 "$COMPLETION_LEDGER_TOOL" record --spec-version "$FROZEN_V" --ledger "$proposed" \
       --plan "$STATE_DIR/plan-validated.json" --task-state "$TASK_STATE" \
     || die "full suite passed, but durable completion history could not be recorded"
+  record_inputs > "$STATE_DIR/record-inputs" || rm -f "$STATE_DIR/record-inputs"
   echo ""
   python3 "$PLANE_DIR/scripts/adherence_audit.py" --gate --tests "$1" --ledger "$proposed" || rc=$?
   [ "$rc" != 0 ] || return 0
@@ -893,6 +894,46 @@ adherence_gate() {  # adherence_gate <the tests' verdict>
   FAULT_ROLE="environment"
   STOP_CLASS="infrastructure"
   die "the adherence audit did not finish (exit $rc): not judged is not compliant (D-329)"
+}
+
+# record_inputs — C9: one digest of everything `validate-plan.py --validated`
+# and `completion-ledger.py record` read: the plan, the frozen spec, the
+# active-delta setting, the gate paths, the app's code and tests, the task
+# state (fingerprints, accepted digests and evidence) and the ledger itself.
+record_inputs() {
+  SWBP_BUILD_DIRS="${BUILD_DIRS[*]}" python3 - "$TASK_STATE" "$COMPLETION_LEDGER" <<'PYINPUTS'
+import hashlib, os, sys
+from pathlib import Path
+digest = hashlib.sha256(os.environ.get("SWBP_ACTIVE_DELTA_FILES", "").encode() + b"\0")
+roots = ["tasks/plan.json", "scripts/.approved", ".gate-paths", "tests", *sys.argv[1:],
+         *os.environ.get("SWBP_BUILD_DIRS", "src/").split()]
+files = set()
+for root in map(Path, roots):
+    if root.is_file():
+        files.add(root)
+    elif root.is_dir():
+        files.update(path for path in root.rglob("*") if path.is_file())
+for path in sorted(files, key=str):
+    digest.update(str(path).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+print(digest.hexdigest())
+PYINPUTS
+}
+
+# keep_judged_ledger — C9: adherence_gate recorded this milestone's row into a
+# copy of the ledger, and the audit judged that copy. Keep it as the ledger
+# only when nothing the record reads has changed since; otherwise say so and
+# let the caller record again, as before. Either way the committed ledger is
+# one whose acceptance evidence was checked against the current bytes.
+keep_judged_ledger() {
+  local saved="$STATE_DIR/record-inputs" proposed="$STATE_DIR/completions-proposed.json" now
+  [ -s "$saved" ] && [ -f "$proposed" ] || return 1
+  now=$(record_inputs) || return 1
+  if [ "$now" != "$(cat "$saved")" ]; then
+    echo "completion ledger: its inputs changed after the audit — recording again"
+    return 1
+  fi
+  mv "$proposed" "$COMPLETION_LEDGER" || return 1
+  echo "completion ledger: kept the record the audit judged (its inputs are unchanged)"
 }
 # END role gate
 
@@ -4601,14 +4642,16 @@ if [ "$TESTS_RC" -eq 0 ]; then
   # The ledger fingerprints the VALIDATED plan, the view every .fp was
   # written from by the task loop (`--task --field fingerprint`); the raw
   # tasks/plan.json can lack gate-owned placement (everything v24, T6).
-  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
-    || die "full suite passed, but the validated plan could not be snapshotted for the completion ledger"
-  python3 "$COMPLETION_LEDGER_TOOL" record \
-    --spec-version "$FROZEN_V" \
-    --ledger "$COMPLETION_LEDGER" \
-    --plan "$STATE_DIR/plan-validated.json" \
-    --task-state "$TASK_STATE" \
-    || die "full suite passed, but durable completion history could not be recorded"
+  if ! keep_judged_ledger; then
+    python3 "$PLANE_DIR/scripts/validate-plan.py" --validated > "$STATE_DIR/plan-validated.json" \
+      || die "full suite passed, but the validated plan could not be snapshotted for the completion ledger"
+    python3 "$COMPLETION_LEDGER_TOOL" record \
+      --spec-version "$FROZEN_V" \
+      --ledger "$COMPLETION_LEDGER" \
+      --plan "$STATE_DIR/plan-validated.json" \
+      --task-state "$TASK_STATE" \
+      || die "full suite passed, but durable completion history could not be recorded"
+  fi
   if [ "$FULL_SUITE_CHECK" = "1" ]; then
     _verdict_note="Full frozen TPM suite green against spec v$FROZEN_V (on-demand regression check, D-112)"
   elif [ "${#VERDICT_IDS[@]}" -gt 0 ]; then
