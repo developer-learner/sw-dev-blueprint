@@ -346,7 +346,7 @@ proportional to the seat's capability:
 
 - **High blast radius:** the TPM's frozen spec gates an entire pipeline run
   (all EM plans, all coder tasks, all test runs). D-78 (satisfiability
-  preflight), D-80 (debt sweep), INV-4 (test surface), D-75 (red-before-green),
+  preflight), INV-4 (test surface), D-75 (red-before-green),
   and D-56 (external-capture verification) now apply BEFORE the spec is
   installable.
 - **Medium blast radius:** the EM's plan gates the task DAG.
