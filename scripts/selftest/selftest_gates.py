@@ -11172,6 +11172,53 @@ def test_doc_consistency_skips_historical_correction_rows(tmp_path):
     assert r.returncode == 0
     assert r.stdout.strip() == ""
 
+# --- C9: the hook scans only commits that touch the scanned docs ------------
+# `--staged` reads the commit's staged paths. A commit of code alone cannot
+# change the verdict, so it prints nothing; a commit that stages one of the
+# scanned docs, or the script with its token list, gets the full scan.
+
+def _staged_repo(tmp_path):
+    (tmp_path / "BLUEPRINT.md").write_text("feature is done when the FULL frozen suite is green\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.py").write_text("A = 1\n")
+    _init_git(tmp_path)
+    return tmp_path
+
+
+def _staged_scan(repo):
+    return subprocess.run(["bash", str(SCRIPTS / "doc-consistency.sh"), "--staged"],
+                          cwd=repo, capture_output=True, text=True)
+
+
+def test_doc_consistency_staged_is_silent_for_a_code_only_commit(tmp_path):
+    repo = _staged_repo(tmp_path)
+    (repo / "src/a.py").write_text("A = 2\n")
+    subprocess.run(["git", "add", "src/a.py"], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0 and r.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("staged", ["BLUEPRINT.md", "tasks/CURRENT.md", "scripts/doc-consistency.sh"])
+def test_doc_consistency_staged_scans_when_a_scanned_doc_or_the_script_changes(tmp_path, staged):
+    repo = _staged_repo(tmp_path)
+    (repo / staged).parent.mkdir(parents=True, exist_ok=True)
+    (repo / staged).write_text((repo / staged).read_text() + "x\n" if (repo / staged).exists() else "x\n")
+    subprocess.run(["git", "add", staged], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0
+    assert "DOC-CONSISTENCY WARNING" in r.stdout and "BLUEPRINT.md" in r.stdout
+
+
+def test_doc_consistency_staged_scans_when_staging_is_unknown(tmp_path):
+    (tmp_path / "BLUEPRINT.md").write_text("feature is done when the FULL frozen suite is green\n")
+    r = _staged_scan(tmp_path)  # not a repository: git cannot say what is staged
+    assert r.returncode == 0 and "DOC-CONSISTENCY WARNING" in r.stdout
+
+
+def test_pre_commit_hook_scans_staged_docs_only():
+    hook = (SCRIPTS.parent / ".githooks/pre-commit").read_text()
+    assert 'scripts/doc-consistency.sh" --staged || true' in hook
+
 
 
 
