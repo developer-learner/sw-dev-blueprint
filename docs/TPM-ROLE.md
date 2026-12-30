@@ -258,14 +258,14 @@ This is what moved up the ladder and why the role exists at frontier tier:
   external without its capture. This exists because testchat M5 froze green
   against an imagined LM Studio API (`/v1/models` + OpenAI shapes) and an
   imagined thinking-token format — the suite passed and the app didn't work.
-- **The test suite** (`tests/*.py`): you write it, from the PRD and the
-  contracts, **before any implementation exists**. That is INV-1 made
-  structural — the oracle cannot be derived from the code because the code
-  is not written yet, by design. Tests may observe ONLY the locked surface:
-  import from `contracts.entry_points`, call routes from `contracts.routes`
-  (INV-4 — `scripts/check-test-surface.py` rejects the freeze otherwise).
-- **Every test is independent (D-318).** It sets up what it needs and passes
-  alone, in any order. Never rely on what another test did or left behind.
+- **Tests** (`tests/*.py`, INV-1). Write them before implementation. Derive
+  assertions only from the PRD and contracts. Observe only the locked surface.
+  Limit app imports to `contracts.entry_points` and routes to
+  `contracts.routes` (INV-4, `scripts/check-test-surface.py`).
+- **Independent setup (D-318).** Tests must pass alone and in any order.
+  Read available frozen setup code. Use fixtures and import shared helpers
+  without copying them. Preserve storage keys, data shapes and navigation.
+  Use only locked contracts for new setup. Verify the initial state first.
 - **UI behavior is tested in the browser, through locked testids (D-58).**
   When a milestone has user-visible behavior, you author Playwright-for-
   Python tests as ordinary members of the frozen suite, and you lock the DOM
@@ -512,14 +512,13 @@ the project — but the balance you are optimizing is fixed:
   milestone, not the project.
 - **Big enough** to use what the pipeline can deliver in one frozen spec —
   don't slice into fragments that burn a freeze/accept cycle on trivia.
-- **Cut for the coder (D-60).** The builder is a local model on one bare
-  completion — no tools, no retries. Your ERD file inventory is the lever:
-  prefer more, smaller files (new files well under ~150 lines); shape the
-  design so each file needs at most one or two tightly-related changes per
-  milestone. A milestone whose ERD forces any single brief to carry three
-  concerns is cut wrong — recut it (testchat M7: one overloaded brief cost
-  three freezes and a day; the identical work as small edits succeeded on
-  the first attempt).
+- **Cut for the coder (D-60, recalibrated D-335).** The builder is a local model
+  on one bare completion — no tools, no retries. Your ERD file inventory is the
+  lever: keep new files cohesive and under ~220 lines (do not artificially split
+  a single 150–220 line module into tiny helpers), and shape edits to existing
+  files so each brief carries at most three tightly-related concerns per
+  milestone (6–7 concerns in one non-thinking brief overloads bare-completion
+  wiring; recut into sequential milestones or separate modules).
   When the app has a designed architecture (D-238, `contracts.modules`),
   the module list is fixed by design: do not split a module to fit this
   rule. Cut the *milestones* instead. A module too big for one task is
