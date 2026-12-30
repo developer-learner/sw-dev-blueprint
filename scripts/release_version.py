@@ -167,6 +167,10 @@ def load_config(root: Path, rev: str = "") -> tuple[dict, str]:
         raise VersionError(f"unreadable {CONFIG_FILE}: {exc}") from exc
     if not isinstance(cfg, dict) or cfg.get("version") != 1:
         raise VersionError(f"{CONFIG_FILE} must be a JSON object with version=1")
+    baseline = cfg.get("baseline_commit")
+    if baseline is not None:
+        if not isinstance(baseline, str) or not re.fullmatch(r"[0-9a-f]{40}", baseline):
+            raise VersionError(f"{CONFIG_FILE} baseline_commit must be a 40-char lowercase hex commit SHA")
     scheme = cfg.get("scheme", "integer")
     if scheme not in ALLOWED_SCHEMES:
         raise VersionError(f"unsupported release scheme: {scheme!r}")

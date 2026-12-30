@@ -119,6 +119,37 @@ def _check_readiness(root: Path, candidate: str, required_checks: list[str]) -> 
     return True, f"readiness sealed at {candidate[:12]}", data
 
 
+def _resolve_guard_rev_spec(
+    root: Path,
+    candidate: str,
+    rev_spec: str | None,
+    cfg: dict | None,
+) -> tuple[bool, str, str]:
+    """Resolve the commit range for guard + adherence enforcement.
+
+    When `rev_spec` is omitted, uses the frozen-manifest-pinned `baseline_commit`
+    from `.swbp-release.json` if configured (verified to be an ancestor of `candidate`),
+    bounding scans on legacy repos without weakening post-baseline enforcement.
+    Falls back to `candidate` (full reachable history) when no baseline is configured.
+    """
+    if rev_spec:
+        return True, "", rev_spec
+    baseline = (cfg or {}).get("baseline_commit") if isinstance(cfg, dict) else None
+    if not baseline:
+        return True, "", candidate
+    if not isinstance(baseline, str) or not SHA_RE.fullmatch(baseline):
+        return False, f"invalid baseline_commit in release config: {baseline!r}", ""
+    anc = _git(root, "merge-base", "--is-ancestor", baseline, candidate)
+    if anc.returncode != 0:
+        return False, f"configured baseline_commit {baseline[:12]} is not an ancestor of {candidate[:12]}", ""
+    if baseline == candidate:
+        parent = _git(root, "rev-parse", "--verify", f"{candidate}~1")
+        if parent.returncode == 0:
+            return True, "", f"{candidate}~1..{candidate}"
+        return True, "", candidate
+    return True, "", f"{baseline}..{candidate}"
+
+
 def _check_guard_and_adherence(root: Path, rev_spec: str, *, enforce_guard: bool = True) -> tuple[bool, str]:
     cmd = [sys.executable, str(HERE / "check-app-guard.py"), "--rev", rev_spec]
     if enforce_guard:
@@ -396,8 +427,12 @@ def evaluate(
     ok, detail, _ = _check_readiness(root, candidate, req_host)
     record("readiness", ok, detail)
 
-    ok, detail = _check_guard_and_adherence(root, rev_spec or candidate, enforce_guard=enforce_guard)
-    record("role_integrity", ok, detail)
+    ok_spec, spec_err, effective_rev_spec = _resolve_guard_rev_spec(root, candidate, rev_spec, cfg)
+    if not ok_spec:
+        record("role_integrity", False, spec_err)
+    else:
+        ok, detail = _check_guard_and_adherence(root, effective_rev_spec, enforce_guard=enforce_guard)
+        record("role_integrity", ok, detail)
 
     ok, detail, release_ver = _check_version_consistency(root)
     record("version_consistency", ok, detail)
@@ -484,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--require-ceo-approval", action="store_true")
     ap.add_argument("--approval-file", type=Path, default=None)
     ap.add_argument("--deploy-dir", type=Path, default=None)
-    ap.add_argument("--enforce-guard", action="store_true")
+    ap.add_argument("--enforce-guard", action="store_true", default=True, help="Enforce check-app-guard findings (default: enabled)")
+    ap.add_argument("--no-enforce-guard", dest="enforce_guard", action="store_false", help="Advisory-only guard mode")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(raw_argv)
 

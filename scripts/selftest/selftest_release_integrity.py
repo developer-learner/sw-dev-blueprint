@@ -1162,3 +1162,93 @@ def test_pre_push_advisory_warns_while_production_deploy_strictly_blocks(tmp_pat
     with pytest.raises(release_deploy.DeployError):
         release_deploy.deploy(app, commit=head)
     assert not deploy_marker.exists()
+
+
+def test_frozen_release_baseline_bounds_deploy_scan_and_enforces_post_baseline(tmp_path: Path):
+    """Frozen baseline_commit in .swbp-release.json bounds deployment guard/adherence scans
+    on legacy repos without weakening strict post-baseline or CLI default enforcement."""
+    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False)
+    test_file = next((app / "tests").glob("test_*.py"))
+    # 1. Inject a legacy pre-baseline unbrokered commit touching a frozen test file.
+    test_file.write_text(
+        test_file.read_text(encoding="utf-8") + "# legacy pre-guard edit\n",
+        encoding="utf-8",
+    )
+    _write_frozen_manifest(app, 237)
+    _git(app, "add", str(test_file.relative_to(app)), "scripts/.approved/frozen-manifest")
+    _git(app, "commit", "-q", "-m", "legacy pre-guard edit without role trailer")
+    legacy_head = _git(app, "rev-parse", "HEAD").stdout.strip()
+
+    # Without baseline_commit, unbounded evaluate(..., rev_spec=None) blocks on legacy_head.
+    _seal_readiness(app, plane_sha, commit_success=False)
+    v_unbounded = release_eligibility.evaluate(app, commit=legacy_head)
+    assert not v_unbounded["eligible"]
+    assert not v_unbounded["checks"]["role_integrity"]["ok"]
+
+    # 2. TPM refreeze sets frozen baseline_commit = legacy_head in .swbp-release.json.
+    cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+    cfg["baseline_commit"] = legacy_head
+    (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    _write_frozen_manifest(app, 238)
+    _git(app, "add", ".swbp-release.json", "scripts/.approved")
+    _git(
+        app,
+        "commit",
+        "-q",
+        "-m",
+        "[refreeze v238] pin release baseline",
+        "-m",
+        f"Swbp-Role: tpm\nSwbp-Model: test-tpm\nSwbp-Plane: {plane_sha}",
+    )
+
+    release_version.bump(app)
+    good_head = _seal_readiness(app, plane_sha)
+
+    # Bounded by frozen baseline_commit: strict evaluate (rev_spec=None, enforce_guard=True) PASSES!
+    v_bounded = release_eligibility.evaluate(app, commit=good_head)
+    assert v_bounded["eligible"], v_bounded
+
+    # 3. Any unauthorized post-baseline frozen edit is STILL strictly blocked by both evaluate() and CLI default!
+    test_file.write_text(
+        test_file.read_text(encoding="utf-8") + "# post-baseline tamper\n",
+        encoding="utf-8",
+    )
+    _write_frozen_manifest(app, 238)
+    _git(app, "add", str(test_file.relative_to(app)), "scripts/.approved/frozen-manifest")
+    _git(app, "commit", "-q", "-m", "unauthorized post-baseline tamper", "-m", "Swbp-Role: coder")
+    bad_head = _git(app, "rev-parse", "HEAD").stdout.strip()
+    _seal_readiness(app, plane_sha, commit_success=False)
+
+    v_post = release_eligibility.evaluate(app, commit=bad_head)
+    assert not v_post["eligible"]
+    assert not v_post["checks"]["role_integrity"]["ok"]
+
+    # CLI default (without passing --enforce-guard) MUST also strictly block!
+    cli_proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "release_eligibility.py"), "--root", str(app), "--commit", bad_head],
+        cwd=app,
+        capture_output=True,
+        text=True,
+    )
+    assert cli_proc.returncode == 1, cli_proc.stdout + cli_proc.stderr
+
+    # 4. Non-ancestor baseline_commit fails closed.
+    cfg2 = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+    cfg2["baseline_commit"] = "0" * 40
+    (app / ".swbp-release.json").write_text(json.dumps(cfg2, indent=2) + "\n", encoding="utf-8")
+    _write_frozen_manifest(app, 239)
+    _git(app, "add", ".swbp-release.json", "scripts/.approved")
+    _git(
+        app,
+        "commit",
+        "-q",
+        "-m",
+        "[refreeze v239] bogus baseline",
+        "-m",
+        f"Swbp-Role: tpm\nSwbp-Model: test-tpm\nSwbp-Plane: {plane_sha}",
+    )
+    bogus_head = _git(app, "rev-parse", "HEAD").stdout.strip()
+    _seal_readiness(app, plane_sha, commit_success=False)
+    v_bogus = release_eligibility.evaluate(app, commit=bogus_head)
+    assert not v_bogus["eligible"]
+    assert "not an ancestor" in v_bogus["checks"]["role_integrity"]["detail"]
