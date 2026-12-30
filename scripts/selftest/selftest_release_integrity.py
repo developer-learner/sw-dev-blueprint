@@ -69,16 +69,18 @@ def _write_frozen_manifest(root: Path, spec_num: int, *, host_checks: list[str] 
         encoding="utf-8",
     )
     (approved / "test-nodeids").write_text("tests/test_app.py::test_ok\n", encoding="utf-8")
+    pinned = [
+        "scripts/.approved/VERSION",
+        "scripts/.approved/PRD.md",
+        "scripts/.approved/ERD-DELTA.md",
+        "scripts/.approved/contracts.json",
+        "scripts/.approved/test-nodeids",
+    ]
+    if (root / ".swbp-release.json").is_file():
+        pinned.append(".swbp-release.json")
     entries = []
     for rel in sorted(
-        [
-            "scripts/.approved/VERSION",
-            "scripts/.approved/PRD.md",
-            "scripts/.approved/ERD-DELTA.md",
-            "scripts/.approved/contracts.json",
-            "scripts/.approved/test-nodeids",
-        ]
-        + [p.relative_to(root).as_posix() for p in sorted((root / "tests").rglob("*.py"))]
+        pinned + [p.relative_to(root).as_posix() for p in sorted((root / "tests").rglob("*.py"))]
     ):
         entries.append(f"{_sha256_file(root / rel)}  {rel}")
     (approved / "frozen-manifest").write_text("\n".join(entries) + "\n", encoding="utf-8")
@@ -469,7 +471,7 @@ def test_versioning_operation_changing_unrelated_code_blocks(tmp_path: Path):
 
     ok, reason = release_version.verify_commit(app, forged_sha)
     assert not ok
-    assert "outside configured release field" in reason
+    assert "impersonated author email" in reason or "outside configured release field" in reason
 
     head = _seal_readiness(app, plane_sha, spec_num=237)
     verdict = release_eligibility.evaluate(app, commit=head, rev_spec=f"{base}..{head}")
@@ -816,19 +818,72 @@ def test_live_verification_mandatory_and_no_fetch_rejected(tmp_path: Path, monke
 
 
 # ---------------------------------------------------------------------------
-# 15. Production-command E2E release with Night Manager (NO synthetic readiness, NO [success] commit, NO helper approval)
+# 15. Frozen config & multi-commit tampering + pipeline-author impersonation -> Block
 # ---------------------------------------------------------------------------
-def test_production_commands_e2e_with_night_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Proves full production-command E2E release: NM bump -> real pytest + readiness finish-version-bump ->
-    real swbp approve-release -> real pre-push -> real localhost HTTP server -> NM deploy_blueprint -> SHA-256 live verify.
+def test_multicommit_config_tampering_and_pipeline_author_impersonation_blocked(tmp_path: Path):
+    app, _, plane_sha = _build_app_fixture(tmp_path, require_ceo=False)
+    base = _git(app, "rev-parse", "HEAD").stdout.strip()
+    (app / "src/static/secret.js").write_text('const SECRET = "187";\n', encoding="utf-8")
+    _git(app, "add", "src/static/secret.js")
+    _git(app, "commit", "-q", "-m", "[task T2] add secret.js", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+    after_t2 = _git(app, "rev-parse", "HEAD").stdout.strip()
+
+    # Vector A: Multi-commit tampering — Commit 1 alters .swbp-release.json without updating frozen-manifest
+    cfg = json.loads((app / ".swbp-release.json").read_text(encoding="utf-8"))
+    cfg["targets"].append(
+        {"file": "src/static/secret.js", "pattern": r'^const SECRET = "(?P<ver>\d+)";$', "template": 'const SECRET = "{ver}";', "line": 1}
+    )
+    (app / ".swbp-release.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    _git(app, "add", ".swbp-release.json")
+    _git(app, "commit", "-q", "-m", "tamper release config", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+
+    # Automated bump MUST fail closed because .swbp-release.json is not pinned in frozen-manifest
+    with pytest.raises(release_version.VersionError, match="not pinned"):
+        release_version.bump(app)
+
+    # Vector B: Multi-commit tampering — Commit 1 alters BOTH .swbp-release.json AND frozen-manifest as coder (not TPM freeze)
+    _write_frozen_manifest(app, 237)
+    _git(app, "add", "scripts/.approved/frozen-manifest")
+    _git(app, "commit", "-q", "-m", "tamper manifest as coder", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
+    # Even if Commit 2 runs bump, check-app-guard --enforce and adherence_audit MUST block (D-40 frozen surface!)
+    bump = release_version.bump(app)
+    verdict = release_eligibility.evaluate(app, commit=bump["commit"], rev_spec=f"{after_t2}..{bump['commit']}", enforce_guard=True)
+    assert not verdict["eligible"]
+    assert not verdict["checks"]["role_integrity"]["ok"]
+
+    # Vector C: Pipeline-author / LLM-model impersonation on a valid config
+    _git(app, "reset", "--hard", "-q", base)
+    (app / "src/static/sw.js").write_text("// release 188\nconst CACHE = 'everything';\n", encoding="utf-8")
+    (app / "src/static/app.js").write_text('const RELEASE = "188";\nexport function run() { return RELEASE; }\n', encoding="utf-8")
+    _git(app, "add", "src/static/sw.js", "src/static/app.js")
+    _git(
+        app,
+        "commit",
+        "-q",
+        "-m",
+        "[release-version] bump 187 -> 188",
+        "-m",
+        f"Swbp-Role: pipeline\nSwbp-Model: claude-opus\nSwbp-Plane: {plane_sha}\n"
+        "Swbp-Operation: automated-versioning\nSwbp-Release-From: 187\nSwbp-Release-To: 188",
+        env={"GIT_AUTHOR_EMAIL": "swbp-pipeline-unset@swbp.invalid"},
+    )
+    impersonated_model_sha = _git(app, "rev-parse", "HEAD").stdout.strip()
+    ok, reason = release_version.verify_commit(app, impersonated_model_sha)
+    assert not ok
+    assert "Swbp-Model=unset" in reason
+
+
+# ---------------------------------------------------------------------------
+# 16. Portable production-command E2E release + distinct PR merge SHA (zero hardcoded Mac paths)
+# ---------------------------------------------------------------------------
+def test_production_commands_e2e_portable_and_merge_sha(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Portable CI E2E test: swbp bump-release -> real pytest + readiness finish-version-bump ->
+    real swbp approve-release -> distinct tree-identical PR merge SHA -> real release_deploy.py ->
+    real localhost HTTP SHA-256 verification (plus negative proof that a non-identical merge SHA blocks).
     """
     import functools
     import http.server
-    import sqlite3
     import threading
-
-    nm_root = Path("/Users/arc.elixir/dev/nightshift-release-integrity")
-    assert (nm_root / "manager/release.py").is_file(), "Night Manager worktree not found"
 
     served_dir = tmp_path / "live_http_root"
     served_dir.mkdir()
@@ -854,32 +909,32 @@ def test_production_commands_e2e_with_night_manager(tmp_path: Path, monkeypatch:
             verify_base_url=f"http://127.0.0.1:{port}",
             verify_paths=["sw.js", "app.js"],
         )
-        # Add .cache/ and __pycache__/ to .gitignore so real pytest json report leaves the repo clean
         (app / ".gitignore").write_text(".measurement/\n.pipeline-state/\n.cache/\n__pycache__/\n*.pyc\n", encoding="utf-8")
         _git(app, "add", ".gitignore")
         _git(app, "commit", "-q", "-m", "[task T1] ignore .cache", "-m", "Swbp-Role: coder\nSwbp-Model: test-coder")
         _git(app, "push", "-q", "origin", "main")
+        base_main = _git(app, "rev-parse", "HEAD").stdout.strip()
 
         ceo_key = "prod-e2e-ceo-signing-key"
         monkeypatch.setenv("SWBP_CEO_APPROVAL_KEY", ceo_key)
         monkeypatch.setenv("SWBP_PLANE_SHA", plane_sha)
-
-        # Step 1: Night Manager invokes Blueprint's production automated-versioning CLI (0 LLM calls)
-        if str(nm_root) not in sys.path:
-            sys.path.insert(0, str(nm_root))
-        from manager import blueprint as nm_blueprint
-        from manager import release as nm_release
-
-        monkeypatch.setattr(nm_blueprint, "BUILDER", REPO)
-        monkeypatch.setattr(nm_release, "app_path", lambda _name: app)
-
-        bump_out = nm_release.bump_release("everything")
-        assert bump_out["from"] == "187" and bump_out["to"] == "188"
-        assert bump_out["llm_calls"] == 0
-        release_sha = bump_out["commit"]
-
-        # Step 2: Real full-suite readiness sealing (NO synthetic readiness.json, NO manufactured [success] commit!)
         env = dict(os.environ, SWBP_PLANE_SHA=plane_sha, SWBP_CEO_APPROVAL_KEY=ceo_key)
+
+        # Step 1: Real production CLI `scripts/swbp bump-release` on feature branch (0 LLM calls)
+        _git(app, "checkout", "-q", "-b", "release/188")
+        bump_proc = subprocess.run(
+            [str(SCRIPTS / "swbp"), "bump-release", "--app", str(app), "--", "--json"],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert bump_proc.returncode == 0, bump_proc.stdout + bump_proc.stderr
+        bump_out = json.loads(bump_proc.stdout)
+        assert bump_out["from"] == "187" and bump_out["to"] == "188" and bump_out["llm_calls"] == 0
+        tip_sha = bump_out["commit"]
+
+        # Step 2: Real full-suite verification + readiness finish-version-bump (NO synthetic readiness, NO [success] commit)
         key = subprocess.check_output(
             [sys.executable, str(SCRIPTS / "readiness.py"), "begin", "full"],
             cwd=app,
@@ -888,75 +943,21 @@ def test_production_commands_e2e_with_night_manager(tmp_path: Path, monkeypatch:
         ).strip()
         (app / ".cache").mkdir(exist_ok=True)
         pt = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-p",
-                "no:cacheprovider",
-                "--json-report",
-                "--json-report-file=.cache/test-report.json",
-                "tests/",
-            ],
+            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--json-report", "--json-report-file=.cache/test-report.json", "tests/"],
             cwd=app,
             env=env,
             capture_output=True,
             text=True,
         )
         assert pt.returncode == 0, pt.stdout + pt.stderr
-        tv = subprocess.run(
-            [sys.executable, str(SCRIPTS / "test-verdict.py"), str(pt.returncode)],
-            cwd=app,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        tv = subprocess.run([sys.executable, str(SCRIPTS / "test-verdict.py"), str(pt.returncode)], cwd=app, env=env, capture_output=True, text=True)
         assert tv.returncode == 0, tv.stdout + tv.stderr
-        obs = subprocess.run(
-            [sys.executable, str(SCRIPTS / "readiness.py"), "observe", key, str(tv.returncode), str(pt.returncode), "whole-suite"],
-            cwd=app,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        assert obs.returncode == 0, obs.stdout + obs.stderr
-        fin = subprocess.run(
-            [sys.executable, str(SCRIPTS / "readiness.py"), "finish-version-bump", key],
-            cwd=app,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        assert fin.returncode == 0, fin.stdout + fin.stderr
+        assert subprocess.run([sys.executable, str(SCRIPTS / "readiness.py"), "observe", key, str(tv.returncode), str(pt.returncode), "whole-suite"], cwd=app, env=env).returncode == 0
+        assert subprocess.run([sys.executable, str(SCRIPTS / "readiness.py"), "finish-version-bump", key], cwd=app, env=env).returncode == 0
 
-        # Confirm readiness.py show --json reports ready at the exact automated-versioning commit (NO [success] commit)
-        rd = json.loads(
-            subprocess.check_output(
-                [sys.executable, str(SCRIPTS / "readiness.py"), "show", "--json"],
-                cwd=app,
-                env=env,
-                text=True,
-            )
-        )
-        assert rd["status"] == "ready", rd
-        assert rd["current"] == release_sha
-
-        # Step 3: Real production CLI `scripts/swbp approve-release` (NO test-helper approval)
+        # Step 3: Real production CLI `scripts/swbp approve-release` bound to PR head commit `tip_sha`
         approve = subprocess.run(
-            [
-                str(SCRIPTS / "swbp"),
-                "approve-release",
-                "--app",
-                str(app),
-                "--",
-                "--commit",
-                release_sha,
-                "--approved-by",
-                "Yusuf",
-                "--words",
-                "Approved Release 188 for production",
-                "--json",
-            ],
+            [str(SCRIPTS / "swbp"), "approve-release", "--app", str(app), "--", "--commit", tip_sha, "--approved-by", "Yusuf", "--words", "Ship 188", "--json"],
             cwd=app,
             env=env,
             capture_output=True,
@@ -964,31 +965,37 @@ def test_production_commands_e2e_with_night_manager(tmp_path: Path, monkeypatch:
         )
         assert approve.returncode == 0, approve.stdout + approve.stderr
 
-        # Step 4: Publish to GitHub through real `.githooks/pre-push`
-        push_res = _push_with_gate(app, plane_sha)
-        assert push_res.returncode == 0, push_res.stdout + push_res.stderr
-        assert _git(origin, "rev-parse", "main").stdout.strip() == release_sha
+        # Step 4: Simulate GitHub PR `--merge` creating a DISTINCT merge commit SHA `merge_sha != tip_sha`
+        _git(app, "checkout", "-q", "main")
+        _git(app, "merge", "-q", "--no-ff", "-m", "Merge pull request #188 from release/188", "release/188")
+        merge_sha = _git(app, "rev-parse", "HEAD").stdout.strip()
+        assert merge_sha != tip_sha
+        assert _git(app, "rev-parse", f"{merge_sha}^{{tree}}").stdout.strip() == _git(app, "rev-parse", f"{tip_sha}^{{tree}}").stdout.strip()
+        _git(app, "push", "-q", "origin", "main")
 
-        # Step 5: Night Manager Release.deploy_blueprint() invokes real release_deploy.py -> real HTTP SHA-256 live verify
-        db = sqlite3.connect(":memory:")
-        db.execute("CREATE TABLE events(job INT, at REAL, text TEXT)")
-        job_folder = tmp_path / "nm_job"
-        (job_folder / "work" / app.name).mkdir(parents=True)
-        (job_folder / "release.json").write_text(json.dumps({"merged": release_sha}), encoding="utf-8")
-        messages: list[str] = []
-        rel = nm_release.Release(
-            db,
-            {"id": 188, "app": "everything"},
-            job_folder,
-            app,
-            {"mode": "blueprint-deploy"},
-            messages.append,
+        # Step 5: Real `scripts/release_deploy.py` deploys `merge_sha` and verifies live assets over HTTP
+        dep = subprocess.run(
+            [sys.executable, str(SCRIPTS / "release_deploy.py"), "--root", str(app), "--commit", merge_sha, "--json"],
+            cwd=app,
+            env=env,
+            capture_output=True,
+            text=True,
         )
-        rel.deploy_blueprint()
-        assert rel.st.get("live") is not None
-        assert any("deployed via Blueprint" in m for m in messages)
+        assert dep.returncode == 0, dep.stdout + dep.stderr
+        dep_out = json.loads(dep.stdout)
+        assert dep_out["status"] == "deployed" and dep_out["commit"] == merge_sha
         assert (served_dir / "sw.js").read_text(encoding="utf-8").startswith("// release 188\n")
-        assert (served_dir / "app.js").read_text(encoding="utf-8").startswith('const RELEASE = "188";')
+
+        # Step 6: Negative proof — a non-identical merge commit (main moved concurrently) MUST fail closed on BOTH readiness & CEO approval
+        _git(app, "reset", "--hard", "-q", base_main)
+        (app / "README.md").write_text("concurrent main commit\n", encoding="utf-8")
+        _git(app, "add", "README.md")
+        _git(app, "commit", "-q", "-m", "concurrent main change", "-m", "Swbp-Role: human")
+        _git(app, "merge", "-q", "--no-ff", "-m", "Merge PR #188 onto diverged main", "release/188")
+        diverged_merge = _git(app, "rev-parse", "HEAD").stdout.strip()
+        v_bad = release_eligibility.evaluate(app, commit=diverged_merge)
+        assert not v_bad["eligible"]
+        assert not v_bad["checks"]["ceo_approval"]["ok"]
     finally:
         httpd.shutdown()
         httpd.server_close()

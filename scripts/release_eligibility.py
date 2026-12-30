@@ -172,6 +172,29 @@ def _load_ceo_approval_key() -> str:
     return ""
 
 
+def _is_tree_identical_merge_of(root: Path, merge_sha: str, target_sha: str) -> bool:
+    """Return True iff `merge_sha` is a 2-parent merge commit whose second parent is
+    `target_sha`, whose first parent is already an ancestor of `target_sha` (no concurrent
+    commits on main), and whose git tree SHA is byte-for-byte identical to `target_sha`.
+    """
+    if not SHA_RE.fullmatch(merge_sha) or not SHA_RE.fullmatch(target_sha):
+        return False
+    par_p = _git(root, "rev-list", "--parents", "-n", "1", merge_sha)
+    if par_p.returncode != 0:
+        return False
+    parents = par_p.stdout.strip().split()[1:]
+    if len(parents) != 2 or parents[1] != target_sha:
+        return False
+    anc_p = _git(root, "merge-base", "--is-ancestor", parents[0], target_sha)
+    if anc_p.returncode != 0:
+        return False
+    m_tree = _git(root, "rev-parse", "--verify", f"{merge_sha}^{{tree}}")
+    t_tree = _git(root, "rev-parse", "--verify", f"{target_sha}^{{tree}}")
+    if m_tree.returncode != 0 or t_tree.returncode != 0:
+        return False
+    return m_tree.stdout.strip() == t_tree.stdout.strip()
+
+
 def verify_ceo_approval(
     root: Path,
     candidate: str,
@@ -183,6 +206,8 @@ def verify_ceo_approval(
     Fail-closed: requires a trusted HMAC verification key (SWBP_CEO_APPROVAL_KEY or
     SWBP_CEO_APPROVAL_KEY_FILE) and a valid HMAC signature over the record checksum.
     Unsigned checksum-only files and commit-message claims are NEVER accepted.
+    For GitHub PR `--merge` commits, an approval bound to the PR head commit is accepted
+    ONLY when the merge commit is proven tree-identical with no concurrent main commits.
     """
     key = _load_ceo_approval_key()
     if not key:
@@ -211,9 +236,10 @@ def verify_ceo_approval(
     expected_mac = hmac.new(key.encode("utf-8"), expected_checksum.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(provided_mac, expected_mac):
         return False, "CEO release authorization HMAC verification failed (fabricated approval)"
-    if rec.get("commit") != candidate:
+    approved_commit = str(rec.get("commit", ""))
+    if approved_commit != candidate and not _is_tree_identical_merge_of(root, candidate, approved_commit):
         return False, (
-            f"CEO release authorization is for commit {str(rec.get('commit', 'none'))[:12]}, "
+            f"CEO release authorization is for commit {approved_commit[:12] or 'none'}, "
             f"not candidate {candidate[:12]}"
         )
     if release_ver is not None and str(rec.get("release_version", "")) != str(release_ver):

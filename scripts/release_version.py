@@ -63,6 +63,36 @@ def _safe_relpath(root: Path, rel: str, *, allow_missing: bool = False) -> Path:
     return full
 
 
+MANIFEST_REL = "scripts/.approved/frozen-manifest"
+
+
+def _verify_config_pinned(root: Path, cfg_sha: str, rev: str = "") -> None:
+    """Fail closed if scripts/.approved/frozen-manifest exists and does not pin .swbp-release.json."""
+    if rev:
+        entry = git(root, "ls-tree", "--full-tree", rev, "--", MANIFEST_REL).split()
+        if not entry:
+            return
+        if entry[0] not in ("100644", "100755"):
+            raise VersionError(f"{MANIFEST_REL} is not a regular file at {rev[:12]}")
+        mf_text = subprocess.run(
+            ["git", "cat-file", "blob", entry[2]], cwd=root, check=True, capture_output=True
+        ).stdout.decode("utf-8")
+    else:
+        mf_path = root / MANIFEST_REL
+        if mf_path.is_symlink():
+            raise VersionError(f"{MANIFEST_REL} cannot be a symlink")
+        if not mf_path.is_file():
+            return
+        mf_text = mf_path.read_text(encoding="utf-8")
+    expected = f"{cfg_sha}  {CONFIG_FILE.as_posix()}"
+    if not any(line.strip() == expected for line in mf_text.splitlines()):
+        where = f"at {rev[:12]}" if rev else "in checkout"
+        raise VersionError(
+            f"{CONFIG_FILE} is not pinned with matching SHA-256 in {MANIFEST_REL} {where} "
+            "(possible config tampering outside TPM freeze)"
+        )
+
+
 def load_config(root: Path, rev: str = "") -> tuple[dict, str]:
     """Load and validate `.swbp-release.json` from checkout or a git revision."""
     if rev:
@@ -77,6 +107,8 @@ def load_config(root: Path, rev: str = "") -> tuple[dict, str]:
     else:
         cfg_path = _safe_relpath(root, CONFIG_FILE.as_posix())
         raw_bytes = cfg_path.read_bytes()
+    cfg_sha = hashlib.sha256(raw_bytes).hexdigest()
+    _verify_config_pinned(root, cfg_sha, rev=rev)
     try:
         cfg = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -113,7 +145,7 @@ def load_config(root: Path, rev: str = "") -> tuple[dict, str]:
         if key in seen_files:
             raise VersionError(f"duplicate target rule for {f}")
         seen_files.add(key)
-    return cfg, hashlib.sha256(raw_bytes).hexdigest()
+    return cfg, cfg_sha
 
 
 def parse_version(ver: str, scheme: str) -> tuple[int, ...]:
@@ -449,6 +481,8 @@ def bump(
         ])
         subject = f"[release-version] bump {current} -> {target_ver}"
         env = {**os.environ, "SWBP_EXTRA_TRAILERS": extra_trailers}
+        # Honest no-LLM identity: never inherit a model name into automated-versioning commits.
+        env.pop("SWBP_PROV_MODEL", None)
         cmd = [
             "bash", "-c",
             'source "$1"; shift; swbp_commit pipeline "$1" "${@:2}"',
@@ -469,8 +503,9 @@ def bump(
 def verify_commit(root: Path, sha: str) -> tuple[bool, str]:
     """Independently verify that `sha` is a strictly valid automated-versioning commit.
 
-    Used by `adherence_audit.py` and `role_exceptions.py` so a spoofed or tampered
-    versioning commit that modifies ANY unrelated line or file is rejected as a D-319 breach.
+    Used by `adherence_audit.py`, `role_exceptions.py`, and `readiness.py` so a spoofed or
+    tampered versioning commit (wrong author/model, unpinned config, or ANY unrelated edit)
+    is rejected as a D-319 breach.
     """
     try:
         full_sha = git(root, "rev-parse", "--verify", f"{sha}^{{commit}}").strip()
@@ -483,17 +518,30 @@ def verify_commit(root: Path, sha: str) -> tuple[bool, str]:
             out = git(root, "log", "-1", f"--format=%(trailers:key={key},valueonly,separator=%x2c)", full_sha)
             return out.strip()
 
+        author_email = git(root, "log", "-1", "--format=%ae", full_sha).strip().lower()
+        if author_email != "swbp-pipeline-unset@swbp.invalid":
+            return False, f"impersonated author email: {author_email!r} (expected swbp-pipeline-unset@swbp.invalid)"
         role = trailer("Swbp-Role").lower()
+        model = trailer("Swbp-Model").lower()
+        plane = trailer("Swbp-Plane")
         op = trailer("Swbp-Operation").lower()
         ver_from = trailer("Swbp-Release-From")
         ver_to = trailer("Swbp-Release-To")
         cfg_sha_trailer = trailer("Swbp-Release-Config-SHA256")
         if role != "pipeline" or op != "automated-versioning":
             return False, f"invalid trailers (role={role!r}, operation={op!r})"
+        if model != "unset":
+            return False, f"expected Swbp-Model=unset (0 LLM calls), got {model!r}"
+        if not plane:
+            return False, "missing Swbp-Plane trailer"
         if not ver_from or not ver_to:
             return False, "missing Swbp-Release-From or Swbp-Release-To trailer"
 
+        # Verify .swbp-release.json is pinned in scripts/.approved/frozen-manifest at BOTH parent and commit.
+        _, parent_cfg_sha = load_config(root, rev=parent)
         cfg, cfg_sha = load_config(root, rev=full_sha)
+        if parent_cfg_sha != cfg_sha:
+            return False, ".swbp-release.json cannot be modified inside an automated-versioning commit"
         if cfg_sha_trailer and cfg_sha_trailer != cfg_sha:
             return False, "Swbp-Release-Config-SHA256 does not match committed .swbp-release.json"
         # Config itself must not have been altered in the versioning commit.

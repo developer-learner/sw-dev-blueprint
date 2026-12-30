@@ -45,10 +45,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-FREEZE_ONLY = ("tests/", "scripts/.approved/")
+FREEZE_ONLY = ("tests/", "scripts/.approved/", ".swbp-release.json")
 ADAPTATIONS = frozenset({
     ".swbp",
-    ".swbp-release.json",
     ".gate-paths",
     "opencode.json",
     # D-222: apps normally carry no sandbox files (the builder owns the
