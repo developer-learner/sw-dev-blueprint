@@ -95,7 +95,8 @@ def verify_clean_candidate(repo: Path) -> tuple[str, str]:
 def _clone_candidate(repo: Path, dest: Path, head_sha: str, tree_sha: str) -> None:
     """Create an isolated clone checked out at the exact verified candidate commit."""
     clone_res = subprocess.run(
-        ["git", "clone", "-q", "--no-local", "--no-checkout", str(repo), str(dest)],
+        ["git", "clone", "-q", "--no-local", "--no-checkout", "--depth=1",
+         "--single-branch", "--no-tags", str(repo), str(dest)],
         capture_output=True,
         text=True,
         check=False,
@@ -111,8 +112,7 @@ def _clone_candidate(repo: Path, dest: Path, head_sha: str, tree_sha: str) -> No
     )
     if co_res.returncode != 0:
         raise ValueError(f"isolated checkout failed: {(co_res.stderr or co_res.stdout).strip()}")
-    got_head = _git(dest, "rev-parse", "--verify", "HEAD")
-    got_tree = _git(dest, "rev-parse", "--verify", "HEAD^{tree}")
+    got_head, got_tree = verify_clean_candidate(dest)
     if got_head != head_sha or got_tree != tree_sha:
         raise ValueError("isolated clone candidate mismatch")
     (dest / ".cache").mkdir(exist_ok=False)
@@ -225,6 +225,12 @@ def extract_collected_nodeids(report: dict[str, Any]) -> list[str]:
             found.append(nodeid)
     if not found:
         raise ValueError("discovery produced no leaf test node-IDs")
+    # A bare frozen family can match even one surviving parameter. Compare
+    # against pytest's independent count before distributing any cases.
+    summary = report.get("summary")
+    count = summary.get("collected") if isinstance(summary, dict) else None
+    if type(count) is not int or count != len(found):
+        raise ValueError("discovery count disagrees with collected test cases")
     return found
 
 
@@ -249,7 +255,12 @@ def validate_worker_report(
     if rc not in (0, 1, 2):
         raise ValueError(f"unexpected worker exit code {rc}")
     tests, ids, failed_collectors = checked_records(report, rc)
-    if rc == 0 and any(t["outcome"] in ("failed", "error") for t in tests):
+    if (rc == 2) != bool(failed_collectors):
+        raise ValueError("inconsistent worker collection status")
+    failed = any(t["outcome"] in ("failed", "error") for t in tests)
+    if rc == 1 and not failed:
+        raise ValueError("worker failed without a failing test record")
+    if rc == 0 and failed:
         raise ValueError("worker exited 0 despite failed/error test records")
     expected_shard = set(shard)
     extra = sorted(ids - expected_shard)
@@ -322,28 +333,12 @@ def merge_worker_results(
     return combined_rc, merged_report
 
 
-def _terminate_proc(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
+def _signal_group(proc: subprocess.Popen[str], sig: int) -> None:
+    # A child may still hold the pipe after the session leader exited.
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except OSError:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-
-
-def _kill_proc(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
 
 
 def _cleanup_work_containers(work: Path) -> None:
@@ -369,7 +364,7 @@ def _cleanup_work_containers(work: Path) -> None:
                 "podman",
                 "inspect",
                 "--format",
-                "{{.Id}}\t{{range .Mounts}}{{.Source}} {{end}}",
+                "{{.Id}}\t{{json .Mounts}}",
                 *cids,
             ],
             capture_output=True,
@@ -382,9 +377,13 @@ def _cleanup_work_containers(work: Path) -> None:
     victims: list[str] = []
     for line in insp.stdout.splitlines():
         cid, sep, mounts = line.partition("\t")
-        if sep and any(
-            m == prefix or m.startswith(prefix + os.sep) for m in mounts.split()
-        ):
+        if not sep:
+            continue
+        try:
+            sources = [m["Source"] for m in json.loads(mounts)]
+        except (ValueError, TypeError, KeyError):
+            continue
+        if any(isinstance(m, str) and m.startswith(prefix + os.sep) for m in sources):
             victims.append(cid.strip())
     if victims:
         try:
@@ -400,8 +399,8 @@ def _cleanup_work_containers(work: Path) -> None:
 
 
 def run_parallel(repo: Path, plane: Path, workers: int) -> int:
-    if workers < 2:
-        print(f"parallel-tests: workers must be >= 2, got {workers}", file=sys.stderr)
+    if not 2 <= workers <= 9:
+        print(f"parallel-tests: workers must be between 2 and 9, got {workers}", file=sys.stderr)
         return 3
     sandbox = (plane / "scripts" / "sandbox-run.sh").resolve()
     verdict_script = (plane / "scripts" / "test-verdict.py").resolve()
@@ -423,32 +422,17 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
     work = Path(tempfile.mkdtemp(prefix="swbp-parallel-")).resolve()
     state_lock = threading.Lock()
     cancel_event = threading.Event()
-    active_procs: dict[int, subprocess.Popen[str]] = {}
     interrupted_sig: list[int] = []
     fatal: dict[str, Any] = {}
 
-    def cancel_all() -> None:
-        cancel_event.set()
-        with state_lock:
-            procs = list(active_procs.values())
-        for proc in procs:
-            _terminate_proc(proc)
-
     def record_fatal(kind: str, rc: int, detail: str, worker_dir: Path | None = None) -> None:
-        should_cancel = False
         with state_lock:
             if not fatal:
                 fatal.update(kind=kind, rc=rc, detail=detail, worker_dir=worker_dir)
-                should_cancel = True
-            elif kind == "container_stop" and fatal.get("kind") != "container_stop":
-                # Only upgrade if this worker itself was not already cancelled.
-                if not cancel_event.is_set():
-                    fatal.update(kind=kind, rc=rc, detail=detail, worker_dir=worker_dir)
-        if should_cancel:
-            cancel_all()
+                cancel_event.set()
 
     def run_sandbox(cwd: Path, args: list[str]) -> tuple[int, str]:
-        if cancel_event.is_set():
+        if interrupted_sig or cancel_event.is_set():
             return 143, ""
         proc = subprocess.Popen(
             [str(sandbox), *args],
@@ -458,30 +442,27 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
             text=True,
             start_new_session=True,
         )
-        with state_lock:
-            active_procs[proc.pid] = proc
-            already_cancelled = cancel_event.is_set()
-        if already_cancelled:
-            _terminate_proc(proc)
+        # Each thread must reap its own group before the pool can shut down.
+        while not interrupted_sig and not cancel_event.is_set():
+            try:
+                _, stderr = proc.communicate(timeout=0.25)
+                return proc.returncode, stderr or ""
+            except subprocess.TimeoutExpired:
+                continue
+        _signal_group(proc, signal.SIGTERM)
         try:
-            _, stderr = proc.communicate()
-            return proc.returncode, stderr or ""
-        finally:
-            with state_lock:
-                active_procs.pop(proc.pid, None)
-
-    prev_sigint = signal.getsignal(signal.SIGINT)
-    prev_sigterm = signal.getsignal(signal.SIGTERM)
+            proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            _signal_group(proc, signal.SIGKILL)
+            proc.communicate()
+        return 143, ""
 
     def handle_signal(signum: int, _frame: Any) -> None:
+        # Never take a lock from a signal handler.
         if not interrupted_sig:
             interrupted_sig.append(signum)
-        cancel_all()
 
-    signal.signal(signal.SIGINT, handle_signal)
-    signal.signal(signal.SIGTERM, handle_signal)
-
-    try:
+    def run() -> int:
         # Step 1: Discover the complete suite in an isolated clone via unchanged sandbox.
         collect_dir = work / "collect"
         try:
@@ -494,7 +475,8 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
             collect_dir,
             [
                 "--rw", ".cache", "--",
-                "pytest", "-p", "no:cacheprovider", "-p", "swbp_hung_test",
+                "pytest", "-p", "no:cacheprovider",
+                "-p", "swbp_page_errors", "-p", "swbp_hung_test", "-p", "swbp_compare",
                 "--rootdir=.", "--collect-only", "-q",
                 "--json-report", "--json-report-file=.cache/collect-report.json",
                 "tests/",
@@ -566,7 +548,7 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
         worker_results: list[tuple[int, dict[str, Any]] | None] = [None] * len(shards)
 
         def execute_shard(idx: int, shard: list[str]) -> None:
-            if cancel_event.is_set():
+            if interrupted_sig or cancel_event.is_set():
                 return
             wdir = work / f"w{idx + 1}"
             try:
@@ -575,7 +557,7 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
                 if not cancel_event.is_set():
                     record_fatal("invalid", 3, f"worker {idx + 1}: {exc}")
                 return
-            if cancel_event.is_set():
+            if interrupted_sig or cancel_event.is_set():
                 return
             rc, stderr = run_sandbox(
                 wdir,
@@ -655,24 +637,32 @@ def run_parallel(repo: Path, plane: Path, workers: int) -> int:
             head_now, tree_now = verify_clean_candidate(repo)
             if head_now != head_sha or tree_now != tree_sha:
                 raise ValueError("candidate changed during parallel test run")
-            _write_cache_bytes(
-                repo, "test-report.json", json.dumps(merged_report).encode()
-            )
+            data = json.dumps(merged_report).encode()
+            if len(data) > max_bytes:
+                raise ValueError("combined report exceeds size limit")
+            _write_cache_bytes(repo, "test-report.json", data)
         except (OSError, ValueError) as exc:
             _unlink_cache_file(repo, "test-report.json")
             print(f"parallel-tests: {exc}", file=sys.stderr)
             return 3
 
         return combined_rc
+
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    previous = {sig: signal.signal(sig, handle_signal) for sig in signals}
+    try:
+        rc = run()
     finally:
-        signal.signal(signal.SIGINT, prev_sigint)
-        signal.signal(signal.SIGTERM, prev_sigterm)
-        with state_lock:
-            remaining = list(active_procs.values())
-        for proc in remaining:
-            _kill_proc(proc)
-        _cleanup_work_containers(work)
-        shutil.rmtree(work, ignore_errors=True)
+        try:
+            if interrupted_sig or fatal:
+                _cleanup_work_containers(work)
+            shutil.rmtree(work, ignore_errors=True)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            if interrupted_sig:
+                _unlink_cache_file(repo, "test-report.json")
+    return 128 + interrupted_sig[0] if interrupted_sig else rc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -680,7 +670,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Run the initial full-suite final verdict across isolated parallel workers."
     )
     parser.add_argument("--plane", required=True, help="Blueprint control-plane root")
-    parser.add_argument("--workers", required=True, type=int, help="Parallel worker count (>= 2)")
+    parser.add_argument("--workers", required=True, type=int, help="Parallel worker count (2 to 9)")
     args = parser.parse_args(argv)
     return run_parallel(Path.cwd().resolve(), Path(args.plane).resolve(), args.workers)
 

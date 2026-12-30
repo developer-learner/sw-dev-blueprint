@@ -91,7 +91,7 @@ def _make_collect_report(nodeids: list[str], exitcode: int = 0,
         collectors.append(failed_collector)
     return {
         "exitcode": exitcode,
-        "summary": {"total": 0},
+        "summary": {"total": 0, "collected": len(nodeids)},
         "collectors": collectors,
         "tests": [],
     }
@@ -180,6 +180,19 @@ else:
 worker_behaviors = cfg.get("behaviors", {})
 for nid in shard:
     b = worker_behaviors.get(nid)
+    if b == "ignore_term":
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        log_path.with_suffix(".ready").touch()
+        time.sleep(6)
+        log_path.with_suffix(".leaked").touch()
+    if b == "stop_after_peer":
+        import time
+        for _ in range(200):
+            if log_path.with_suffix(".ready").exists():
+                sys.exit(125)
+            time.sleep(.025)
+        sys.exit(3)
     if b == "container_stop":
         print("podman daemon lost", file=sys.stderr)
         sys.exit(125)
@@ -636,8 +649,38 @@ def test_run_tests_dispatch_default_off_and_explicit_opt_in(tmp_path):
     assert "tests parallel initial full verdict" not in r.stdout
 
 
-@pytest.mark.parametrize("bad", ["0", "00", "09", "-1", "abc"])
+@pytest.mark.parametrize("bad", ["0", "00", "09", "10", "9" * 100, "-1", "abc"])
 def test_invalid_worker_count_dies_loudly(tmp_path, bad):
     r = _drive_run_tests(tmp_path / f"bad_{bad}", {"SWBP_TEST_WORKERS": bad}, [])
     assert r.returncode == 9
     assert "SWBP_TEST_WORKERS must be a positive integer" in r.stderr
+
+
+def test_incomplete_discovery_of_a_bare_family_fails_before_launch(tmp_path):
+    family = "tests/test_a.py::test_a"
+    repo = _make_candidate_repo(tmp_path, [family])
+    plane = _make_stub_plane(tmp_path, STUB_SANDBOX_DRIVER)
+    report = _make_collect_report([family + "[0]"])
+    report["summary"]["collected"] = 2
+    rc, err, calls = _run_parallel(repo, plane, {"collect_report": report})
+    assert rc == 3 and "discovery count" in err and len(calls) == 1
+    assert not (repo / ".cache/test-report.json").exists()
+
+
+def test_container_stop_cancels_peer_ignoring_term(tmp_path):
+    cases = ["tests/test_a.py::test_a", "tests/test_a.py::test_b"]
+    repo = _make_candidate_repo(tmp_path, cases)
+    plane = _make_stub_plane(tmp_path, STUB_SANDBOX_DRIVER)
+    cfg = {"collect_report": _make_collect_report(cases),
+           "behaviors": dict(zip(cases, ["ignore_term", "stop_after_peer"]))}
+    rc, _, _ = _run_parallel(repo, plane, cfg, workers=2)
+    assert rc == 125 and (tmp_path / "stub-log.ready").exists()
+    assert not (tmp_path / "stub-log.leaked").exists()
+    assert not (repo / ".cache/test-report.json").exists()
+
+
+def test_parallel_entry_point_rejects_unbounded_worker_count(tmp_path):
+    repo = _make_candidate_repo(tmp_path, [])
+    plane = _make_stub_plane(tmp_path, STUB_SANDBOX_DRIVER)
+    rc, _, calls = _run_parallel(repo, plane, {}, workers=10000)
+    assert rc == 3 and not calls
