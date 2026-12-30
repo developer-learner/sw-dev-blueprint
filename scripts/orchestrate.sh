@@ -3744,12 +3744,12 @@ fi
 RED_VERDICT_HEAD=""
 while :; do   # D-280: again only when a verdict with waiting rechecks is not green
 while :; do
+  TOPO=""
   # C7: one validation per scheduling pass. --schedule prints, per task in
   # topological order, the same fingerprint and depends_on that a --task
   # query of this unchanged plan prints; nothing in this pass writes the
   # plan before those values are read, and the next pass validates afresh.
   SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"
-  TOPO=""
   declare -A PLAN_FP=() PLAN_DEPS=()
   while IFS=$'\t' read -r _sid _sfp _sdeps; do
     [ -n "$_sid" ] || continue
