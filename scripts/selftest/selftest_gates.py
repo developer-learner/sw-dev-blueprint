@@ -11728,6 +11728,54 @@ def test_c2a_refuses_ambiguous_or_conflicting_dag(synth_repo, dag, expected):
     assert expected in r.stderr
 
 
+@pytest.mark.parametrize("dag", [
+    "Task order: T9 (src/a.py) -> T2",
+    "Task order: T1 (src/a.py) -> T2 -> missing",
+    "Task order: T2 (src/a.py) -> T1 (src/a.py)",
+    "`src/b.py` depends on `src/a.py`, src/c.py",
+    "`src/a.py` depends on `src/b.py` and src/c.py",
+    "`src/a.py` depends on nothing; except src/c.py\n`src/b.py` depends on `src/a.py`",
+])
+def test_c2a_refuses_ambiguous_order_or_partial_list(synth_repo, dag):
+    _setup_c2a_no_edit(synth_repo, dag=dag)
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous" in r.stderr and not r.stdout
+
+
+def test_c2a_accepts_consistent_explicit_task_order(synth_repo):
+    _setup_c2a_no_edit(synth_repo, dag="Task order: T1 (src/a.py) -> T2")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["tasks"][1]["depends_on"] == ["T1"]
+
+
+def test_c2a_does_not_reassign_empty_heading(synth_repo):
+    _setup_c2a_no_edit(synth_repo, brief_a="")
+    path = synth_repo / "scripts/.approved/ERD-DELTA.md"
+    path.write_text(path.read_text().replace("### T1 ", "### T9 "))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous task id" in r.stderr and not r.stdout
+
+
+def test_c2a_dependency_example_in_brief_is_not_placement(synth_repo):
+    _setup_c2a_no_edit(synth_repo, dag="", brief_b="Example: `src/b.py` depends on `src/a.py`")
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "ambiguous dependency" in r.stderr and not r.stdout
+
+
+@pytest.mark.parametrize("path,field,bad", [
+    ("scripts/.approved/contracts.json", "changed_files", None),
+    ("delta.json", "changed_contract_ids", "src.a"),
+])
+def test_c2a_requires_valid_change_lists(synth_repo, path, field, bad):
+    _setup_c2a_no_edit(synth_repo)
+    data = json.loads((synth_repo / path).read_text())
+    data[field] = bad
+    (synth_repo / path).write_text(json.dumps(data))
+    r = run_synthesize(synth_repo, "delta.json")
+    assert r.returncode == 1 and "no verbatim coder brief" in r.stderr and not r.stdout
+
+
 def test_c2a_refuses_omitted_unchanged_file_in_multi_file_dag(synth_repo):
     """An unbriefed no_edit file omitted from a multi-file DAG is refused."""
     approved = synth_repo / "scripts" / ".approved"

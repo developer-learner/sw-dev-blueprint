@@ -3265,12 +3265,41 @@ def preview_ownership(delta, contracts, current, version, body, runtime_only=Fal
             print(f"WARNING: synthesis ownership: {n}: {reason}", file=sys.stderr)
 
 
-_DAG_NO_DEPS_RE = re.compile(
-    r"`([^`\n]+)`\s+depends on\s+(?:nothing|none)[ \t]*(?:[.;)]|$)",
-    re.I | re.M)
-_DAG_UNPARSED_DEPS_RE = re.compile(
-    r"`([^`\n]+)`\s+depends\s+on\s+(?!`)(?!(?:nothing|none)[ \t]*(?:[.;)]|$))",
-    re.I | re.M)
+def _check_acceptance_dag(body, briefs, task_ids, edges, unplaced):
+    """Only explicit, fully parsed dependencies can place an unbriefed task."""
+    if unplaced:
+        fail([f"--synthesize-plan: ambiguous Task order step(s) {sorted(set(unplaced))}"])
+    # Even an empty heading names a task. Do not silently renumber it.
+    for line in body.splitlines():
+        if (m := _BRIEF_RE.match(line)) and task_ids.get(m[2]) != m[1]:
+            fail([f"--synthesize-plan: ambiguous task id {m[1]} for {m[2]}"])
+    preamble, sections = _top_sections(body)
+    text = "\n".join([preamble, *(part for title, part in sections
+                                 if title != "Coder briefs (verbatim)")])
+    declared, _, spans = _read_delta_dag(text, briefs)
+    if declared != edges:
+        fail(["--synthesize-plan: ambiguous dependency inside a coder brief"])
+    # The shared parser can read a prefix of a list. Require the entire
+    # declaration, including any additional targets, to be understood.
+    parsed = dict(spans)
+    roots = set()
+    for m in re.finditer(r"`([^`\n]+)`\s+depends\s+on\s+", text, re.I):
+        if re.match(r"(?:nothing|none)[ \t]*[.;]?[ \t]*$", text[m.end():], re.I | re.M):
+            roots.add(m[1])
+        elif m.start() not in parsed or not re.match(
+                r"[ \t]*[.;]?[ \t]*$", text[parsed[m.start()]:], re.M):
+            fail([f"--synthesize-plan: ambiguous dependency statement for {m[1]}"])
+    for start in re.finditer(r"Task order:", text, re.I):
+        chain = _TASK_ORDER_RE.match(text, start.start())
+        if not chain or not re.match(r"[ \t]*[.;]?[ \t]*$", text[chain.end():], re.M):
+            fail(["--synthesize-plan: ambiguous Task order declaration"])
+        for step in chain[1].split("->"):
+            m = _STEP_LABEL_RE.fullmatch(step.rstrip())
+            if not m or (m[2] and any(
+                    m[2] in (path, Path(path).name) and tid != m[1]
+                    for path, tid in task_ids.items())):
+                fail([f"--synthesize-plan: ambiguous Task order step {step.strip()}"])
+    return roots
 
 
 def _acceptance_only_brief(file_path: str) -> str:
@@ -3299,18 +3328,13 @@ def _unchanged_no_brief_ineligible(
     contract_files = contracts.get("files", [])
     delta_changed = deltas[0].get("changed_files")
     contract_changed = contracts.get("changed_files", [])
-    if (not isinstance(no_edit, list) or not all(isinstance(x, str) for x in no_edit)
-            or not isinstance(contract_files, list)
-            or not all(isinstance(x, str) for x in contract_files)
-            or not isinstance(delta_changed, list)
-            or not all(isinstance(x, str) for x in delta_changed)
-            or (contract_changed is not None and (
-                not isinstance(contract_changed, list)
-                or not all(isinstance(x, str) for x in contract_changed)))):
-        return list(missing)
+    for field in (no_edit, contract_files, delta_changed, contract_changed,
+                  deltas[0].get("changed_contract_ids")):
+        if not isinstance(field, list) or not all(isinstance(x, str) for x in field):
+            return list(missing)
     no_edit_set = set(no_edit)
     contract_files_set = set(contract_files)
-    changed_set = set(delta_changed) | set(contract_changed or ())
+    changed_set = set(delta_changed) | set(contract_changed)
     return [
         f for f in missing
         if f not in no_edit_set
@@ -3322,7 +3346,7 @@ def _unchanged_no_brief_ineligible(
 
 def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     """Mechanical plan synthesis (B3): when the TPM's ERD-DELTA carries the
-    complete decomposition — a verbatim coder brief for EVERY inventory file,
+    complete decomposition — verbatim briefs except for eligible no-edit files,
     a DAG statement, and a test-to-file pin for every milestone node-id — the
     plan is fully determined and no EM call is needed. This command prints
     that plan JSON to stdout; ensure_plan then runs the full validate() gate
@@ -3332,7 +3356,7 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
     exception-only in the mechanical lane.
 
     Ownership rules (all gate-checked afterwards by validate()):
-      - one task per contracts.files entry; brief = TPM verbatim block
+      - one task per inventory file, using a frozen brief or acceptance only
       - tests = milestone_scope_ids(node-ids whose owner file is this task's:
         frozen test_mapping ∪ ERD-DELTA Test-to-file mapping) — plus, per
         D-124's v99 fix, a NEW test pinned in the delta's mapping section
@@ -3444,25 +3468,15 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
                 task_ids[file] = next(fresh)
 
     edges = {}
-    unplaced = []
     no_deps = set()
-    unparsed_deps = set()
     for _, body in erd_texts:
         local_briefs = _parse_brief_blocks(body)
-        local_edges, local_unplaced, _ = _read_delta_dag(body, local_briefs)
+        local_edges, unplaced, _ = _read_delta_dag(body, local_briefs)
+        if auto_no_edit:
+            no_deps = _check_acceptance_dag(
+                body, local_briefs, task_ids, local_edges, unplaced)
         for file_path, deps_for_file in local_edges.items():
             edges.setdefault(file_path, []).extend(deps_for_file)
-        unplaced.extend(local_unplaced)
-        if auto_no_edit:
-            preamble, sections = _top_sections(body)
-            non_brief_text = "\n".join(
-                [preamble, *(sec_body for heading, sec_body in sections
-                             if heading != "Coder briefs (verbatim)")]
-            )
-            no_deps.update(
-                m.group(1) for m in _DAG_NO_DEPS_RE.finditer(non_brief_text))
-            unparsed_deps.update(
-                m.group(1) for m in _DAG_UNPARSED_DEPS_RE.finditer(non_brief_text))
     unknown = sorted(set(edges) - set(files))
     if unknown:
         fail(["--synthesize-plan: DAG prose references non-inventory file(s) "
@@ -3478,14 +3492,6 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
               "dependencies are semantic, never assumed empty; the EM must "
               "emit the full plan"])
     if auto_no_edit:
-        if unplaced:
-            fail(["--synthesize-plan: ambiguous Task order step(s) "
-                  f"{sorted(set(unplaced))} cannot be resolved to inventory "
-                  "files"])
-        ambiguous_prose = sorted(auto_no_edit & unparsed_deps)
-        if ambiguous_prose:
-            fail(["--synthesize-plan: ambiguous dependency statement for "
-                  f"unchanged file(s) {ambiguous_prose} in ERD-DELTA"])
         conflicting_dag = sorted(
             f for f in auto_no_edit if f in no_deps and edges.get(f))
         if conflicting_dag:
@@ -3525,15 +3531,14 @@ def cmd_synthesize_plan(delta_paths, repair_inputs=None):
                   f"{changed_owned} own changed contract(s) in this delta — "
                   "cannot synthesize acceptance-only task without a brief"])
         smoke_checks = contracts.get("smoke_checks", {})
-        if smoke_checks is not None and not isinstance(smoke_checks, dict):
+        if not isinstance(smoke_checks, dict):
             fail(["--synthesize-plan: invalid contracts.smoke_checks — "
                   "cannot verify acceptance signal for unchanged file(s)"])
-        smoke_map = smoke_checks if isinstance(smoke_checks, dict) else {}
         no_acceptance = sorted(
             f for f in auto_no_edit
             if not any(owner == f for owner in ownership.values())
-            and not (isinstance(smoke_map.get(f), str)
-                     and smoke_map[f].strip()))
+            and not (isinstance(smoke_checks.get(f), str)
+                     and smoke_checks[f].strip()))
         if no_acceptance:
             fail(["--synthesize-plan: no existing acceptance signal (no owned "
                   "milestone tests and no frozen smoke_check) for unchanged "
