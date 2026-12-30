@@ -178,6 +178,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -4370,6 +4371,46 @@ def accept_plan():
     return placed
 
 
+VIEW_FIELDS = ("file", "tests", "smoke_check", "brief")
+
+
+def clear_view(view: Path) -> None:
+    """Remove a task view so that nothing of an earlier pass can be read."""
+    if view.is_symlink() or view.is_file():
+        view.unlink()
+    elif view.is_dir():
+        shutil.rmtree(view)
+
+
+def write_view(view: Path, plan: dict, plan_bytes: bytes) -> None:
+    """C9: `--task ID --field F` output for the scheduling pass, in files.
+
+    `<id>.<field>` holds exactly the bytes `--task ID --field F` prints for
+    this validation; `plan.json` holds the plan bytes it was validated from.
+    The loop reads a value only while tasks/plan.json is byte-identical to
+    that copy and asks validate-plan.py otherwise, so a re-plan inside a pass
+    is never answered from the old view. The gate holds every id to
+    ^T[0-9]+$, so an id is a plain file name. Written to a sibling and
+    renamed, so a reader never sees half a view."""
+    if (PLAN.read_bytes() if PLAN.is_file() else b"") != plan_bytes:
+        return  # the plan moved during validation: no view this pass
+    smoke = load_active_contracts().get("smoke_checks", {})
+    tmp = view.with_name(f"{view.name}.tmp{os.getpid()}")
+    clear_view(tmp)
+    tmp.mkdir(parents=True)
+    (tmp / "plan.json").write_bytes(plan_bytes)
+    for task in plan["tasks"]:
+        tid = task["id"]
+        values = {"file": task["file"], "tests": "\n".join(task["tests"]),
+                  "smoke_check": smoke.get(task["file"], ""), "brief": task["brief"]}
+        for field in VIEW_FIELDS:
+            # print()'s own encoding, so the bytes match a live query's
+            (tmp / f"{tid}.{field}").write_bytes(
+                (values[field] + "\n").encode(sys.stdout.encoding or "utf-8", sys.stdout.errors or "strict"))
+    clear_view(view)
+    tmp.rename(view)
+
+
 def main(argv):
     if argv == ["--check-boundaries"]:
         contracts = load_json(CONTRACTS, "contracts")
@@ -4425,17 +4466,26 @@ def main(argv):
         plan, _ = validate()
         print(json.dumps(plan, indent=2))
         return
-    if argv == ["--schedule"]:
+    if argv[:1] == ["--schedule"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--details")):
         # C7: the task loop's scheduling pass read --topo, then one --task
         # call per done task (fingerprint) and per candidate (depends_on),
         # each re-running this same validate() on unchanged inputs. One call
         # answers them all from one validation; the values are exactly what
         # --task ID --field fingerprint|depends_on print for that plan.
+        # C9: --details DIR also writes, from the same validation, the bytes
+        # `--task ID --field file|tests|smoke_check|brief` print, one file per
+        # task and field, plus the plan they were read from (see write_view).
+        view = Path(argv[2]) if len(argv) == 3 else None
+        if view is not None:
+            clear_view(view)  # a plan that fails the gate leaves no view behind
+        before = PLAN.read_bytes() if PLAN.is_file() else b""
         plan, order = validate()
         by_id = {t["id"]: t for t in plan["tasks"]}
         for tid in order:
             task = by_id[tid]
             print(f"{tid}\t{fingerprint(task)}\t{' '.join(task['depends_on'])}")
+        if view is not None:
+            write_view(view, plan, before)
         return
     if argv[0] == "--task" and len(argv) == 4 and argv[2] == "--field":
         plan, _ = validate()
