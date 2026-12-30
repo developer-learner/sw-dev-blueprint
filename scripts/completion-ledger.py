@@ -195,18 +195,32 @@ def reusable(args: argparse.Namespace) -> None:
 def checkpoint_digests(state: Path) -> tuple[int, dict[str, str]]:
     """Spec version and accepted digest per output file of one checkpoint."""
     spec, plan = state / "spec_version", state / "plan-validated.json"
-    if not (spec.is_file() and plan.is_file() and spec.read_text().strip().isdigit()):
+    if not (spec.is_file() and plan.is_file()):
+        return 0, {}
+    try:
+        spec_text = spec.read_text().strip()
+        if not spec_text.isdigit() or int(spec_text) < 1:
+            return 0, {}
+        tasks = load_plan(plan)
+    except (OSError, LedgerError) as exc:
+        print(f"completion-ledger: skipping unreadable checkpoint {state}: {exc}", file=sys.stderr)
         return 0, {}
     accepted = {}
-    for task in load_plan(plan):
+    for task in tasks:
         stem = state / "tasks" / task["id"]
         status, stamp = stem.with_suffix(".status"), stem.with_suffix(".sha256")
         if not (status.is_file() and stamp.is_file()):
             continue
-        value = status.read_text().strip()
+        try:
+            value = status.read_text().strip()
+            digest = stamp.read_text().strip()
+        except OSError:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            continue
         if value == "done" or (value == "pending" and stem.with_suffix(".recheck").is_file()):
-            accepted[task["file"]] = stamp.read_text().strip()
-    return int(spec.read_text()), accepted
+            accepted[task["file"]] = digest
+    return int(spec_text), accepted
 
 
 def evidence(args: argparse.Namespace) -> None:
