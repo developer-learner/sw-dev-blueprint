@@ -3756,6 +3756,76 @@ def test_phase_gate_shasum_only_tamper_still_detected(frozen_repo):
     assert "frozen spec tampered" in r.stdout
 
 
+# --- one hasher call for a whole manifest (C9) ---------------------------------
+# phase-gate.sh hashes every pinned file in one sha256sum/shasum call and pairs
+# the digests with the manifest by order. These pin that pairing on a manifest
+# of many files: the verdict and the named file must be exactly those of the
+# old one-file-at-a-time loop, whichever entry changed.
+
+def _pin_many(repo, count=12, extra=()):
+    names = [f"tests/test_{i:02d}.py" for i in range(count)] + list(extra)
+    for i, rel in enumerate(names):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"def test_{i}(): pass\n" * (i + 1))
+    names.append("tests/test_x.py")
+    (repo / "scripts" / ".approved" / "frozen-manifest").write_text("".join(
+        hashlib.sha256((repo / rel).read_bytes()).hexdigest() + "  " + rel + "\n"
+        for rel in names))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    return names
+
+
+@pytest.mark.parametrize("hasher", ["sha256sum", "shasum"])
+def test_phase_gate_names_the_one_changed_file_among_many(frozen_repo, hasher):
+    names = _pin_many(frozen_repo)
+    stub = _stubbin(frozen_repo, [*_GATE_CMDS, hasher])
+    assert _run_gate_with_path(frozen_repo, stub).returncode == 0
+    for changed in (names[0], names[6], names[-1]):
+        before = (frozen_repo / changed).read_bytes()
+        (frozen_repo / changed).write_text("changed\n")
+        r = _run_gate_with_path(frozen_repo, stub)
+        assert r.returncode == 1
+        assert f"frozen spec tampered — {changed} changed" in r.stdout
+        (frozen_repo / changed).write_bytes(before)
+
+
+def test_phase_gate_reports_the_first_changed_entry_in_manifest_order(frozen_repo):
+    names = _pin_many(frozen_repo)
+    (frozen_repo / names[9]).write_text("later\n")
+    (frozen_repo / names[4]).unlink()
+    r = _run_gate(frozen_repo)
+    assert r.returncode == 1
+    assert f"frozen spec tampered — {names[4]} changed" in r.stdout
+    assert names[9] not in r.stdout
+
+
+def test_phase_gate_pairs_odd_file_names(frozen_repo):
+    names = _pin_many(frozen_repo, 4, extra=("docs/with space.md", "docs/back\\slash.md"))
+    assert _run_gate(frozen_repo).returncode == 0, _run_gate(frozen_repo).stdout
+    (frozen_repo / "docs/with space.md").write_text("x\n")
+    r = _run_gate(frozen_repo)
+    assert r.returncode == 1 and "docs/with space.md changed" in r.stdout
+    assert names
+
+
+def test_phase_gate_falls_back_when_the_batch_cannot_be_paired(frozen_repo):
+    """A hasher answer that does not pair line for line with the files (here:
+    one digest missing) must not shift the comparison; the gate hashes each
+    file alone and still finds the changed one."""
+    names = _pin_many(frozen_repo)
+    real = shutil.which("sha256sum")
+    stub = _stubbin(frozen_repo, _GATE_CMDS)
+    (stub / "sha256sum").write_text(
+        "#!/bin/bash\n"
+        f'if [ "$#" -gt 2 ]; then "{real}" "$@" | {shutil.which("sed")} 1d; exit 0; fi\n'
+        f'exec "{real}" "$@"\n')
+    (stub / "sha256sum").chmod(0o755)
+    assert _run_gate_with_path(frozen_repo, stub).returncode == 0
+    (frozen_repo / names[5]).write_text("changed\n")
+    r = _run_gate_with_path(frozen_repo, stub)
+    assert r.returncode == 1 and f"{names[5]} changed" in r.stdout
+
+
 # --- portable hash across the maintenance scripts (D-152 family) -------------
 # phase-gate.sh is the enforcement point and regen-manifest.sh the repair
 # command it points at; both run wherever a commit happens (the sync-layer

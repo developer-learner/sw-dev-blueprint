@@ -42,6 +42,68 @@ hash_file() {
   fi
 }
 
+# check_manifest <manifest> <frozen|control>: hash every listed file in ONE
+# hasher call (one subprocess per file cost ~0.7 s on 125 frozen files, about
+# twice per task), then report the first entry, in manifest order, whose bytes
+# differ. Verdict, order and message are those of the per-file loop it
+# replaces; when the hasher output cannot be paired with the files (an
+# unreadable or vanished file, an escaped name), it falls back to hashing each
+# file alone. Only bash builtins plus the hasher: the gate's PATH may hold
+# nothing else (stock macOS hook, selftest stubbins).
+check_manifest() {
+  local manifest="$1" kind="$2" expected_hash path actual out line
+  local want=() paths=() here=() present=() got=() n k j
+  while IFS='  ' read -r expected_hash path; do
+    [ -z "$expected_hash" ] && continue
+    [ -z "$path" ] && continue
+    # Defense-in-depth for manifests frozen before refreeze.sh learned to
+    # exclude bytecode caches — skip such entries so an old project isn't
+    # forced to re-freeze just to clear a false tamper alarm.
+    if [ "$kind" = frozen ]; then
+      case "$path" in
+        */__pycache__/*|*/.pytest_cache/*) continue ;;
+      esac
+    fi
+    want+=("$expected_hash"); paths+=("$path")
+    if [ -f "$path" ]; then here+=(1); present+=("$path"); else here+=(0); fi
+  done < "$manifest"
+  if [ "${#present[@]}" -gt 0 ]; then
+    out=""
+    if command -v sha256sum >/dev/null 2>&1; then
+      out=$(sha256sum -- "${present[@]}" 2>/dev/null) || out=""
+    elif command -v shasum >/dev/null 2>&1; then
+      out=$(shasum -a 256 -- "${present[@]}" 2>/dev/null) || out=""
+    else
+      hash_file "${present[0]}" >/dev/null   # fails closed with the clear message
+    fi
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line=${line#\\}
+      got+=("${line%% *}")
+    done <<< "$out"
+    if [ "${#got[@]}" -ne "${#present[@]}" ]; then
+      got=()
+      for path in "${present[@]}"; do
+        if [ -f "$path" ]; then got+=("$(hash_file "$path")"); else got+=(MISSING); fi
+      done
+    fi
+  fi
+  n=${#paths[@]}; k=0; j=0
+  while [ "$k" -lt "$n" ]; do
+    path=${paths[$k]}
+    if [ "${here[$k]}" = 1 ]; then actual=${got[$j]}; j=$((j + 1)); else actual=MISSING; fi
+    if [ "$actual" != "${want[$k]}" ]; then
+      if [ "$kind" = frozen ]; then
+        echo "GATE FAIL: frozen spec tampered — $path changed outside scripts/refreeze.sh"
+      else
+        echo "GATE FAIL: control plane tampered — $path (expected ${want[$k]}, got $actual)"
+      fi
+      exit 1
+    fi
+    k=$((k + 1))
+  done
+}
+
 # D-186: a builder-targeted app (marked by .swbp) hosts no plane — it runs
 # from a content-addressed snapshot of the pinned builder ref, so there is
 # nothing here to hash. The frozen-spec check below still runs. (The linked-
@@ -60,19 +122,7 @@ for MANIFEST in scripts/.manifest-template scripts/.manifest-project; do
     echo "GATE FAIL: control-plane manifest missing: $MANIFEST"
     exit 1
   fi
-  while IFS='  ' read -r expected_hash path; do
-    [ -z "$expected_hash" ] && continue
-    [ -z "$path" ] && continue
-    if [ -f "$path" ]; then
-      actual=$(hash_file "$path")
-    else
-      actual="MISSING"
-    fi
-    if [ "$actual" != "$expected_hash" ]; then
-      echo "GATE FAIL: control plane tampered — $path (expected $expected_hash, got $actual)"
-      exit 1
-    fi
-  done < "$MANIFEST"
+  check_manifest "$MANIFEST" control
 done
 
 # Frozen-spec integrity (D-31). The frozen TPM artifacts (PRD/ERD/contracts/
@@ -91,25 +141,7 @@ if [ -f "$FROZEN_VERSION" ]; then
     echo "GATE FAIL: frozen spec present ($FROZEN_VERSION) but $FROZEN is missing — integrity cannot be verified (D-31)"
     exit 1
   }
-  while IFS='  ' read -r expected_hash path; do
-    [ -z "$expected_hash" ] && continue
-    [ -z "$path" ] && continue
-    # Defense-in-depth for manifests frozen before refreeze.sh learned to
-    # exclude bytecode caches — skip such entries so an old project isn't
-    # forced to re-freeze just to clear a false tamper alarm.
-    case "$path" in
-      */__pycache__/*|*/.pytest_cache/*) continue ;;
-    esac
-    if [ -f "$path" ]; then
-      actual=$(hash_file "$path")
-    else
-      actual="MISSING"
-    fi
-    if [ "$actual" != "$expected_hash" ]; then
-      echo "GATE FAIL: frozen spec tampered — $path changed outside scripts/refreeze.sh"
-      exit 1
-    fi
-  done < "$FROZEN"
+  check_manifest "$FROZEN" frozen
   # INV-1 addition coverage: the hash loop catches modification and deletion
   # of pinned files, but a hand-added new tests/test_x.py is invisible to it
   # and would run in the frozen suite (and the on-demand --full-suite
