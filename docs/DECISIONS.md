@@ -41,6 +41,25 @@ section is worded to match none of the adherence audit's patterns, and the audit
 out of what it reads (D-333), so a commit title can never count as telling the CEO something.
 **Do not suggest:** a label that someone must remember to write, or a second count.
 
+## D-336 — 2026-12-30 — A third-party file format needs one real sample
+
+**Decision:** D-56's rule for external interfaces covers file formats and data written by
+other programs. The TPM declares the format in `contracts.externals` with one real sample
+as its capture (public-domain, or made by the operator with the real program; never the
+CEO's own data), and at least one frozen test reads that sample. A binary sample is staged
+as `captures/<name>.b64` so it travels through the text shuttle, and through prepared
+handoffs once Night Manager carries `captures/` whole (its R3 change, merged with this one).
+The operator stages the sample, kept small; its notes say what the real program shows.
+No new check: refreeze already refuses a declared external without its capture, so that
+existing refusal will be seen more often.
+**Reason:** Testchat v169 (EPUB and MOBI) froze green with "all MOBI inputs synthetic
+in-memory fixtures". The reader unpacked the PalmDOC header with the wrong layout; the
+fixture, written by the same TPM, passed anyway. v171 corrected it. Everything M3.5's
+pairing race showed only on the real network: the same family.
+**Limits:** the TPM still decides that a file is third-party; nothing detects an
+undeclared one.
+**Do not suggest:** a mechanical detector for formats, or real data from the CEO's files.
+
 ## D-335 — 2026-12-30 — Recalibrate D-60 coder sizing for Qwen4-35B-A3B and Muse Glimmer 1.5 30B
 
 **Decision:** Update the D-60 coder-sizing profile encoded in `.opencode/prompts/em-plan.md`, `scripts/orchestrate.sh`, and `docs/TPM-ROLE.md` from the original Qwen3.6-27B limits (~150 lines / at most 2 edits) to:
