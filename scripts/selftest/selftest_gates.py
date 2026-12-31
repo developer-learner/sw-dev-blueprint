@@ -5427,7 +5427,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -7358,7 +7358,7 @@ def freezable_repo(tmp_path):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py", "check-ui-tests.py",
+        "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7646,7 +7646,7 @@ def _install_refreeze_scripts(repo):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py", "check-ui-tests.py",
+        "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7699,7 +7699,7 @@ def greenfield_repo(tmp_path):
         "test_mapping": {"tests/test_delta.py::test_first": "src/app.py"},
     }))
     (approved / "incoming" / "tests" / "test_delta.py").write_text(
-        "def test_first():\n    assert False\n")
+        "def test_first():\n    from src.app import app\n    assert app\n")
     (tmp_path / ".gitignore").write_text("scripts/.approved/incoming/\n")
     _init_git(tmp_path)
     return tmp_path

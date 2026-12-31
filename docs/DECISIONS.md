@@ -21,6 +21,23 @@
 
 ## Decisions
 
+## D-338 — 2026-12-31 — A pinned test reaches the file it is pinned to, and can fail
+
+**Decision:** `refreeze.sh` runs `scripts/check-pinned-tests.py` on the merged preview, beside INV-4. A test in
+`contracts.test_mapping` is refused when it drives code directly but never calls anything imported from its pinned
+file (R1), or when every assert or `pytest.raises` in it sits inside a try that swallows the failure (R2). A test that
+takes fixtures, starts a process, opens a page or calls a helper its own file defines may reach the file
+indirectly and is not judged by R1.
+**Reason:** the product acceptance stress test (2026-12-30) froze and built four such suites through the real launcher:
+`test_negative_tip_refused` that checked zero people instead, tests that called a local copy of the function, and
+tests that swallowed their own `AssertionError`. Every gate passed and Night Manager reported the builds ready. The
+D-75 red-before-green check cannot see them: a delta that adds a module fails collection before the build, so the
+check is inconclusive.
+**Limits:** it reads structure only. It cannot tell whether an assertion checks the right value, and an indirect
+test can still be vacuous. Methods of test classes and pins to non-Python files are not checked.
+**Do not suggest:** running the pinned tests to decide this (D-75 already runs them), or applying R1 to fixture-driven
+tests, which reach their file through the fixture.
+
 ## D-341 — 2026-12-30 — Retire the D-80 debt warning, correct stale role text, and reuse fixed git reads inside a finish step
 
 **Decision:**

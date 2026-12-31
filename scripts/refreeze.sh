@@ -577,6 +577,14 @@ INV4_CONTRACTS="$APPROVED/contracts.json"
   || python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
   || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
+# --- D-338: a pinned test reaches the file it is pinned to, and can fail -----
+# Checked on the same merged preview as INV-4: a correctly named test that
+# calls another module, a local copy of the function, or an assertion that a
+# try swallows would otherwise accept its task with nothing proved.
+[ "$CONTRACTS_USABLE" = 0 ] \
+  || python3 "$PLANE_DIR/scripts/check-pinned-tests.py" --tests "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
+  || { record_catch check-pinned-tests; reject "D-338 rejected the delta — a pinned test proves nothing about its file (each one is named above)"; }
+
 # --- D-300: a control or page this freeze adds is used by a browser test --------
 # D-315, same script: a new web app's browser tab has its own name and icon.
 # The CEO judges look and feel; whether a flow works is the suite's to prove. The
