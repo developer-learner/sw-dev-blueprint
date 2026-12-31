@@ -311,3 +311,34 @@ def test_repair_brief_fallback_and_cap():
     assert len(capped) <= h.REPAIR_BRIEF_LIMIT
     assert capped.startswith("All groups for src/main.py have applied.")
     assert capped.endswith("...")
+
+
+def test_native_js_diagnostic_recovers_remote_declaration_and_cleanup():
+    failure = (
+        "JavaScript check (D-290): src/static/app.js:696: uses streamState, "
+        "which is not declared, imported or built in;src/static/app.js:725: "
+        "uses tpsTimer, which is not declared, imported or built in"
+    )
+    assert h.failure_identifiers(failure) == ["streamState", "tpsTimer"]
+    source = [""] * 730
+    source[695] = "streamState.end();"
+    source[724] = "clearInterval(tpsTimer);"
+    regions = {"globals": [60, 95], "setup": [280, 375], "cleanup": [690, 730]}
+    packet = dict(
+        file="src/static/app.js",
+        changes=[
+            dict(region="globals", instruction="Remove the global tpsTimer."),
+            dict(region="globals", instruction="Other change " + "x" * 2100),
+            dict(region="setup", instruction="Unrelated edit " + "y" * 2100),
+            dict(region="setup", instruction="Declare streamState in sendMessage."),
+            dict(
+                region="cleanup", instruction="Clear streamState.timer on completion."
+            ),
+        ],
+    )
+    brief = h.repair_brief(packet, regions, "\n".join(source), failure)
+    assert "Declare streamState in sendMessage." in brief
+    assert "Remove the global tpsTimer." in brief
+    assert "Clear streamState.timer on completion." in brief
+    assert "> 696: streamState.end();" in brief
+    assert "> 725: clearInterval(tpsTimer);" in brief

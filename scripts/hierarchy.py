@@ -352,6 +352,7 @@ def failure_lines(failure, file, line_count):
 def failure_identifiers(failure):
     """Extract undeclared or missing symbol names from validation errors."""
     patterns = (
+        r"\buses\s+([A-Za-z_$][\w$]*),\s+which is not declared\b",
         r"""['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]\s+is not defined""",
         r"ReferenceError:\s+([A-Za-z_][A-Za-z0-9_]*)\s+is not defined",
         r"""cannot import name\s+['"]([A-Za-z_][A-Za-z0-9_]*)['"]""",
@@ -398,8 +399,11 @@ def repair_brief(packet, assigned, source_text, failure=""):
                 for n in range(lo_ctx, hi_ctx + 1)
             ]
             snippets.append(f"Line {line_no} ({label_txt}):\n" + "\n".join(ctx_lines))
-        for ident in failure_identifiers(failure):
-            pat = re.compile(rf"\b{re.escape(ident)}\b")
+        identifiers = failure_identifiers(failure)
+        patterns = [
+            re.compile(rf"(?<![\w$]){re.escape(i)}(?![\w$])") for i in identifiers
+        ]
+        for pat in patterns:
             for change in packet["changes"]:
                 reg = change["region"]
                 if (
@@ -412,20 +416,29 @@ def repair_brief(packet, assigned, source_text, failure=""):
             parts.append("Failing lines:\n" + "\n".join(snippets))
         if matched_regions:
             inst_blocks = []
+            # Put the relevant contract ahead of other work sharing the region.
+            # An undeclared name can be used far away from its declaration.
             for reg in matched_regions:
                 lo, hi = assigned[reg]
                 reg_insts = [
                     c["instruction"] for c in packet["changes"] if c["region"] == reg
                 ]
+                if patterns:
+                    relevant = [
+                        ins for ins in reg_insts if any(p.search(ins) for p in patterns)
+                    ]
+                    if relevant:
+                        reg_insts = relevant
                 if reg_insts:
                     inst_blocks.append(
                         f"[{reg} (lines {lo}-{hi})]\n"
                         + "\n".join(f"- {ins}" for ins in reg_insts)
                     )
             if inst_blocks:
-                parts.append(
+                parts.insert(
+                    2,
                     "Original TPM instructions for affected regions:\n"
-                    + "\n".join(inst_blocks)
+                    + "\n".join(inst_blocks),
                 )
     message = "\n\n".join(parts)
     if len(message) > REPAIR_BRIEF_LIMIT:
