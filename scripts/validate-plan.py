@@ -3966,15 +3966,26 @@ def cmd_check_finished_code(incoming):
             import hierarchy
             try:
                 labels = _parse_brief_blocks(text)
-                packets = list(hierarchy.inventories(text))
+                frozen = hierarchy.load_frozen_contracts()
+                if (staged / "contracts.json").is_file():
+                    frozen = {
+                        **frozen,
+                        **hierarchy.parse_frozen_contracts((staged / "contracts.json").read_text(errors="replace")),
+                    }
+                packets = list(hierarchy.inventories(text, frozen=frozen))
                 if not packets:
                     raise ValueError("missing hierarchical inventory")
                 for packet in packets:
                     hierarchy.validate(packet)
                     if labels.get(packet["file"], ("", ""))[1] != hierarchy.label(packet):
                         raise ValueError(f"{packet['file']}: regenerate the hierarchical brief from the inventory")
+                    known = (
+                        Path(packet["file"]).read_text(errors="replace")
+                        if Path(packet["file"]).is_file()
+                        else ""
+                    )
                     try:
-                        hierarchy.check_authorship(packet)
+                        hierarchy.check_authorship(packet, known=known)
                     except ValueError as exc:
                         errors.append(f"hierarchical handoff: {exc}")
             except (ValueError, TypeError, KeyError) as exc:

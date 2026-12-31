@@ -288,6 +288,130 @@ def finding(text: str, known: str = "") -> str:
     return ""
 
 
+# Unambiguous implementation syntax prohibited even once in hierarchical
+# instructions or shared contracts (unless already present in `known`).
+_HIER_DIFF = re.compile(r"(?m)^\s*(?:diff --git |@@ -\d|<<<<<<< SEARCH|>>>>>>> REPLACE)")
+_HIER_DECL = re.compile(r"\b(?:var|let|const)\s+[\w$\[{][^=\n]*=(?![=>])")
+_HIER_CONTROL = re.compile(
+    r"\bif\s*\([^\n;]+?\)\s*(?:\{|return\b|throw\b)"
+    r"|\b(?:if|elif|while)\s+[^:\n]+:\s*(?:return|raise|break|continue)\b"
+)
+_HIER_FUNC_BODY = re.compile(
+    r"\bdef\s+\w+\([^)]*\)(?:\s*->[^:\n]+)?:\s*(?:return|raise|\w+\s*=)"
+    r"|\bfunction\s*[\w$]*\s*\([^)]*\)\s*\{\s*[^}\s]"
+    r"|=>\s*\{\s*(?:return|throw|const|let|var)\b"
+)
+_HIER_SEMI_ASSIGN = re.compile(
+    r"\b[\w$]+(?:\.[\w$]+|\[[^\]\n]+\])+\s*=(?![=>])\s*[^;\n]+;"
+)
+_HIER_REPLACE = re.compile(
+    r"\b(?:replace|change)\s+`([^`]+)`\s+(?:with|to)\s+`([^`]+)`",
+    re.I,
+)
+_HIER_ADVISORY = re.compile(
+    r"\b(?:if|for|while)\s*\(|\b\w+(?:\.\w+)+\([^\n)]*\)\s*;"
+    r"|\b(?:first|step 1)\b.{0,280}\bthen\b.{0,280}\b(?:then|finally)\b",
+    re.I | re.S,
+)
+
+
+def _known_lines(known: str) -> set[str]:
+    return {s for line in known.splitlines() if (s := "".join(line.split()))}
+
+
+def _in_known(piece: str, have: set[str]) -> bool:
+    squeezed = "".join(piece.split())
+    return bool(squeezed) and (
+        squeezed in have or (len(squeezed) > 11 and any(squeezed in old for old in have))
+    )
+
+
+def _hierarchical_code_reason(text: str, known: str = "") -> str:
+    """Detect unambiguous implementation code in a single hierarchical entry."""
+    why = finding(text, known)
+    if why:
+        return why
+    have = _known_lines(known)
+    # Strip existing-file anchors before scanning for inline implementation syntax.
+    lines = [line for line in text.splitlines() if not _in_known(line, have)]
+    if not lines:
+        return ""
+    scrubbed_lines = []
+    for line in lines:
+        if _HIER_DIFF.search(line):
+            return "patch or diff block"
+        for m in _HIER_REPLACE.finditer(line):
+            repl = m.group(2).strip()
+            if not _in_known(repl, have) and (
+                _HIER_CONTROL.search(repl)
+                or _HIER_DECL.search(repl)
+                or _HIER_FUNC_BODY.search(repl)
+                or ";" in repl
+                or _count(repl, True, calls=True) > 0
+            ):
+                return "literal code replacement directive"
+        # Check backticked spans for chained statements (`a(); b();`).
+        for span in _INLINE.findall(line):
+            if _in_known(span, have):
+                continue
+            parts = [p.strip() for p, _ in _segments(span) if p.strip()]
+            if len(parts) >= 2 and sum(_count(p, True, calls=True) for p in parts) >= 2:
+                return "chained inline implementation statements"
+        # Remove backticked spans that are verbatim anchors from `known`.
+        scrubbed = _INLINE.sub(
+            lambda m: "" if _in_known(m.group(1), have) else m.group(0), line
+        )
+        scrubbed_lines.append(scrubbed)
+    scrubbed_text = "\n".join(scrubbed_lines)
+    if _HIER_DECL.search(scrubbed_text):
+        return "local variable declaration"
+    if _HIER_CONTROL.search(scrubbed_text):
+        return "inline control-flow implementation"
+    if _HIER_FUNC_BODY.search(scrubbed_text):
+        return "inline function body"
+    if _HIER_SEMI_ASSIGN.search(scrubbed_text):
+        return "inline assignment statement"
+    return ""
+
+
+def hierarchical_findings(
+    entries: list[tuple[str, str]],
+    known: str = "",
+) -> list[tuple[str, str, str]]:
+    """Return (severity, category, reason) for hierarchical instructions/contracts.
+
+    severity: 'reject' or 'warn'
+    category: 'code' (unambiguous implementation), 'aggregate' (distributed across
+              changes), or 'advisory' (prose-style nudge, render-only).
+    """
+    results: list[tuple[str, str, str]] = []
+    change_texts: list[str] = []
+    any_change_code_reject = False
+    for name, text in entries:
+        if name.startswith("change "):
+            change_texts.append(text)
+        reason = _hierarchical_code_reason(text, known)
+        if reason:
+            if name.startswith("change "):
+                any_change_code_reject = True
+            results.append(("reject", "code", f"{name}: {reason}"))
+        elif _HIER_ADVISORY.search(text):
+            results.append(
+                ("warn", "advisory", f"{name}: check for step-by-step implementation directions")
+            )
+    if len(change_texts) > 1 and not any_change_code_reject:
+        combined_why = finding("\n".join(change_texts), known)
+        if combined_why:
+            results.append(
+                (
+                    "reject",
+                    "aggregate",
+                    f"combined instructions across {len(change_texts)} changes: {combined_why}",
+                )
+            )
+    return results
+
+
 ADVICE = ("Say what must be true, the names and signatures, the data shapes and an example; the coder writes the "
           "code (D-221, D-319). If the CEO agreed to hand over the code, record it first: swbp exception --kind supplied-code")
 

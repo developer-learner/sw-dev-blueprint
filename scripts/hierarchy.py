@@ -16,6 +16,7 @@ MARK = "SWBP-HIERARCHY-V1"
 CONTRACT_MARK = "SWBP-SHARED-V1"
 # Reserve space for line numbers recalculated after earlier edits.
 BODY_LIMIT = 2499 - 60
+CONTRACT_BUDGET = 1500
 REPAIR_BRIEF_LIMIT = 4000
 PLANE = Path(__file__).resolve().parent
 STATE = Path(".pipeline-state")
@@ -52,37 +53,137 @@ def header(packet):
     return f"Edit only {packet['file']}. Keep edits inside the assigned region. Preserve surrounding code.\n"
 
 
-def resolve(packet, contracts):
-    """Bind only referenced contracts into the task fingerprint and saved state."""
+def _summarize_contract_entry(entry):
+    if isinstance(entry, str):
+        return entry.strip()
+    if not isinstance(entry, dict):
+        return ""
+    parts = []
+    for field in ("method", "path", "testid", "description", "fields", "notes", "shape"):
+        val = entry.get(field)
+        if not val:
+            continue
+        if isinstance(val, (dict, list)):
+            parts.append(f"{field}={json.dumps(val, sort_keys=True, separators=(',', ':'))}")
+        else:
+            parts.append(f"{field}={str(val).strip()}")
+    if not parts:
+        rest = {k: v for k, v in entry.items() if k not in ("id", "file") and v}
+        if rest:
+            parts.append(json.dumps(rest, sort_keys=True, separators=(",", ":")))
+    return "; ".join(parts)
+
+
+def parse_frozen_contracts(raw):
+    """Extract a flat {id: summary} contract map from a contracts.json document."""
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            return {}
+    elif isinstance(raw, dict):
+        doc = raw
+    else:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out = {}
+    for family in ("schemas", "routes", "errors", "ui", "externals"):
+        for item in doc.get(family) or []:
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"].strip():
+                summary = _summarize_contract_entry(item)
+                if summary:
+                    out[item["id"].strip()] = summary
+    modules = doc.get("modules") or {}
+    boundaries = doc.get("module_boundaries") or {}
+    if isinstance(modules, dict):
+        for mod_file, mod_def in modules.items():
+            if not isinstance(mod_def, dict):
+                continue
+            exports = mod_def.get("exports") or []
+            if not exports:
+                continue
+            pieces = [f"exports: {', '.join(str(e) for e in exports)}"]
+            bnd = boundaries.get(mod_file) if isinstance(boundaries, dict) else None
+            if isinstance(bnd, dict):
+                for key in ("compatibility", "failure"):
+                    if bnd.get(key):
+                        pieces.append(f"{key}: {str(bnd[key]).strip()}")
+            out[f"module:{mod_file}"] = " | ".join(pieces)
+    return out
+
+
+def load_frozen_contracts(path=None):
+    """Load active or approved contracts.json if present; empty dict otherwise."""
+    candidates = (
+        [Path(path)]
+        if path is not None
+        else [
+            Path(p)
+            for p in (
+                os.environ.get("SWBP_ACTIVE_CONTRACTS"),
+                "scripts/.approved/contracts.json",
+            )
+            if p
+        ]
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return parse_frozen_contracts(cand.read_text(errors="replace"))
+    return {}
+
+
+def resolve(packet, contracts, frozen=None):
+    """Bind referenced contracts (local or frozen) and target module exports into packet."""
     require("shared" not in packet, "define shared contracts at milestone level")
+    frozen = frozen or {}
     names = set()
     for item in packet["changes"]:
         uses = item.get("uses", [])
         require(
             isinstance(uses, list)
-            and all(isinstance(k, str) and k in contracts for k in uses),
+            and all(isinstance(k, str) and (k in contracts or k in frozen) for k in uses),
             f"{item['id']}: unknown contract reference",
         )
         names.update(uses)
+    mod_key = f"module:{packet['file']}"
+    if mod_key in frozen:
+        names.add(mod_key)
     if not names:
         return packet
-    return {**packet, "shared": {k: contracts[k] for k in sorted(names)}}
+    bound = {
+        k: contracts[k] if k in contracts else frozen[k]
+        for k in sorted(names)
+    }
+    return {**packet, "shared": bound}
 
 
 def shared_text(packet, changes):
-    names = sorted({k for x in changes for k in x.get("uses", [])})
-    return "".join(f"Contract {k}: {packet['shared'][k]}\n" for k in names)
+    shared = packet.get("shared") or {}
+    names = []
+    mod_key = f"module:{packet['file']}"
+    if mod_key in shared:
+        names.append(mod_key)
+    for k in sorted({k for x in changes for k in x.get("uses", [])}):
+        if k not in names and k in shared:
+            names.append(k)
+    return "".join(f"Contract {k}: {shared[k]}\n" for k in names)
 
 
 def group_text(packet, changes):
+    contracts_block = shared_text(packet, changes)
+    budget = int(os.environ.get("SWBP_CONTRACT_CHARS") or CONTRACT_BUDGET)
+    require(len(contracts_block) <= budget, "shared contracts exceed contract budget")
     return (
         header(packet)
-        + shared_text(packet, changes)
+        + contracts_block
         + "\n".join(x["instruction"] for x in changes)
     )
 
 
-def inventories(delta):
+def inventories(delta, frozen=None):
     lines = delta.splitlines()
     definitions = [
         parse(line[len(CONTRACT_MARK) + 1 :])
@@ -92,48 +193,32 @@ def inventories(delta):
     require(len(definitions) <= 1, "multiple shared contract registries")
     contracts = definitions[0] if definitions else {}
     require(isinstance(contracts, dict), "expected shared contract object")
+    if frozen is None:
+        frozen = load_frozen_contracts()
     for line in lines:
         if line.startswith(MARK + " {"):
-            yield resolve(parse(line[len(MARK) + 1 :]), contracts)
+            yield resolve(parse(line[len(MARK) + 1 :]), contracts, frozen=frozen)
 
 
-# Signatures and data shapes are legitimate contracts. Match executable
-# constructs rather than rejecting every backtick, parenthesis or equals sign.
-IMPLEMENTATION = re.compile(
-    r"(?m)^\s*(?:diff --git |@@ -\d|<<<<<<< SEARCH|>>>>>>> REPLACE)"
-    r"|\b(?:var|let|const)\s+[\w$]+\s*=(?!=|>)"
-    r"|\bif\s*\([^\n;]+?\)\s*(?:\{|return\b|throw\b)"
-    r"|\b(?:if|elif|while)\s+[^:\n]+:\s*(?:return|raise|break|continue)\b"
-    r"|\bdef\s+\w+\([^)]*\)(?:\s*->[^:\n]+)?:\s*(?:return|raise|\w+\s*=)"
-    r"|\bfunction\s*[\w$]*\s*\([^)]*\)\s*\{\s*[^}\s]"
-    r"|=>\s*\{\s*(?:return|throw|const|let|var)\b"
-    r"|\b[\w$]+(?:\.[\w$]+|\[[^\]\n]+\])+\s*=(?![=>])\s*[^;\n]+;"
-    r"|\b[\w$]+\.(?:textContent|innerHTML|disabled|className|onclick)\s*=(?![=>])"
-)
-PRESCRIPTIVE = re.compile(
-    r"\b(?:if|for|while)\s*\(|\b\w+(?:\.\w+)+\([^\n)]*\)\s*;"
-    r"|\b(?:first|step 1)\b.{0,280}\bthen\b.{0,280}\b(?:then|finally)\b",
-    re.I | re.S,
-)
-
-
-def authorship_findings(packet):
-    from finished_code import finding
+def authorship_details(packet, known=""):
+    """Yield (severity, category, reason) via centralized finished_code rules."""
+    from finished_code import hierarchical_findings
 
     entries = [(f"change {x['id']}", x["instruction"]) for x in packet["changes"]]
     entries.extend((f"contract {k}", v) for k, v in packet.get("shared", {}).items())
-    for name, text in entries:
-        why = finding(text)
-        if why or IMPLEMENTATION.search(text):
-            yield "reject", f"{name}: {why or 'inline implementation statement'}"
-        elif PRESCRIPTIVE.search(text):
-            yield "warn", f"{name}: check for step-by-step implementation directions"
+    yield from hierarchical_findings(entries, known=known)
 
 
-def check_authorship(packet):
+def authorship_findings(packet, known=""):
+    """Yield (severity, reason) pairs for callers expecting the 2-tuple form."""
+    for severity, _, reason in authorship_details(packet, known=known):
+        yield severity, reason
+
+
+def check_authorship(packet, known=""):
     errors = []
-    for kind, why in authorship_findings(packet):
-        if kind == "warn":
+    for severity, _, why in authorship_details(packet, known=known):
+        if severity == "warn":
             print(f"TPM review {packet['file']}: {why}", file=sys.stderr)
         else:
             errors.append(why)
@@ -159,7 +244,7 @@ def validate(packet):
     )
     for key, value in packet.get("shared", {}).items():
         require(
-            re.fullmatch(r"[A-Za-z0-9_.-]+", key)
+            re.fullmatch(r"[A-Za-z0-9_.:/ -]+", key)
             and isinstance(value, str)
             and value.strip()
             and "\0" not in value,
@@ -276,7 +361,7 @@ def check_source(packet):
     )
 
 
-def render(packets):
+def render(packets, frozen=None):
     contracts = {}
     if isinstance(packets, dict):
         require(
@@ -285,7 +370,9 @@ def render(packets):
             "expected contracts and packets",
         )
         contracts, packets = packets["contracts"], packets["packets"]
-    used = set()
+    if frozen is None:
+        frozen = load_frozen_contracts()
+    used_local = set()
     require(
         isinstance(packets, list)
         and packets
@@ -297,13 +384,15 @@ def render(packets):
         if "sha256" not in p:
             read_source(p["file"])
             p["sha256"] = digest(Path(p["file"]).read_bytes())
-        p = resolve(p, contracts)
-        used.update(p.get("shared", {}))
-        validate(p)
-        check_source(p)
-        lines.extend([f"### T{i} — {p['file']} (replaces)", label(p), ""])
+        resolved = resolve(p, contracts, frozen=frozen)
+        used_local.update(k for k in resolved.get("shared", {}) if k in contracts)
+        validate(resolved)
+        check_source(resolved)
+        known = Path(p["file"]).read_text(errors="replace")
+        check_authorship(resolved, known=known)
+        lines.extend([f"### T{i} — {p['file']} (replaces)", label(resolved), ""])
     lines.extend(["## Hierarchical inventories", ""])
-    require(used == contracts.keys(), "unused shared contract")
+    require(used_local == set(contracts), "unused shared contract")
     if contracts:
         lines.append(f"{CONTRACT_MARK} {encode(contracts)}")
     lines.extend(f"{MARK} {encode(p)}" for p in packets)
@@ -388,7 +477,12 @@ def prepare(delta, plan, version, timeout):
     packets = {}
     for packet in inventories(delta):
         validate(packet)
-        check_authorship(packet)
+        known = (
+            Path(packet["file"]).read_text(errors="replace")
+            if Path(packet["file"]).is_file()
+            else ""
+        )
+        check_authorship(packet, known=known)
         require(packet["file"] not in packets, "duplicate file inventory")
         packets[packet["file"]] = packet
     require(

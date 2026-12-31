@@ -138,3 +138,167 @@ def test_real_preflight_and_prepare(tmp_path, monkeypatch):
             "10",
         )
     assert not h.STATE.exists()
+
+
+def test_reuses_frozen_contracts_and_auto_injects_module_exports(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("src").mkdir()
+    Path("src/a.js").write_text("// begin\n// end\n")
+    Path("scripts/.approved").mkdir(parents=True)
+    Path("scripts/.approved/contracts.json").write_text(
+        '{"schemas":[{"id":"schema:ThreadState","fields":{"active":"boolean"}}],'
+        '"ui":[{"id":"ui:unused","testid":"unused-btn"}],'
+        '"modules":{"src/a.js":{"exports":["render","cancel"]}}}'
+    )
+    p = packet()
+    p["changes"][0]["uses"] = ["schema:ThreadState"]
+    p["changes"][1]["uses"] = ["stop"]
+    delta = h.render(dict(packets=[p], contracts={"stop": "stop(id: string): void"}))
+    resolved = next(h.inventories(delta))
+    assert "schema:ThreadState" in resolved["shared"]
+    assert "module:src/a.js" in resolved["shared"]
+    assert "ui:unused" not in resolved["shared"]
+    brief = h.compile_groups(resolved, h.deterministic_schedule(resolved))[0][1]
+    assert "Contract module:src/a.js: exports: render, cancel" in brief
+    assert "Contract schema:ThreadState:" in brief
+    assert "Contract stop: stop(id: string): void" in brief
+
+
+def test_source_anchors_and_scalar_invariants_allowed_while_code_and_aggregate_rejected():
+    known = "const existing = initState();\nfunction keepMe() { return 1; }\n"
+    p = packet()
+    p["changes"][0]["uses"] = []
+    p["changes"][1]["uses"] = []
+    p["changes"][0]["instruction"] = (
+        "Keep `const existing = initState();` untouched and ensure btn.disabled = true while streaming."
+    )
+    p["changes"][1]["instruction"] = (
+        "On abort, ensure stream.active = false and restore the send label."
+    )
+    assert list(h.authorship_details(p, known=known)) == []
+
+    # Literal code replacement directive and chained statements are rejected as 'code'.
+    p_repl = packet()
+    p_repl["changes"][0]["uses"] = []
+    p_repl["changes"][1]["uses"] = []
+    p_repl["changes"][0]["instruction"] = "Replace `if (streaming)` with `if (isActive(id)) { return; }`."
+    p_repl["changes"][1]["instruction"] = "Clean up using `clearInterval(t); resetUi();`."
+    details = list(h.authorship_details(p_repl))
+    assert [(sev, cat) for sev, cat, _ in details] == [("reject", "code"), ("reject", "code")]
+
+    # Distributed implementation across 6 small changes triggers 'aggregate'.
+    p_agg = dict(
+        file="src/a.js",
+        sha256=h.digest(b"a\nb\n"),
+        chunk="chat",
+        ac=[1],
+        regions={"status": [1, 2]},
+        changes=[
+            dict(
+                id=f"c{i}",
+                region="status",
+                phase=1,
+                after=[],
+                ac=[1],
+                instruction=f"Update field `x{i} = compute({i})` and `y{i} = format({i})`.",
+            )
+            for i in range(6)
+        ],
+    )
+    agg_details = list(h.authorship_details(p_agg))
+    assert any(sev == "reject" and cat == "aggregate" for sev, cat, _ in agg_details)
+
+
+def test_render_rejects_implementation_immediately(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("src").mkdir()
+    Path("src/a.js").write_text("// begin\n// end\n")
+    p = packet()
+    p["changes"][0]["uses"] = []
+    p["changes"][1]["uses"] = []
+    p["changes"][0]["instruction"] = "Declare const ctrl = new AbortController();"
+    with pytest.raises(ValueError, match="local variable declaration"):
+        h.render([p])
+
+
+def test_closing_audit_confirms_hard_code_and_ignores_advisory(tmp_path):
+    import hashlib
+    import json
+    import adherence_audit as aa
+    import authorship
+    import lifecycle
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lifecycle.git(repo, "init", "-q")
+    lifecycle.git(repo, "config", "user.name", "test")
+    lifecycle.git(repo, "config", "user.email", "test@example.com")
+    (repo / "src").mkdir()
+    (repo / "scripts/.approved").mkdir(parents=True)
+    (repo / "tasks").mkdir()
+    (repo / ".gate-paths").write_text("build=src/\n")
+    (repo / "scripts/.approved/VERSION").write_text("1\n")
+    (repo / "scripts/.approved/contracts.json").write_text("{}\n")
+    baseline = "// begin\n// end\n"
+    (repo / "src/a.js").write_text(baseline)
+
+    # Hard-code packet (bypassing render/refreeze) + advisory prose on change 2.
+    bad_packet = dict(
+        file="src/a.js",
+        sha256=h.digest(baseline.encode()),
+        chunk="chat",
+        ac=[1],
+        regions={"status": [1, 2]},
+        changes=[
+            dict(
+                id="c1",
+                region="status",
+                phase=1,
+                after=[],
+                ac=[1],
+                instruction="Declare const ctrl = new AbortController();",
+            ),
+            dict(
+                id="c2",
+                region="status",
+                phase=1,
+                after=[],
+                ac=[1],
+                instruction="First check state, then update status, then refresh.",
+            ),
+        ],
+    )
+    brief_label = h.label(bad_packet)
+    delta = f"# ERD delta v1\n\n## Coder briefs (verbatim)\n\n### T1 — src/a.js (replaces)\n{brief_label}\n\n## Hierarchical inventories\n\n{h.MARK} {h.encode(bad_packet)}\n"
+    (repo / "scripts/.approved/ERD-DELTA.md").write_text(delta)
+    (repo / "tasks/plan.json").write_text(
+        json.dumps({"tasks": [{"id": "T1", "file": "src/a.js", "brief": brief_label}]})
+    )
+    lifecycle.git(repo, "add", ".")
+    lifecycle.git(repo, "commit", "-q", "-m", "[refreeze v1]\n\nSwbp-Role: tpm")
+
+    (repo / "src/a.js").write_text("// begin\n// updated\n")
+    prompt_text = "Edit only src/a.js.\nAssigned region: lines 1 through 2."
+    reply_text = "<<<<<<< SEARCH\n// end\n=======\n// updated\n>>>>>>> REPLACE\n"
+    ev_dir = repo / authorship.EVIDENCE / "step-1"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    (ev_dir / "prompt.txt").write_text(prompt_text)
+    (ev_dir / "reply.raw").write_text(reply_text)
+    p_sha = hashlib.sha256(prompt_text.encode()).hexdigest()
+    r_sha = hashlib.sha256(reply_text.encode()).hexdigest()
+    lifecycle.git(repo, "add", ".")
+    lifecycle.git(
+        repo,
+        "commit",
+        "-q",
+        "-m",
+        f"[task T1] attempt 1\n\nSwbp-Role: coder\nSwbp-Model: sim-coder\nSwbp-Prompt-SHA256: {p_sha}\nSwbp-Reply-SHA256: {r_sha}",
+    )
+    lifecycle.git(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v1\n\nSwbp-Role: pipeline")
+
+    audit = aa.Audit(repo, "HEAD", False).run(None, work_only=True)
+    hier_rows = [r for r in audit.rows if "hierarchical" in r["text"]]
+    assert len(hier_rows) == 1
+    assert hier_rows[0]["kind"] == "confirmed"
+    assert "local variable declaration" in hier_rows[0]["text"]
+

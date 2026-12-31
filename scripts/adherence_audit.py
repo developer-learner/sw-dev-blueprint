@@ -239,13 +239,23 @@ class Audit:
                     import hierarchy
                     reviewed_packets.add(brief)
                     delta = self.git("show", f"{sha}:scripts/.approved/ERD-DELTA.md")
+                    contracts_raw = self.git("show", f"{sha}:scripts/.approved/contracts.json")
+                    known = self.git("show", f"{self.start}:{code[0]}")
                     try:
-                        packet = next(p for p in hierarchy.inventories(delta)
+                        frozen = hierarchy.parse_frozen_contracts(contracts_raw)
+                        packet = next(p for p in hierarchy.inventories(delta, frozen=frozen)
                                       if p["file"] == code[0] and hierarchy.label(p) == brief)
                         hierarchy.validate(packet)
-                        for severity, reason in hierarchy.authorship_findings(packet):
-                            kind = "approved" if self.allowed("supplied-code", code[0]) else "suspected"
-                            self.add(kind, "D-319", "coder", f"{code[0]} hierarchical {reason} (preflight: {severity})",
+                        for severity, category, reason in hierarchy.authorship_details(packet, known=known):
+                            if severity != "reject":
+                                continue
+                            if self.allowed("supplied-code", code[0]):
+                                kind = "approved"
+                            elif category == "code":
+                                kind = "confirmed"
+                            else:
+                                kind = "suspected"
+                            self.add(kind, "D-319", "coder", f"{code[0]} hierarchical {reason}",
                                      sha[:9], "supplied", (code[0],))
                     except (ValueError, TypeError, KeyError, StopIteration):
                         self.add("insufficient", "D-319", "coder", f"missing or mismatched inventory for {code[0]}", sha[:9])
