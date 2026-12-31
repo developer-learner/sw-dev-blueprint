@@ -47,8 +47,11 @@ out of what it reads (D-333), so a commit title can never count as telling the C
 other programs. The TPM declares the format in `contracts.externals` with one real sample
 as its capture (public-domain, or made by the operator with the real program; never the
 CEO's own data), and at least one frozen test reads that sample. A binary sample is staged
-as `captures/<name>.b64` so it travels through the text shuttle and prepared handoffs.
-No new check: refreeze already refuses a declared external without its capture.
+as `captures/<name>.b64` so it travels through the text shuttle, and through prepared
+handoffs once Night Manager carries `captures/` whole (its R3 change, merged with this one).
+The operator stages the sample, kept small; its notes say what the real program shows.
+No new check: refreeze already refuses a declared external without its capture, so that
+existing refusal will be seen more often.
 **Reason:** Testchat v169 (EPUB and MOBI) froze green with "all MOBI inputs synthetic
 in-memory fixtures". The reader unpacked the PalmDOC header with the wrong layout; the
 fixture, written by the same TPM, passed anyway. v171 corrected it. Everything M3.5's
