@@ -55,7 +55,7 @@ def _bin(root, mypy):
     if mypy == "stub":
         (b / "mypy").write_text(
             "#!/bin/sh\necho called >> \"$MYPY_LOG\"\n"
-            "if grep -rq 'str(' src --include='*.py'; then echo 'src/x.py: error: Incompatible return value'; exit 1; fi\n"
+            "if grep -Rq 'str(' src --include='*.py'; then echo 'src/x.py: error: Incompatible return value'; exit 1; fi\n"
             "echo 'Success: no issues found'\n")
     elif mypy == "real":
         (b / "mypy").symlink_to(REAL_MYPY)
@@ -148,3 +148,23 @@ def test_real_mypy_refuses_a_genuine_type_error_at_any_depth(tmp_path, files):
     ok, _, err = _run(tmp_path, files, "real")
     assert not ok
     assert "Incompatible return value type" in err
+
+
+def test_a_linked_python_file_counts(tmp_path):
+    """mypy follows a link to a .py file, so the hook must count it too."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "calc.py").write_text(BAD)
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    (tree / "src" / "app.js").write_text(JS)
+    (tree / "src" / "calc.py").symlink_to(shared / "calc.py")
+    fn, block = _static_block()
+    b = _bin(tmp_path, "stub")
+    log = tmp_path / "mypy.log"
+    env = {**os.environ, "PATH": os.pathsep.join([str(b), *os.environ["PATH"].split(os.pathsep)]),
+           "MYPY_LOG": str(log)}
+    script = "\n".join(["set -u", fn, f"TMPTREE={str(tree)!r}", "PUSH_REPO=/nonexistent", "app_ok=1",
+                        block, 'echo "APP_OK=$app_ok"'])
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+    assert log.exists() and r.stdout.strip().endswith("APP_OK=0"), r.stderr
