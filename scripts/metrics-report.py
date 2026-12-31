@@ -75,6 +75,8 @@ RE_RUN_ROW = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\t(?:start run=\S+ spe
 
 
 def sh(root: Path, *a: str) -> str:
+    if a and a[0] == "git":
+        return authorship.run_git(root, *a[1:], text=True).stdout.strip()
     return subprocess.run(
         a, cwd=root, capture_output=True, text=True
     ).stdout.strip()
@@ -1411,6 +1413,8 @@ def main(argv: list[str] | None = None) -> int:
         help="validate and import a VM-generated assessment JSON bound to TIP",
     )
     args = parser.parse_args(argv)
+    # A name such as HEAD is read once, so the reads below name a fixed commit and can be reused.
+    args.milestone = sh(args.root, "git", "rev-parse", "--verify", "--quiet", args.milestone + "^{commit}") or args.milestone
 
     if args.import_vm:
         try:

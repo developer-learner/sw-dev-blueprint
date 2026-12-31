@@ -38,10 +38,6 @@ _LOST_ARROW = re.compile(rf"{_REF}[^\n]*?(?:->|=>|→|⇒|<-|←)\s*[*_]*{_REF}"
 _LOST_ORDER = re.compile(r"\btask order\b[^\n]*\bT\d+\b[^\n]*(?:->|=>|→|⇒|,|\bthen\b)[^\n]*\bT\d+", re.I)
 
 
-def _line(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
-
-
 def _headings(text: str) -> list[tuple[int, int, str, bool]]:
     """(line, level, title, inside a code fence) for every heading-like line."""
     out, fenced = [], False

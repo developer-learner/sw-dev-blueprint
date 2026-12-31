@@ -554,7 +554,7 @@ the project — but the balance you are optimizing is fixed:
 - **Big enough** to use what the pipeline can deliver in one frozen spec —
   don't slice into fragments that burn a freeze/accept cycle on trivia.
 - **Cut for the coder (D-60, recalibrated D-335).** The builder is a local model
-  on one bare completion — no tools, no retries. Your ERD file inventory is the
+  on one bare completion with no tools; a second attempt comes only with evidence from a failed first (D-232), so size each brief for one clean pass. Your ERD file inventory is the
   lever: keep new files cohesive and under ~220 lines (do not artificially split
   a single 150–220 line module into tiny helpers), and shape edits to existing
   files so each brief carries at most three tightly-related concerns per
@@ -628,34 +628,6 @@ This is not a shortcut — it is honest bookkeeping. A stale oracle is worse
 than no oracle: it gives false confidence while the app drifts. Ratify
 promptly after outside-band work so the suite stays meaningful.
 
-## Legacy debt surfaces when a file is first touched under a new gate (D-68)
-
-The D-68 swallowed-error gate scans the whole file the coder just wrote
-to, not just the changed lines. Any `catch { }` or `.catch(function () {})`
-that predates the gate — however old, however inert — will fail the check
-the first time the coder touches that file, and the coder cannot fix it
-(the brief authorizes exactly its lines). Two consecutive strikes on
-untouchable legacy is the failure mode, seen live in testchat M25 T7
-(four legacy empty catches, unrelated to the brief, halted the run).
-
-Two ways to handle it, TPM's call per case:
-
-- **Preemptive live-fix sweep.** Before freezing a milestone that will
-  edit a file with legacy debt, the CEO/conductor grep the file for the
-  gate's signatures (`grep -n 'catch\s*(\|\.catch(function' <file>`),
-  add a one-line justification comment inside each empty handler, and
-  commit as a `[live-fix, CEO session]`. Zero behavior change, no test
-  authored — the debt is now blessed. The ratify-milestone pattern
-  above absorbs the commit.
-- **Brief the coder to justify in-scope.** If the debt is genuinely
-  small (one or two catches) and near the brief's edit anchor, name it
-  as an additional atomic edit in the brief with the exact one-line
-  comment to insert. Still a coder edit, still scoped.
-
-Rule of thumb: any file over ~200 lines that hasn't been coder-touched
-since D-68 landed is a preemptive-sweep candidate — grep it before the
-freeze, not after the halt.
-
 ## Specify the decisions (engineering-constitution TPM projection)
 
 > The TPM projection of `docs/ENGINEERING-CONSTITUTION.md`. You own *"what
@@ -702,10 +674,11 @@ spec question for the CEO, not something a weaker tier should resolve.
   ask for artifacts (test reports, `git log`, gate output), not summaries.
   Confidence carries no signal about truth.
 - **Reports reconcile against the tree.** Scope any review with
-  `git log <last-reviewed-ref>..HEAD`; the review marker is
-  `docs/.pm-last-review`, advanced only for commits actually verified. A
-  report that disagrees with the repository is a defect regardless of how
-  good the underlying work was.
+  `git log <base>..HEAD`, where the base is the commit the reviewed work
+  started from, and ask why that base: the range must cover all of the work
+  under review, never a later start that leaves some out (D-340). A report
+  that disagrees with the repository is a defect regardless of how good the
+  underlying work was.
 - **The mechanical layer carries the routine checks now** — lane gates,
   hash-pinned artifacts, schema validation, sandbox mounts. Do not re-derive
   what a gate already proves; spend your judgment where no gate exists: is
@@ -732,11 +705,11 @@ spec question for the CEO, not something a weaker tier should resolve.
   exact number, format, precision or timing, check that a faithful
   implementation of the spec can pass it (rounding and "greater than zero"
   can contradict). (4) The coder's output is linted with the project's own
-  ruff config — with no `select`, ruff 0.16's ~400 default rules — and the
-  coder cannot run it: write the constructs the spec implies (timestamps,
-  catch-alls, subprocess, sleeps) into a scratch file, run the project's ruff
-  on it, and state every rule that fires in the section (Vortex v45: naive
-  `datetime.now()` DTZ005, blind `except Exception` BLE001). (5) No
+  ruff config — with no `select`, ruff 0.16's ~400 default rules. The shell
+  fixes what ruff can fix itself (D-304), but a rule it cannot fix costs a
+  coder attempt: where the spec implies such a construct (timestamps,
+  catch-alls, subprocess, sleeps), state the rule in the section (Vortex v45:
+  naive `datetime.now()` DTZ005, blind `except Exception` BLE001). (5) No
   bracketed prose in staged Markdown/JSON — `[ticked ids]` reads as a
   template placeholder and fails the freeze commit. Vortex v45 lost four
   coder attempts and two freezes to these gaps.

@@ -21,6 +21,28 @@
 
 ## Decisions
 
+## D-341 — 2026-12-30 — Retire the D-80 debt warning, correct stale role text, and reuse fixed git reads inside a finish step
+
+**Decision:**
+- Remove refreeze.sh's D-80 "D-68 debt sweep" and TPM-ROLE's "Legacy debt surfaces" section. Since 2026-08-11 (eba3aa1) check-swallowed-errors.py judges only the lines the coder changed, so an old empty handler can no longer fail a task; the warning had become false, and the section told the CEO or conductor to edit app code, against D-319.
+- Correct five lines that no longer described the pipeline: the coder "no retries" wording in em-plan.md and TPM-ROLE (D-232), coder.md's "nothing is pasted beyond it" (D-236, D-312, D-235), CONVENTIONS.md's claim that coder.md mirrors it (D-236), and TPM-ROLE D-221 step 4, which asked the TPM to run ruff (the shell fixes what ruff can fix, D-304).
+- Inside one process, `authorship.run_git` reuses a git read whose every revision is a full object id. Reads that name HEAD, a branch, an abbreviation, the index, the working tree or the clock, and failed reads, are never reused, and nothing is kept between processes. metrics-report resolves `--milestone` to a commit first. `SWBP_GIT_CACHE=0` turns reuse off.
+- Delete two helpers with no caller (`refreeze_delta._slice_lines`, `instruction_checks._line`).
+
+**Reason:** Read-only audit C8 (2026-12-30). On Testchat v172 the four finish steps took 19.7 s and 9.7 s with reuse, with byte-identical output and files; selftest_git_cache.py pins which reads may be reused and the equivalence on a released fixture. Night Manager reads refreeze's preview text but not the D-80 warning.
+
+**Do not suggest:** reusing git reads across processes or across the [success] commit (HEAD moves between the closing report and the last audit); reusing reads keyed by a ref name or of the working tree; restoring the D-80 sweep without a gate that again judges whole files.
+
+## D-340 — 2026-12-31 — Reports are scoped by an explicit range that covers all of the reported work
+
+**Decision:** CLAUDE.md's Reporting section and Operating Rule 1, and TPM-ROLE's "Reports reconcile against the tree", no longer scope a report from `docs/.pm-last-review`. A report states an explicit Git range, `<base>..HEAD`, and why that base. By default the base is the commit the work started from (the pre-work base commit through HEAD, such as the merge base with main or the last `[success]` before the milestone). The range must cover every commit of the reported work: a later or narrower range that leaves relevant work out is not allowed. Every claim is still reconciled against the repository. The marker file stays, untouched, as a historical record.
+
+**Alternatives considered:** (a) Keeping the marker as the scope: it was last advanced on 2026-08-01 and was 655 commits behind on 2026-12-30, so every report read from it covered months of unrelated history. (b) Letting the reporter pick any range: rejected by the CEO, because a convenient range can hide work.
+
+**Reason:** CEO decision 2026-12-31 after audit C8. Supersedes D-19's use of the marker for scoping; D-19's rule that no agent writes the marker, and that the PM's source-side reconciliation stays, still holds.
+
+**Do not suggest:** scoping a report from a range chosen to exclude part of the work; writing, advancing or deleting `docs/.pm-last-review`; dropping the reconciliation against repository evidence.
+
 ## D-337 — 2026-12-30 — The closing report names the hand repairs since the last milestone
 
 **Decision:** the closing report (D-322) lists the commits that `post_success_fixes`

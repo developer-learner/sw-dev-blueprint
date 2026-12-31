@@ -90,13 +90,6 @@ def _test_spans(tree):
     return spans
 
 
-def _slice_lines(src: str, start: int, end: int) -> list[str]:
-    return [
-        ln for ln in src.splitlines(keepends=True)[start - 1:end]
-        if ln.strip() and not ln.strip().startswith("#")
-    ]
-
-
 def _module_docstring_span(tree) -> tuple[int, int] | None:
     """(start_lineno, end_lineno) of the module docstring, or None. The module
     docstring is the first statement when it is a bare string literal — a
