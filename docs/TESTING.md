@@ -467,9 +467,9 @@ without a pin skip it entirely. Rich's 956-test suite takes about 4 seconds.
   every fault and looks like a catch.
 - `docs/mutation/catches.json` names, for faults caught before, the test that
   caught them. Add `--catches docs/mutation/catches.json` to a re-run and those
-  tests go first: they must pass on the unchanged clone, and only a failure in a
-  test's own body counts. A pass, an error or a fault not in the ledger runs the
-  suite as usual (C11a). Refresh the ledger from a campaign's results with
+  tests go first: they must pass on the unchanged clone, and only an assertion
+  that fails in a test's own body counts. A pass, any other exception (such as a
+  timeout), an error or a fault not in the ledger runs the suite as usual (C11a). Refresh the ledger from a campaign's results with
   `scripts/mutation_catches.py ledger`.
 
 

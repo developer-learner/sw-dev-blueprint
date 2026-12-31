@@ -14,8 +14,10 @@ test can be run first. This file holds the ledger of those tests and the steps
             KILLED, SURVIVED, INCONCLUSIVE or NONE.
 
 Only KILLED decides a fault. It means a test that passed on the unchanged
-clone now fails in its own body. A setup error, a collection error, a timeout,
-a missing test or any other exit is INCONCLUSIVE, and a pass is SURVIVED: the
+clone now fails an assertion in its own body (AssertionError, which includes
+unittest's assert methods). Any other exception in the body, such as a
+TimeoutError, a setup error, a collection error, a run that times out, a
+missing test or any other exit is INCONCLUSIVE, and a pass is SURVIVED: the
 runner then runs the list's own suite exactly as it would have without a
 ledger. A fault whose exact text is not in the ledger (new or changed) is NONE
 and goes straight to that suite. So the ledger can only save time; a stale entry
@@ -35,6 +37,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+try:                    # only the plugin half needs pytest; the ledger command does not
+    import pytest
+except ImportError:     # pragma: no cover
+    pytest = None
 
 LEDGER_FORMAT = 1
 
@@ -61,11 +68,26 @@ def pytest_collectreport(report):  # noqa: D401 - pytest hook
         _OUTCOMES[f"collect:{report.nodeid}"] = "collect-error"
 
 
+if pytest is not None:
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(item, call):
+        """Say on the report itself whether a failed body raised an assertion, so the
+        answer survives xdist, which sends reports, not exceptions, to the controller."""
+        outcome = yield
+        report = outcome.get_result()
+        if os.environ.get("SWBP_CATCH_OUTCOMES") and report.when == "call" and report.failed and call.excinfo:
+            assertion = isinstance(call.excinfo.value, AssertionError)
+            report.user_properties.append(("swbp_failure", "assertion" if assertion else call.excinfo.typename))
+
+
 def pytest_runtest_logreport(report):
     if not os.environ.get("SWBP_CATCH_OUTCOMES"):
         return
     if report.when == "call":
-        if report.outcome in ("passed", "failed", "skipped"):
+        if report.failed:
+            kind = dict(report.user_properties).get("swbp_failure", "unknown")
+            _OUTCOMES[report.nodeid] = "assertion-failed" if kind == "assertion" else f"raised {kind}"
+        elif report.outcome in ("passed", "skipped"):
             _OUTCOMES[report.nodeid] = report.outcome
     elif report.failed:
         _OUTCOMES[report.nodeid] = f"{report.when}-error"
@@ -99,11 +121,11 @@ def run(repo: Path, tests: list[str], outcomes: Path, log: Path, timeout: int) -
 
 
 def judge(rc: int | None, found: dict[str, str], tests: list[str]) -> str:
-    """KILLED only for a genuine failure of a selected test's own body."""
+    """KILLED only for an assertion that fails in a selected test's own body."""
     if rc is None or rc not in (0, 1) or any(k.startswith("collect:") for k in found):
         return "INCONCLUSIVE"
     outcomes = [found.get(test, "missing") for test in tests]
-    if rc == 1 and "failed" in outcomes:
+    if rc == 1 and "assertion-failed" in outcomes:
         return "KILLED"
     if rc == 0 and all(o == "passed" for o in outcomes):
         return "SURVIVED"

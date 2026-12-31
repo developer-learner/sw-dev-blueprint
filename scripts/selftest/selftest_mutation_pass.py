@@ -280,3 +280,87 @@ def test_every_ledger_entry_names_a_listed_fault() -> None:
     for entry in ledger["catches"]:
         assert listed.get(entry["key"]) == entry["list"], entry
         assert entry["tests"] and all(t.startswith("scripts/selftest/selftest_") and "::" in t for t in entry["tests"])
+
+
+FLAG_OFF = ("src/unused.py", "FLAG = True", "FLAG = False")
+
+
+def _flag_catcher(child: Path, body: str) -> None:
+    """A pytest-style test (outside the unittest suite) that reacts to the flag fault with `body`."""
+    (child / "tests" / "test_flag.py").write_text(
+        "import pytest\n\ndef test_flag():\n    from src.unused import FLAG\n    if not FLAG:\n        " + body + "\n")
+    _git(child, "add", "-A")
+    _git(child, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "flag catcher")
+
+
+@pytest.mark.parametrize("body", ["raise TimeoutError('waited too long')", "raise ValueError('bad value')",
+                                  "raise KeyError('missing')", "raise RuntimeError('broke')",
+                                  "pytest.fail('failed without an assertion')"])
+def test_only_an_assertion_failure_is_a_catch(child: Path, tmp_path: Path, body: str) -> None:
+    """Codex's case: a TimeoutError in the test's body was reported as a catch. Any
+    exception other than an assertion goes back to the suite, which decides."""
+    _flag_catcher(child, body)
+    mutants = tmp_path / "mutants.tsv"
+    mutants.write_text("\t".join(FLAG_OFF) + "\tunused flag\n")
+    counter, report = tmp_path / "runs", tmp_path / "report.md"
+    result = _counted(child, mutants, report, _ledger(tmp_path, {FLAG_OFF: ["tests/test_flag.py::test_flag"]}), counter)
+    assert result.returncode == 0, result.stderr
+    assert "catching tests: 1 of 1 pass on the unchanged clone" in result.stdout
+    assert "total=1 killed=0 survived=1 authoring_errors=0 killed_by_catch=0" in result.stdout
+    assert counter.read_text().count("run") == 2
+    assert "suite (catching test: INCONCLUSIVE)" in report.read_text()
+
+
+@pytest.mark.parametrize("body", ["assert FLAG, 'the flag is off'", "raise AssertionError('the flag is off')"])
+def test_an_assertion_in_the_body_is_a_catch(child: Path, tmp_path: Path, body: str) -> None:
+    _flag_catcher(child, body)
+    mutants = tmp_path / "mutants.tsv"
+    mutants.write_text("\t".join(FLAG_OFF) + "\tunused flag\n")
+    counter, report = tmp_path / "runs", tmp_path / "report.md"
+    result = _counted(child, mutants, report, _ledger(tmp_path, {FLAG_OFF: ["tests/test_flag.py::test_flag"]}), counter)
+    assert result.returncode == 0, result.stderr
+    assert "total=1 killed=1 survived=0 authoring_errors=0 killed_by_catch=1" in result.stdout
+    assert counter.read_text().count("run") == 1
+
+
+def test_the_report_without_a_ledger_is_unchanged(child: Path, tmp_path: Path) -> None:
+    """Without --catches the summary and the report are exactly what they were before C11a."""
+    mutants = tmp_path / "mutants.tsv"
+    mutants.write_text("src/calc.py\treturn left + right\treturn left - right\taddition operator\n"
+                       "src/unused.py\tFLAG = True\tFLAG = False\tunused flag\n")
+    report = tmp_path / "report.md"
+    result = _run(child, mutants, report)
+    assert result.returncode == 0, result.stderr
+    assert "== summary: total=2 killed=1 survived=1 authoring_errors=0\n" in result.stdout
+    head = _git(child, "rev-parse", "HEAD").stdout.strip()
+    assert report.read_text() == "\n".join([
+        "# D-161 mutation-pass results",
+        "",
+        f"- source: `{child}@{head}` (isolated exact-HEAD clone)",
+        "- baseline: green",
+        "- suite: `python3 -m unittest discover -s tests -q`",
+        "- totals: 2 mutants; 1 killed; 1 survived; 0 authoring errors",
+        "- enforcement: report-only; survivors are evidence for oracle improvement, never a build gate",
+        "",
+        "| verdict | file | mutation | reason |",
+        "|---|---|---|---|",
+        "| KILLED | `src/calc.py` | `return left + right` → `return left - right` | addition operator |",
+        "| SURVIVED | `src/unused.py` | `FLAG = True` → `FLAG = False` | unused flag |",
+    ]) + "\n"
+
+
+def test_the_failure_kind_survives_parallel_workers(tmp_path: Path) -> None:
+    """Under xdist the controller sees reports, not exceptions; the kind rides on the report."""
+    pytest.importorskip("xdist")
+    import json
+    (tmp_path / "test_kinds.py").write_text(
+        "def test_assertion():\n    assert False\n\n"
+        "def test_timeout():\n    raise TimeoutError('waited')\n\n"
+        "def test_passes():\n    pass\n")
+    outcomes = tmp_path / "outcomes.json"
+    env = {**__import__("os").environ, "SWBP_CATCH_OUTCOMES": str(outcomes), "PYTHONPATH": str(RUNNER.parent)}
+    subprocess.run(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "mutation_catches", "-n", "2",
+                    "test_kinds.py"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert json.loads(outcomes.read_text()) == {"test_kinds.py::test_assertion": "assertion-failed",
+                                                "test_kinds.py::test_timeout": "raised TimeoutError",
+                                                "test_kinds.py::test_passes": "passed"}

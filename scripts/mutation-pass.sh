@@ -18,9 +18,11 @@
 # --catches (C11a): a ledger of the pytest tests that caught each fault in an
 # earlier run (scripts/mutation_catches.py). Those tests must pass on the
 # unchanged clone first. Then, for a fault in the ledger, they run before the
-# suite: a genuine failure of one of them is a catch. Anything else (a pass, a
-# setup or collection error, a timeout, a fault not in the ledger) runs the
-# suite exactly as without --catches, and the suite decides.
+# suite: an assertion that fails in one of their bodies is a catch. Anything
+# else (a pass, any other exception such as a TimeoutError, a setup or
+# collection error, a run that times out, a fault not in the ledger) runs the
+# suite exactly as without --catches, and the suite decides. Without --catches
+# the summary and the report are unchanged.
 set -euo pipefail
 
 REPO=""
@@ -188,18 +190,20 @@ while IFS=$'\t' read -r file find replacement reason extra || [ -n "${file:-}" ]
   echo "[$total] $verdict (suite rc=$mutant_rc) $file — $reason"
 done < "$MUTANTS"
 
-echo "== summary: total=$total killed=$killed survived=$survived authoring_errors=$authoring_errors killed_by_catch=$killed_by_catch"
+summary="total=$total killed=$killed survived=$survived authoring_errors=$authoring_errors"
+[ -z "$CATCHES" ] || summary="$summary killed_by_catch=$killed_by_catch"
+echo "== summary: $summary"
 
 if [ -n "$OUT" ]; then
   python3 - "$RESULTS" "$OUT" "$REPO_ROOT" "$SOURCE_HEAD" "$SUITE" \
-    "$total" "$killed" "$survived" "$authoring_errors" "$killed_by_catch" <<'PYEOF'
+    "$total" "$killed" "$survived" "$authoring_errors" "$killed_by_catch" "$CATCHES" <<'PYEOF'
 import csv
 from pathlib import Path
 import sys
 
 results, output = Path(sys.argv[1]), Path(sys.argv[2])
 repo, head, suite = sys.argv[3:6]
-total, killed, survived, errors, by_catch = sys.argv[6:11]
+total, killed, survived, errors, by_catch, catches = sys.argv[6:12]
 
 def cell(value: str) -> str:
     return value.replace("|", "\\|").replace("`", "\\`").replace("\n", " ")
@@ -211,19 +215,19 @@ lines = [
     "- baseline: green",
     f"- suite: `{cell(suite)}`",
     f"- totals: {total} mutants; {killed} killed; {survived} survived; {errors} authoring errors",
-    f"- decided by a catching test that passed on the unchanged clone: {by_catch}; every other verdict is the suite's",
+    *([f"- decided by a catching test that passed on the unchanged clone: {by_catch}; every other verdict is the suite's"]
+      if catches else []),
     "- enforcement: report-only; survivors are evidence for oracle improvement, never a build gate",
     "",
-    "| verdict | file | mutation | reason | decided by |",
-    "|---|---|---|---|---|",
+    *(["| verdict | file | mutation | reason | decided by |", "|---|---|---|---|---|"] if catches
+      else ["| verdict | file | mutation | reason |", "|---|---|---|---|"]),
 ]
 with results.open(encoding="utf-8", newline="") as handle:
     for verdict, file, find, replacement, reason, via in csv.reader(
         handle, delimiter="\t", quoting=csv.QUOTE_NONE
     ):
-        lines.append(
-            f"| {cell(verdict)} | `{cell(file)}` | `{cell(find)}` → `{cell(replacement)}` | {cell(reason)} | {cell(via)} |"
-        )
+        row = f"| {cell(verdict)} | `{cell(file)}` | `{cell(find)}` → `{cell(replacement)}` | {cell(reason)} |"
+        lines.append(row + (f" {cell(via)} |" if catches else ""))
 output.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PYEOF
   echo "report written: $OUT"
