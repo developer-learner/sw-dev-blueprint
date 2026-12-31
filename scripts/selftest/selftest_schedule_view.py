@@ -266,7 +266,7 @@ def odd_app(app):
 @pytest.mark.parametrize("odd", [False, True])
 def test_view_holds_exactly_what_the_task_queries_print(app, tmp_path, odd):
     write_plan(app, odd_app(app) if odd else plan())
-    view = tmp_path / "view"
+    view = tmp_path / "schedule-view"
     r = vp(app, "--schedule", "--details", str(view))
     assert r.returncode == 0, r.stderr
     assert r.stdout == vp(app, "--schedule").stdout
@@ -279,7 +279,7 @@ def test_view_holds_exactly_what_the_task_queries_print(app, tmp_path, odd):
 
 
 def test_a_plan_that_fails_the_gate_leaves_no_view(app, tmp_path):
-    view = tmp_path / "view"
+    view = tmp_path / "schedule-view"
     write_plan(app, plan())
     assert vp(app, "--schedule", "--details", str(view)).returncode == 0
     write_plan(app, plan(T1={"depends_on": ["T3"]}))
@@ -332,3 +332,86 @@ def test_plan_field_reads_the_view_and_asks_live_after_a_replan(app, tmp_path):
     write_plan(app, replanned)
     after, calls = read_fields(app, tmp_path, "T1")
     assert "re-planned" in after and len(calls) == 4
+
+
+# --- the view folder is owned, never borrowed (review of #58) ----------------
+# --details deletes and rewrites a folder. It may only ever touch the folder it
+# made itself: named schedule-view, holding the marker and nothing but view
+# files. Anything else at that path is refused and left exactly as it was.
+
+def snapshot(root):
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() and not p.is_symlink() else
+                                       ("link", os.readlink(p)) if p.is_symlink() else "dir")
+            for p in sorted(root.rglob("*"))}
+
+
+def _refused(app, target, keep_root):
+    write_plan(app, plan())
+    before = snapshot(keep_root)
+    r = vp(app, "--schedule", "--details", str(target))
+    assert r.returncode != 0 and "refusing to clear the schedule view" in r.stderr, r.stderr
+    assert r.stdout == ""
+    assert snapshot(keep_root) == before
+    return r
+
+
+def test_details_refuses_a_folder_with_another_name(app, tmp_path):
+    mine = tmp_path / "my-notes"
+    (mine / "sub").mkdir(parents=True)
+    (mine / "keep.txt").write_text("mine\n")
+    (mine / "sub" / "deep.txt").write_text("also mine\n")
+    r = _refused(app, mine, tmp_path)
+    assert "must name a folder called schedule-view" in r.stderr
+
+
+def test_details_refuses_a_schedule_view_folder_it_did_not_write(app, tmp_path):
+    other = tmp_path / "schedule-view"
+    other.mkdir()
+    (other / "T1.brief").write_text("someone else's\n")
+    _refused(app, other, tmp_path)
+
+
+@pytest.mark.parametrize("extra", ["notes.txt", "sub/", "T1.secret"])
+def test_details_refuses_a_view_holding_anything_it_never_writes(app, tmp_path, extra):
+    view = tmp_path / "schedule-view"
+    write_plan(app, plan())
+    assert vp(app, "--schedule", "--details", str(view)).returncode == 0
+    if extra.endswith("/"):
+        (view / extra.rstrip("/")).mkdir()
+        (view / extra.rstrip("/") / "inner.txt").write_text("keep\n")
+    else:
+        (view / extra).write_text("keep\n")
+    _refused(app, view, tmp_path)
+
+
+def test_details_refuses_a_link_and_leaves_its_target_alone(app, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep\n")
+    (tmp_path / "state").mkdir()
+    link = tmp_path / "state" / "schedule-view"
+    link.symlink_to(target, target_is_directory=True)
+    _refused(app, link, tmp_path)
+    assert link.is_symlink()
+
+
+def test_details_refuses_a_file_in_the_views_place(app, tmp_path):
+    blocker = tmp_path / "schedule-view"
+    blocker.write_text("not a folder\n")
+    _refused(app, blocker, tmp_path)
+
+
+def test_an_owned_view_is_replaced_and_its_neighbours_kept(app, tmp_path):
+    state = tmp_path / "state"
+    view = state / "schedule-view"
+    (state / "other").mkdir(parents=True)
+    (state / "other" / "keep.txt").write_text("keep\n")
+    (state / "phase").write_text("task\n")
+    write_plan(app, plan())
+    assert vp(app, "--schedule", "--details", str(view)).returncode == 0
+    write_plan(app, plan(T1={"brief": "changed"}))
+    assert vp(app, "--schedule", "--details", str(view)).returncode == 0
+    assert (view / "T1.brief").read_text() == "changed\n"
+    assert (state / "other" / "keep.txt").read_text() == "keep\n"
+    assert (state / "phase").read_text() == "task\n"
+    assert sorted(p.name for p in state.iterdir()) == ["other", "phase", "schedule-view"]
