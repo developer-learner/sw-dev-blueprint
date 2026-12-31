@@ -21,6 +21,26 @@
 
 ## Decisions
 
+## D-337 — 2026-12-30 — The closing report names the hand repairs since the last milestone
+
+**Decision:** the closing report (D-322) lists the commits that `post_success_fixes`
+already counts (D-211): hand commits to the build lane between the previous `[success]`
+and this milestone's first freeze, with their titles, ten at most. "None" and "not known"
+are told apart. The CEO playbook's `git log --grep=live-fix` step is removed, and the
+`## Results` line written at success no longer says "validated": it says the CEO has not
+yet checked the product.
+**Reason:** the reliability review of 2026-12-30. The grep found 0 in Testchat since
+Dec 20, where about 14 fix commits landed outside the pipeline, and 4 in Everything,
+which had about 8; the count that would show green milestones shipping faults read as
+zero. D-211 counted these commits since October but only into metrics.tsv, which nobody
+was asked to read.
+**Limits:** a feature the CEO builds directly (D-132) is listed beside the fixes; the
+titles let a reader tell them apart, and the report does not guess. Repairs to a
+milestone show in the next milestone's closing report, never at its own close-out. The
+section is worded to match none of the adherence audit's patterns, and the audit leaves it
+out of what it reads (D-333), so a commit title can never count as telling the CEO something.
+**Do not suggest:** a label that someone must remember to write, or a second count.
+
 ## D-335 — 2026-12-30 — Recalibrate D-60 coder sizing for Qwen4-35B-A3B and Muse Glimmer 1.5 30B
 
 **Decision:** Update the D-60 coder-sizing profile encoded in `.opencode/prompts/em-plan.md`, `scripts/orchestrate.sh`, and `docs/TPM-ROLE.md` from the original Qwen3.6-27B limits (~150 lines / at most 2 edits) to:

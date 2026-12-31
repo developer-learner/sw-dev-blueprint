@@ -83,14 +83,15 @@ to it — the project holds no pipeline code (D-186).
      ADHERENCE block. Ask an agent that did not run the milestone for
      `scripts/swbp adherence --app APP -- --report FILE`, where FILE is what you were told.
      A report found not true stops the release until you have been given a true one (D-333).
-   - **Record the hand-fix ledger at close-out (D-82).** Have the
-     conductor count the live-fix commits made after `[success]`
-     (`git log --oneline --grep='live-fix' <success-commit>..HEAD`) and
-     record the number in `tasks/CURRENT.md`'s Results. Zero is the norm
-     (testchat held it from M7 to M27). The count is your honest measure
-     of what leaked past the frozen ACs: a spike (M28: eleven) means the
-     spec under-pinned interaction detail — name that to the TPM at the
-     next intake, don't just absorb the fixes.
+   - **Read the hand-repair lines (D-82, D-337).** The closing report lists
+     every commit that changed the app's code outside the pipeline between
+     the previous finished milestone and this one's first freeze, with its
+     title. Repairs to the milestone just finished show in the next report. Fixes
+     among them are what the earlier milestone shipped green; zero is the
+     norm (testchat held it from M7 to M27). A spike (M28: eleven) means the
+     spec under-pinned what users do: name that to the TPM at the next
+     intake, don't just absorb the fixes. Nobody has to label a commit
+     `live-fix` for it to count.
 6. **Next milestone:** fresh TPM session (step 1). Continuity lives in the
    frozen artifacts, not the conversation.
 

@@ -733,13 +733,13 @@ spec question for the CEO, not something a weaker tier should resolve.
 - **Bring the CEO clean decisions, not detail.** State what it is in plain
   terms, the decision required (or "FYI, handled"), and your recommendation.
   Keep machinery between you and the pipeline.
-- **Record the post-`[success]` hand-fix count per milestone.** At close-out,
-  the conductor reports how many CEO-session live-fixes landed between
-  `[success]` and formal acceptance. This is the trailing indicator of spec
+- **Read the post-`[success]` hand-fix count per milestone.** The next
+  closing report lists every hand commit to the build lane between the
+  previous `[success]` and the new freeze (D-337); no `live-fix` label is
+  needed. This is the trailing indicator of spec
   quality: zero is the target (M7→M27 streak); a non-zero count means the
-  frozen ACs under-pinned observable behavior. Record the count in the
-  milestone's CURRENT.md results entry so the trend is visible across the
-  project's life.
+  frozen ACs under-pinned observable behavior. Each closing report keeps
+  its own count, so the trend needs no separate record.
 
 ## Boundaries
 

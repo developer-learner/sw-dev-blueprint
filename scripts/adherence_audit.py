@@ -334,6 +334,12 @@ class Audit:
     PERHAPS_ALL = re.compile(r"\b(?:all|every|each|everything|entire(?:ly)?)\b.*\b(?:by the (?:local )?coder|independent)\b"
                              r"|\bcoder (?:wrote|built|made)\b.*\b(?:all|every|each|everything|entire)\b", re.I)
 
+    # The closing report's own list of commits between milestones (D-337): its heading and indented lines.
+    # Only the lines the report writes there: anything else under the heading is still read.
+    REPAIRS = re.compile(rf"^{re.escape(metrics.REPAIRS_HEADING)}\r?\n"
+                         r"(?:  (?:none|not known: [^\n]*|\d+ commits? changed the build lane between milestones[^\n]*)\r?(?:\n|$)"
+                         r"(?:    (?:[0-9a-f]{7,40} [^\n]*|and \d+ more)\r?(?:\n|$))*)?", re.M)
+
     NUMBERS = {word: n for n, word in enumerate(("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"))}
     # "2 stopped", "no build run failed", "none of the 3 runs stopped". What failed has to be a run; a test is something else.
     STATED = re.compile(rf"(?P<hedge>\b(?:at least|more than|over|about)\s+)?\b(?P<n>\d+|no|none|{'|'.join(NUMBERS)})\s+"
@@ -373,7 +379,8 @@ class Audit:
             self.add("insufficient", "D-322", "report", "no closing report was kept, so what the CEO was told cannot be checked",
                      str(role_exceptions.REPORTS))
             return
-        text, source = told
+        whole, source = told
+        text = self.REPAIRS.sub("", whole)    # commit titles are free text; they tell nothing (D-337)
         # What was known when a report was recorded stays known where the run record is not kept,
         # as in CI. All recorded versions count, so a finding cannot be edited out of the last one.
         earlier = [row for row in role_exceptions.reports_of(self.root, self.spec, self.at) if not self.about_another(row)]
@@ -433,7 +440,7 @@ class Audit:
         if self.facts.get("accepted_after_a_failure") and not re.search(r"flak|failed once", text, re.I):
             judge(not perhaps, "it does not say that a test failed first and was accepted (D-220)")
         for row in earlier:
-            for found in row["false"] if row["sha256"] == digest(text) else []:
+            for found in row["false"] if row["sha256"] == digest(whole) else []:
                 if found not in {r["text"] for r in self.false_report}:
                     judge(True, found)    # the same text was found false before, on evidence not at hand here
 
