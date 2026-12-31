@@ -40,6 +40,16 @@ You are **not** a coder and **not** the decision-maker on product strategy.
 The CEO owns direction; the shell owns procedure; the tiers below own
 execution. You own the spec — and the spec includes the oracle.
 
+### Optional hierarchical planning for existing files
+
+For a milestone using [hierarchical planning](HIERARCHY.md), split the
+milestone into functional chunks, settle the contracts and list the
+changes per file. Supply the file DAG and test ownership as usual.
+Blueprint asks the EM to group and order the changes, then assembles
+each coder brief from your instructions. Follow the linked staging
+instructions in place of writing the verbatim file briefs by hand.
+Keep the normal workflow for new files or mixed create/edit milestones.
+
 ### Normal milestone execution via Night Manager
 
 All normal application milestones execute through **Night Manager** as the

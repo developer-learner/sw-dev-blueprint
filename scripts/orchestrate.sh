@@ -1363,6 +1363,9 @@ task_attempt_brief() {
     fi
   fi
   [ -n "$brief" ] || brief=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field brief)
+  if [ -n "${HIERARCHY:-}" ]; then
+    brief=$(python3 "$HIERARCHY" brief "$STATE_DIR/hierarchy-$FROZEN_V/$id" "$file") || return 1
+  fi
   attempt_brief="$brief
 
 Write EXACTLY one file: $file — the gate rejects any other change, including new files. Before answering, check your change against the file content already in this message and confirm it satisfies every acceptance condition in this brief. You have no tools — do not emit tool calls."
@@ -2834,6 +2837,7 @@ $audit" "-"
       fi
       echo "mechanical synthesis refused — falling back to EM planning (reason: $(printf '%s' "$synth_err" | tr '\n' ' '))"
     fi
+    [ -z "${HIERARCHY:-}" ] || die "hierarchy needs a complete mechanical plan. Check the TPM DAG, briefs and test pins. ${verrs:-}"
     check_budget "plan revision $((revs + 1))"
     write_state plan_revisions $((revs + 1))
     if [ "${SUBTREE_MODE:-0}" = "1" ]; then
@@ -3270,7 +3274,23 @@ finalize_batch() {  # writes the single copy-pasteable batch and halts
 # ==============================================================================
 echo "=== Phase: plan ==="
 role_gate
+# The opt-in travels with the frozen spec. Never let an unbounded planner
+# substitute prose for an inventory when mechanical plan synthesis fails.
+HIERARCHY=""
+if grep -q '^SWBP-HIERARCHY-V1 ' "$APPROVED/ERD-DELTA.md" 2>/dev/null; then
+  HIERARCHY="$PLANE_DIR/scripts/hierarchy.py"
+fi
 ensure_plan
+if [ -n "$HIERARCHY" ]; then
+  check_budget "bounded EM"
+  em_smoke_probe
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated |
+    python3 "$HIERARCHY" prepare "$APPROVED/ERD-DELTA.md" "$FROZEN_V" "$AGENT_TIMEOUT" 9>&- 200>&- \
+      || die "hierarchy planning failed — review frozen inventory and .em-archive/hierarchy-$FROZEN_V"
+  SWBP_PARALLEL_CODERS=1
+elif grep -q 'SWBP-HIERARCHY-V1 ' tasks/plan.json; then
+  die "hierarchical parent without current inventory — provide a complete freeze"
+fi
 
 # Compute once per validated plan, fail closed, then share the exact result
 # between state reset and D-65 edit permission. Plan revisions call both
@@ -3870,6 +3890,9 @@ while :; do
     continue
   fi
   if [ "$recheck" = 1 ]; then
+    if [ -n "${HIERARCHY:-}" ]; then
+      python3 "$HIERARCHY" accepted "$STATE_DIR/hierarchy-$FROZEN_V/$id" "$file" || die "cannot recheck incomplete groups"
+    fi
     echo "--- Rechecking $id -> $file against current acceptance ---"
     attempt=$(counter "$id" attempts)
     [ -z "$(git status --porcelain -- "$file")" ] || die "uncommitted repair for $file"
@@ -3890,8 +3913,14 @@ while :; do
       git rev-parse HEAD > "$TASK_STATE/$id.lintbase" 2>/dev/null || : > "$TASK_STATE/$id.lintbase"
     fi
 
-    attempt_brief=$(task_attempt_brief "$id" "$file")
-    prefetch_launch "$id"
+    if [ -z "${HIERARCHY:-}" ]; then
+      attempt_brief=$(task_attempt_brief "$id" "$file")
+      prefetch_launch "$id"
+    elif [ "$no_edit" != 1 ]; then
+      attempt_brief=$(task_attempt_brief "$id" "$file") || die "cannot assemble brief for $id"
+    else
+      die "hierarchical edits conflict with acceptance-only file $file ($no_edit_reason)"
+    fi
   fi
 
   # acceptance = projection of the frozen oracle (D-28) + optional smoke.
@@ -3921,9 +3950,20 @@ while :; do
       continue
     fi
   fi
+  group_result=""
+  if [ -n "${HIERARCHY:-}" ] && [ "$coder_ok" = 1 ] && [ "$no_edit" != 1 ] && [ "$recheck" != 1 ]; then
+    group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
+    if ! group_result=$(python3 "$HIERARCHY" check "$group_state" "$file" 2>&1); then
+      git restore --source=HEAD --worktree -- "$file" || die "cannot undo rejected edit for $id"
+      CODER_EVIDENCE="$group_result"
+      CODER_CATCH="apply-edit-blocks"
+      coder_ok=0
+    fi
+  fi
   if [ "$coder_ok" = "1" ]; then
-    # D-304: do the mechanical tidying here; it is not worth a model attempt.
-    if [ "$recheck" != 1 ] && [ "$no_edit" != 1 ]; then
+    # D-304 tidy can rewrite a different region. Bounded edits retain
+    # the lint gate without automatic rewrites outside the assigned span.
+    if [ "$recheck" != 1 ] && [ "$no_edit" != 1 ] && [ -z "$group_result" ]; then
       case "$file" in *.py)
         command -v ruff >/dev/null 2>&1 || die "ruff not found — the coder-output lint gate (D-74) requires it: pip install ruff"
         lintbase=$(cat "$TASK_STATE/$id.lintbase" 2>/dev/null || true)
@@ -3958,6 +3998,17 @@ while :; do
         swbp_commit coder "[task $id] attempt $attempt" "$file"
       # D-232: what this attempt changed, for the next attempt's brief.
       git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
+    fi
+    if [ -n "$group_result" ]; then
+      mv "$group_state.next" "$group_state" || die "cannot checkpoint group $id"
+      if [ "$group_result" = more ]; then
+        # A commit preserves each call's provenance. Only the final group
+        # reaches acceptance, the completion ledger and downstream tasks.
+        rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
+        under_test=""
+        mark "task $id group committed"
+        continue
+      fi
     fi
     # D-74: lint the one file the coder wrote, BEFORE the mapped tests — lint
     # findings are exact-location retry feedback (the D-71 validator-fed
@@ -4156,6 +4207,11 @@ while :; do
     die "task $id failed on first attempt — review the logs, fix the plan or spec, and re-run. $evidence"
   fi
 
+  if [ -n "${HIERARCHY:-}" ]; then
+    package_escalation "caps-exhausted" "$id" "$evidence" "-"
+    set_tstat "$id" escalated
+    continue
+  fi
   # EM consult (only when MAX_TASK_STRIKES > 1)
   echo "=== Task $id failed $strikes times -> EM consult ==="
   revs=$(counter "$id" revisions)
@@ -4678,6 +4734,10 @@ if [ "$MAX_TASK_STRIKES" -le 1 ]; then
   die "spec drift detected — review failing tests, fix the plan or spec, and re-run"
 fi
 
+if [ -n "${HIERARCHY:-}" ]; then
+  package_escalation "caps-exhausted" "DRIFT" "$drift_evidence" "-"
+  finalize_batch
+fi
 consult_em "DRIFT" "$drift_evidence"
 if [ "$DIAG_VERDICT" = "decomposition_wrong" ] && [ "$(plan_revisions_used)" -lt "$MAX_PLAN_REVISIONS" ]; then
   write_state plan_revisions $(( $(plan_revisions_used) + 1 ))

@@ -1,0 +1,354 @@
+"""Compile frozen, file-scoped TPM inventories into bounded coder calls."""
+
+import graphlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from source_paths import read_source
+
+MARK = "SWBP-HIERARCHY-V1"
+# Reserve space for line numbers recalculated after earlier edits.
+BODY_LIMIT = 2499 - 60
+PLANE = Path(__file__).resolve().parent
+STATE = Path(".pipeline-state")
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def parse(text):
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def label(packet):
+    return f"{MARK} {digest(encode(packet).encode())}"
+
+
+def header(packet):
+    return f"Edit only {packet['file']}. Keep edits inside the assigned region. Preserve surrounding code.\n"
+
+
+def validate(packet):
+    require(
+        set(packet) == {"file", "chunk", "sha256", "regions", "ac", "changes"},
+        "wrong inventory fields",
+    )
+    require(
+        isinstance(packet["chunk"], str) and packet["chunk"].strip(), "missing chunk"
+    )
+    regions = packet["regions"]
+    require(isinstance(regions, dict) and regions, "missing regions")
+    end = 0
+    for start, stop in sorted(regions.values()):
+        require(
+            type(start) is int and type(stop) is int and end < start <= stop,
+            "invalid or overlapping regions",
+        )
+        end = stop
+    items = packet["changes"]
+    require(isinstance(items, list) and items, "missing changes")
+    phases = {}
+    coverage = set()
+    for x in items:
+        require(
+            set(x) == {"id", "region", "phase", "ac", "after", "instruction"},
+            "wrong change fields",
+        )
+        key = x["id"]
+        require(
+            isinstance(key, str) and key.strip() and key not in phases,
+            "duplicate or empty ID",
+        )
+        require(
+            type(x["phase"]) is int and x["phase"] > 0 and x["region"] in regions,
+            f"invalid phase/region for {key}",
+        )
+        phases[key] = x["phase"]
+        require(
+            isinstance(x["after"], list)
+            and isinstance(x["ac"], list)
+            and x["ac"]
+            and all(type(a) is int and a > 0 for a in x["ac"]),
+            f"invalid dependencies or ACs for {key}",
+        )
+        coverage.update(x["ac"])
+        instruction = x["instruction"]
+        require(
+            isinstance(instruction, str)
+            and instruction.strip()
+            and "\0" not in instruction
+            and len(header(packet) + instruction) <= BODY_LIMIT,
+            f"invalid or oversized instruction for {key}",
+        )
+    require(
+        isinstance(packet["ac"], list) and coverage == set(packet["ac"]),
+        "AC coverage mismatch",
+    )
+    graph = {x["id"]: x["after"] for x in items}
+    for key, deps in graph.items():
+        require(
+            all(dep in phases and phases[dep] <= phases[key] for dep in deps),
+            f"missing or later dependency for {key}",
+        )
+    graphlib.TopologicalSorter(graph).prepare()
+
+
+def compile_groups(packet, reply):
+    validate(packet)
+    require(
+        isinstance(reply, dict)
+        and set(reply) == {"groups"}
+        and isinstance(reply["groups"], list),
+        f"invalid or blocked EM response {str(reply)[:180]}",
+    )
+    items = {x["id"]: x for x in packet["changes"]}
+    seen = set()
+    result = []
+    phase = 0
+    for ids in reply["groups"]:
+        require(
+            isinstance(ids, list) and ids and all(isinstance(k, str) for k in ids),
+            "invalid group",
+        )
+        require(
+            len(set(ids)) == len(ids) and set(ids) <= items.keys() - seen,
+            "duplicate or invented change",
+        )
+        changes = [items[k] for k in ids]
+        first = changes[0]
+        require(phase <= first["phase"], "phase order")
+        phase = first["phase"]
+        require(
+            all(
+                x["region"] == first["region"]
+                and x["phase"] == phase
+                and set(x["after"]) <= seen
+                for x in changes
+            ),
+            "incompatible group or missing prerequisite",
+        )
+        brief = header(packet) + "\n".join(x["instruction"] for x in changes)
+        require(len(brief) <= BODY_LIMIT, "group exceeds brief budget")
+        result.append((first["region"], brief))
+        seen.update(ids)
+    require(seen == items.keys(), f"missing changes {items.keys() - seen}")
+    return result
+
+
+def check_source(packet):
+    path = packet["file"]
+    read_source(path)
+    raw = Path(path).read_bytes()
+    require(digest(raw) == packet["sha256"], f"stale source for {path}")
+    require(
+        max(r[1] for r in packet["regions"].values()) <= len(raw.splitlines()),
+        f"region outside {path}",
+    )
+
+
+def render(packets):
+    require(
+        isinstance(packets, list)
+        and packets
+        and len({p["file"] for p in packets}) == len(packets),
+        "provide one inventory per file",
+    )
+    lines = ["## Coder briefs (verbatim)", ""]
+    for i, p in enumerate(packets, 1):
+        if "sha256" not in p:
+            read_source(p["file"])
+            p["sha256"] = digest(Path(p["file"]).read_bytes())
+        validate(p)
+        check_source(p)
+        lines.extend([f"### T{i} — {p['file']} (replaces)", label(p), ""])
+    lines.extend(["## Hierarchical inventories", ""])
+    lines.extend(f"{MARK} {encode(p)}" for p in packets)
+    return "\n".join(lines)
+
+
+def save(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(encode(data))
+    tmp.replace(path)
+
+
+def schedule(packet, base, timeout):
+    request = {**packet, "instruction_budget": BODY_LIMIT - len(header(packet))}
+    prompt = base.with_suffix(".prompt")
+    reply = base.with_suffix(".raw")
+    prompt.write_text(encode(request))
+    with (
+        prompt.open() as inp,
+        reply.open("w") as out,
+        base.with_suffix(".log").open("w") as log,
+    ):
+        subprocess.run(
+            [
+                str(PLANE / "llm-call.sh"),
+                "em",
+                str(PLANE.parent / ".opencode/prompts/group.md"),
+                "--max-time",
+                timeout,
+            ],
+            stdin=inp,
+            stdout=out,
+            stderr=log,
+            check=True,
+            timeout=int(timeout) + 5,
+            env={
+                **os.environ,
+                "SWBP_LLM_META_OUT": str(base.with_suffix(".meta")),
+                "SWBP_LLM_TELEMETRY_OUT": str(
+                    Path.cwd() / ".measurement/llm-telemetry.jsonl"
+                ),
+            },
+        )
+    return parse(reply.read_text())
+
+
+def prepare(delta, plan, version, timeout):
+    packets = {}
+    for line in delta.splitlines():
+        if line.startswith(MARK + " {"):
+            packet = parse(line[len(MARK) + 1 :])
+            validate(packet)
+            require(packet["file"] not in packets, "duplicate file inventory")
+            packets[packet["file"]] = packet
+    require(
+        packets and set(packets) == {t["file"] for t in plan["tasks"]},
+        "inventory must cover each planned file once",
+    )
+    directory = STATE / f"hierarchy-{version}"
+    directory.mkdir(exist_ok=True)
+    archive = Path(".em-archive") / f"hierarchy-{version}"
+    archive.mkdir(parents=True, exist_ok=True)
+    for task in plan["tasks"]:
+        packet = packets[task["file"]]
+        require(
+            task["brief"] == label(packet),
+            "frozen inventory does not match parent brief",
+        )
+        path = directory / task["id"]
+        if path.exists():
+            state = parse(path.read_text())
+            require(state["packet"] == packet, "stale plan state")
+            compile_groups(packet, state["reply"])
+        else:
+            check_source(packet)
+    for task in plan["tasks"]:
+        path = directory / task["id"]
+        packet = packets[task["file"]]
+        if path.exists():
+            continue
+        base = archive / task["id"]
+        require(
+            not base.with_suffix(".raw").exists(),
+            f"prior EM call needs review at {base}",
+        )
+        reply = schedule(packet, base, timeout)
+        groups = compile_groups(packet, reply)
+        save(
+            path,
+            dict(
+                packet=packet,
+                reply=reply,
+                index=0,
+                sha=packet["sha256"],
+                regions=packet["regions"],
+            ),
+        )
+        print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups")
+
+
+def step(action, path, file):
+    state = parse(path.read_text())
+    packet = state["packet"]
+    require(packet["file"] == file, "task file mismatch")
+    groups = compile_groups(packet, state["reply"])
+    index = state["index"]
+    region, brief = groups[index]
+    read_source(file)
+    current = Path(file).read_bytes()
+    if action == "accepted":
+        require(
+            state.get("attempted") and index == len(groups) - 1,
+            "incomplete file cannot enter acceptance",
+        )
+        return
+    if action == "brief":
+        require(digest(current) == state["sha"], "source changed since last group")
+        start, end = state["regions"][region]
+        print(f"{brief}\nAssigned region: lines {start} through {end}.")
+        return
+    before = subprocess.check_output(["git", "show", f"HEAD:{file}"])
+    require(digest(before) == state["sha"], "committed source changed since last group")
+    lines = before.splitlines(keepends=True)
+    start, end = state["regions"][region]
+    prefix, suffix = b"".join(lines[: start - 1]), b"".join(lines[end:])
+    require(
+        len(current) >= len(prefix) + len(suffix)
+        and current.startswith(prefix)
+        and current.endswith(suffix),
+        f"edit outside {region}",
+    )
+    require(
+        current != before or index == len(groups) - 1 and state.get("attempted"),
+        "missing edit",
+    )
+    shift = len(current.splitlines()) - len(lines)
+    for bounds in state["regions"].values():
+        if bounds[0] > end:
+            bounds[0] += shift
+        if bounds[1] >= end:
+            bounds[1] += shift
+    state["sha"] = digest(current)
+    final = index == len(groups) - 1
+    if not final:
+        state["index"] += 1
+    state["attempted"] = final
+    save(path.with_suffix(".next"), state)
+    print("final" if final else "more")
+
+
+def main(action, *args):
+    if action == "render":
+        print(render(parse(Path(args[0]).read_text())))
+    elif action == "prepare":
+        prepare(Path(args[0]).read_text(), parse(sys.stdin.read()), *args[1:])
+    elif action in ("brief", "check", "accepted"):
+        step(action, Path(args[0]), args[1])
+    else:
+        raise ValueError("expected render, prepare, brief, check or accepted")
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        subprocess.SubprocessError,
+    ) as exc:
+        sys.exit(f"hierarchy rejected: {exc}")

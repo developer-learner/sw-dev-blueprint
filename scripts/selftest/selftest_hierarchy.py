@@ -1,0 +1,167 @@
+"""Exercise bounded planning, including a complete offline launcher run."""
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+import lifecycle
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hierarchy as h  # noqa: E402
+
+SOURCE = "FIRST = 1\nSECOND = 2\n"
+FILE = "src/main.py"
+
+
+def inventory():
+    return dict(
+        file=FILE,
+        chunk="numbers",
+        sha256=h.digest(SOURCE.encode()),
+        regions={"first": [1, 1], "second": [2, 2]},
+        ac=[1],
+        changes=[
+            dict(
+                id="a",
+                region="first",
+                ac=[1],
+                phase=1,
+                after=[],
+                instruction="Set FIRST to 10 and add a comment above it.",
+            ),
+            dict(
+                id="b",
+                region="second",
+                ac=[1],
+                phase=2,
+                after=["a"],
+                instruction="Set SECOND to 20.",
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"blocked": "missing decision"},
+        {"groups": [["a"]]},
+        {"groups": [["b"], ["a"]]},
+        {"groups": [["a", "b"]]},
+        {"groups": [["a"], ["a"], ["b"]]},
+        {"groups": [["a"], ["c"]]},
+        {"groups": [["a"], ["b"]], "brief": "rewrite"},
+    ],
+)
+def test_reject_em(reply):
+    with pytest.raises(ValueError):
+        h.compile_groups(inventory(), reply)
+
+
+def test_merge_and_limit():
+    p = inventory()
+    a, b = p["changes"]
+    b.update(region="first", phase=1, after=[])
+    reply = {"groups": [["a", "b"]]}
+    assert h.compile_groups(p, reply) == [
+        ("first", h.header(p) + a["instruction"] + "\n" + b["instruction"])
+    ]
+    a["instruction"] = b["instruction"] = "z" * 1300
+    with pytest.raises(ValueError):
+        h.compile_groups(p, reply)
+
+
+@pytest.mark.parametrize("bad", ["cycle", "coverage", "duplicate", "overlap", "size"])
+def test_tpm_gate(bad):
+    p = inventory()
+    a, b = p["changes"]
+    if bad == "cycle":
+        a.update(after=["b"], phase=2)
+    elif bad == "coverage":
+        p["ac"].append(2)
+    elif bad == "duplicate":
+        b.update(id="a")
+    elif bad == "overlap":
+        p["regions"]["second"] = [1, 2]
+    else:
+        b.update(instruction="z" * 2500)
+    with pytest.raises(ValueError):
+        h.validate(p)
+
+
+# The production launcher, freeze, scheduler, broker, retries, test selection
+# and verdict run unchanged. Only inference, VM and container are fixtures.
+STUB = """#!/usr/bin/env python3
+import os,sys,json
+from pathlib import Path
+prompt=sys.stdin.read()
+if prompt=='SMOKE_OK':
+    print(prompt)
+    sys.exit()
+base=Path(os.environ['HOME'])
+index=len(list(base.glob('request-*')))
+(base/f'request-{index}').write_text(prompt)
+role,reply=json.loads((base/'replies').read_text())[index]
+assert sys.argv[1]==role
+Path(os.environ['SWBP_LLM_META_OUT']).write_text(f'model=sim-{role}\\ncall_id=call-{index}\\nrole={role}\\noutcome=ok\\n')
+print(reply)
+"""
+
+
+@pytest.mark.parametrize("omit", [True, False])
+def test_bounded_milestone(tmp_path, monkeypatch, omit):
+    monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
+    builder = lifecycle.make_builder(tmp_path)
+    (builder / "scripts/llm-call.sh").write_text(STUB)
+    lifecycle.commit_all(builder, "scripted model replies")
+    app = lifecycle.App(tmp_path / "run", builder).create()
+    curl = app.root / "bin/curl"
+    curl.write_text("#!/bin/sh\nexit 0\n")
+    curl.chmod(0o755)
+    (app.repo / "src").mkdir()
+    (app.repo / FILE).write_text(SOURCE)
+    lifecycle.commit_all(app.repo, "baseline")
+    monkeypatch.chdir(app.repo)
+    criteria = "- AC-1: WHEN values are read, the app SHALL return ten and twenty."
+    app.stage(
+        [FILE],
+        {},
+        pins={"tests/test_numbers.py::test_numbers": FILE},
+        tests={
+            "test_numbers.py": "from src.main import FIRST, SECOND\n\n\ndef test_numbers():\n    assert (FIRST, SECOND) == (10, 20)\n"
+        },
+        criteria=criteria,
+        prd="# PRD\n\n" + criteria + "\n",
+        erd="# ERD\n\nTwo integer constants.\n",
+        entry_points=["src.main:FIRST", "src.main:SECOND"],
+        routes=[],
+        schemas=[],
+        errors=[],
+    )
+    delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    delta.write_text(
+        delta.read_text().split("## Coder briefs")[0] + h.render([inventory()])
+    )
+    replies = [
+        ("em", '{"groups":[["a"],["b"]]}'),
+        ("coder", lifecycle.edit("SECOND = 2", "SECOND = 99")),
+        ("coder", lifecycle.edit("FIRST = 1", "# First value\nFIRST = 10")),
+        ("coder", lifecycle.edit("SECOND = 2", "SECOND = 20")),
+    ]
+    if omit:
+        replies = [("em", '{"groups":[["a"]]}')]
+    (app.root / "replies").write_text(json.dumps(replies))
+    for step in (app.freeze, app.build):
+        result = step()
+        if omit and step == app.build:
+            assert result.returncode != 0 and "missing changes" in result.stderr
+            assert not (app.root / "request-1").exists()
+            assert Path(FILE).read_text() == SOURCE
+            return
+        assert result.returncode == 0, result.stdout[-3500:] + result.stderr[-2000:]
+    assert Path(FILE).read_text() == "# First value\nFIRST = 10\nSECOND = 20\n"
+    prompts = [(app.root / f"request-{i}").read_text() for i in range(4)]
+    assert "Set SECOND" not in prompts[1] and "outside first" in prompts[2]
+    assert "Set FIRST" not in prompts[3] and "Set SECOND" in prompts[3]
+    assert sum(s.startswith("[task ") for s in app.subjects()) == 2
