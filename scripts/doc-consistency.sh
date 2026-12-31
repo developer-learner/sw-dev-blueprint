@@ -18,13 +18,18 @@
 # TOKENS in the same commit. Historical records (DECISIONS.md, project-trail,
 # correction log) are deliberately NOT in DOCS — they stay verbatim.
 #
-# Usage: doc-consistency.sh [--root DIR]   (default: git toplevel / CWD)
+# Usage: doc-consistency.sh [--root DIR | --staged]   (default: CWD)
+#   --staged  (the pre-commit hook) scan only when the commit stages one of
+#             DOCS or this script; a commit of code alone prints nothing.
 # Exit: 0 always (warning). Silent when clean.
 set -euo pipefail
 
 ROOT="${PWD}"
+STAGED=0
 if [ "${1:-}" = "--root" ]; then
   ROOT="${2:?--root needs a dir}"
+elif [ "${1:-}" = "--staged" ]; then
+  STAGED=1
 elif [ -n "${1:-}" ]; then
   echo "doc-consistency: unknown argument: $1" >&2
   exit 2
@@ -50,6 +55,18 @@ DOCS=(
   "tasks/CURRENT.md"
   "examples/minimal-spec/README.md"
 )
+
+# C9: the hook used to scan on every commit, so each pipeline task commit (code
+# only) re-printed the same warning: 19 times in one 17-task Testchat run. A
+# commit that stages none of DOCS and not this script (its TOKENS) cannot
+# change the verdict. Unknown staging (git failed) still scans. --no-renames:
+# with rename detection a doc moved out of DOCS is listed only by its new name,
+# yet removing it changes the verdict, so both names must be listed.
+if [ "$STAGED" = 1 ] && staged=$(git -C "$ROOT" diff --cached --name-only --no-renames 2>/dev/null); then
+  wanted=()
+  for doc in "${DOCS[@]}" scripts/doc-consistency.sh; do wanted+=(-e "$doc"); done
+  printf '%s\n' "$staged" | grep -qxF "${wanted[@]}" || exit 0
+fi
 
 # Retired-decision tokens, regex, case-insensitive. Add one line per future
 # decision that retires a flag/criterion/default. Tokens must match ONLY the

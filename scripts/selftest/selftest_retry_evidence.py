@@ -185,12 +185,15 @@ def test_retry_brief_carries_the_previous_attempts_diff(tmp_path):
     body = ORCHESTRATE.read_text()
     start = body.index("task_attempt_brief() {")
     end = body.index("\n}\n", start) + 3
+    field = body.index("plan_field() {")
+    plan_field = body[field:body.index("\n}\n", field) + 3]
     state = tmp_path / "state"
     state.mkdir()
     (state / "T1.lastdiff").write_text("-old line\n+new line\n")
     script = f"""set -euo pipefail
 TASK_STATE=state BRIEF_DIR=briefs FROZEN_V=3 PLANE_DIR=/nonexistent
 python3() {{ echo "Do the thing."; }}
+{plan_field}
 {body[start:end]}
 echo "--FIRST--"; task_attempt_brief T1 src/a.js quiet
 printf 'tests failing — AssertionError: x\\n' > state/T1.lastfail
