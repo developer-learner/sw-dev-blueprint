@@ -171,6 +171,7 @@ def test_bounded_milestone(tmp_path, monkeypatch, scenario):
     if scenario == "repair":
         assert "Set FIRST" not in prompts[2] and "Set SECOND" in prompts[2]
         assert "first: 1-2" in prompts[3] and "second: 3-3" in prompts[3]
+        assert "Reported validation error:" in prompts[3]
         assert sum(s.startswith("[task ") for s in app.subjects()) == 3
         return
     assert "Set SECOND" not in prompts[1] and "outside first" in prompts[2]
@@ -210,3 +211,103 @@ def test_repair_adjacent_regions():
     regions = {"a": [1, 1], "b": [2, 2]}
     h.repair_bounds([b"a\n", b"b\n"], [b"x\n", b"y\n", b"z\n"], regions)
     assert regions == {"a": [1, 1], "b": [2, 3]}
+
+
+def test_repair_brief_targets_failing_lines_regions_and_instructions():
+    source = "\n".join(
+        [
+            "// header",
+            "function initStream() {",
+            "  return {};",
+            "}",
+            "// gap",
+            "function onDone() {",
+            "  streamState.active = false;",
+            "  clearUI();",
+            "  clearInterval(tpsTimer);",
+            "}",
+            "// gap",
+            "export function boot() {",
+            "  return true;",
+            "}",
+        ]
+    )
+    packet = dict(
+        file="src/static/app.js",
+        chunk="stream",
+        sha256=h.digest(source.encode()),
+        regions={
+            "stream_setup": [2, 4],
+            "stream_handlers": [6, 10],
+            "app_exports": [12, 14],
+        },
+        ac=[1],
+        changes=[
+            dict(
+                id="c1",
+                region="stream_setup",
+                ac=[1],
+                phase=1,
+                after=[],
+                instruction="Declare streamState and tpsTimer in stream_setup.",
+            ),
+            dict(
+                id="c2",
+                region="stream_handlers",
+                ac=[1],
+                phase=1,
+                after=[],
+                instruction="Reset streamState.active and clear tpsTimer on completion.",
+            ),
+            dict(
+                id="c3",
+                region="app_exports",
+                ac=[1],
+                phase=1,
+                after=[],
+                instruction="Export boot helper.",
+            ),
+        ],
+    )
+    failure = (
+        "JavaScript check (D-290): src/static/app.js:7: 'streamState' is not defined;"
+        "src/static/app.js:9: 'tpsTimer' is not defined"
+    )
+    brief = h.repair_brief(packet, packet["regions"], source, failure)
+    assert "stream_setup: 2-4, stream_handlers: 6-10, app_exports: 12-14" in brief
+    assert "Reported validation error:" in brief
+    assert "Line 7 (stream_handlers):" in brief
+    assert "> 7:   streamState.active = false;" in brief
+    assert "Line 9 (stream_handlers):" in brief
+    assert "> 9:   clearInterval(tpsTimer);" in brief
+    assert "[stream_handlers (lines 6-10)]" in brief
+    assert "Reset streamState.active and clear tpsTimer on completion." in brief
+    assert "[stream_setup (lines 2-4)]" in brief
+    assert "Declare streamState and tpsTimer in stream_setup." in brief
+    assert "[app_exports" not in brief
+
+
+def test_repair_brief_fallback_and_cap():
+    p = inventory()
+    assigned = {"first": [1, 2], "second": [3, 3]}
+    no_line_brief = h.repair_brief(
+        p,
+        assigned,
+        "# First\nFIRST = 11\nSECOND = 20\n",
+        "Playwright timeout waiting for #stop",
+    )
+    assert "first: 1-2, second: 3-3" in no_line_brief
+    assert "Reported validation error:" in no_line_brief
+    assert "Playwright timeout waiting for #stop" in no_line_brief
+    assert "Failing lines:" not in no_line_brief
+
+    huge_p = inventory()
+    huge_p["changes"][0]["instruction"] = "X" * 2000
+    huge_p["changes"][1]["instruction"] = "Y" * 2000
+    huge_source = "\n".join(f"line_{i} = {i}" for i in range(1, 20))
+    huge_assigned = {"first": [1, 10], "second": [11, 19]}
+    huge_failure = "; ".join(f"src/main.py:{i}: error {'E' * 80}" for i in range(1, 15))
+    capped = h.repair_brief(huge_p, huge_assigned, huge_source, huge_failure)
+    assert len(capped) <= h.REPAIR_BRIEF_LIMIT
+    assert capped.startswith("All groups for src/main.py have applied.")
+    assert capped.endswith("...")

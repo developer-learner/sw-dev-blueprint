@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -14,6 +15,7 @@ from source_paths import read_source
 MARK = "SWBP-HIERARCHY-V1"
 # Reserve space for line numbers recalculated after earlier edits.
 BODY_LIMIT = 2499 - 60
+REPAIR_BRIEF_LIMIT = 4000
 PLANE = Path(__file__).resolve().parent
 STATE = Path(".pipeline-state")
 
@@ -313,7 +315,125 @@ def repair_bounds(before, after, regions):
         bounds[1] += offset
 
 
-def step(action, path, file):
+def _matches_file(candidate, target):
+    norm_target = target.replace("\\", "/")
+    norm_cand = candidate.replace("\\", "/")
+    base = Path(norm_target).name
+    if "/" in norm_cand:
+        return norm_cand == norm_target or norm_cand.endswith("/" + norm_target)
+    return norm_cand == base
+
+
+def failure_lines(failure, file, line_count):
+    """Extract 1-based line numbers referencing `file` from validation output."""
+    found = []
+    for m in re.finditer(
+        r"""(?:^|[\s;,(\['"])([A-Za-z0-9_./\\-]+):(\d+)(?::\d+)?(?=$|[\s;,:)\]'"])""",
+        failure,
+    ):
+        cand, raw_line = m.group(1), int(m.group(2))
+        if (
+            _matches_file(cand, file)
+            and 1 <= raw_line <= line_count
+            and raw_line not in found
+        ):
+            found.append(raw_line)
+    for m in re.finditer(r'File\s+["\']([^"\']+)["\'],\s+line\s+(\d+)', failure):
+        cand, raw_line = m.group(1), int(m.group(2))
+        if (
+            _matches_file(cand, file)
+            and 1 <= raw_line <= line_count
+            and raw_line not in found
+        ):
+            found.append(raw_line)
+    return found
+
+
+def failure_identifiers(failure):
+    """Extract undeclared or missing symbol names from validation errors."""
+    patterns = (
+        r"""['"`]([A-Za-z_][A-Za-z0-9_]*)['"`]\s+is not defined""",
+        r"ReferenceError:\s+([A-Za-z_][A-Za-z0-9_]*)\s+is not defined",
+        r"""cannot import name\s+['"]([A-Za-z_][A-Za-z0-9_]*)['"]""",
+        r"does not export\s+([A-Za-z_][A-Za-z0-9_]*)",
+    )
+    found = []
+    for pat in patterns:
+        for m in re.finditer(pat, failure):
+            ident = m.group(1)
+            if ident not in found:
+                found.append(ident)
+    return found
+
+
+def repair_brief(packet, assigned, source_text, failure=""):
+    """Build a targeted repair brief with failing lines, regions, TPM instructions, and errors."""
+    file = packet["file"]
+    spans = ", ".join(f"{name}: {lo}-{hi}" for name, (lo, hi) in assigned.items())
+    parts = [
+        f"All groups for {file} have applied. Fix only the reported acceptance failure. "
+        f"Edit only these current line ranges (inclusive): {spans}. "
+        "Preserve everything else."
+    ]
+    failure = (failure or "").strip()
+    if failure:
+        err_text = failure if len(failure) <= 700 else failure[:697] + "..."
+        parts.append(f"Reported validation error:\n{err_text}")
+        src_lines = source_text.splitlines()
+        hit_lines = failure_lines(failure, file, len(src_lines))
+        matched_regions = []
+        snippets = []
+        for line_no in hit_lines:
+            owner = next(
+                (name for name, (lo, hi) in assigned.items() if lo <= line_no <= hi),
+                None,
+            )
+            if owner and owner not in matched_regions:
+                matched_regions.append(owner)
+            lo_ctx = max(1, line_no - 2)
+            hi_ctx = min(len(src_lines), line_no + 2)
+            label_txt = owner or "outside assigned regions"
+            ctx_lines = [
+                f"{'>' if n == line_no else ' '} {n}: {src_lines[n - 1]}"
+                for n in range(lo_ctx, hi_ctx + 1)
+            ]
+            snippets.append(f"Line {line_no} ({label_txt}):\n" + "\n".join(ctx_lines))
+        for ident in failure_identifiers(failure):
+            pat = re.compile(rf"\b{re.escape(ident)}\b")
+            for change in packet["changes"]:
+                reg = change["region"]
+                if (
+                    reg in assigned
+                    and reg not in matched_regions
+                    and pat.search(change["instruction"])
+                ):
+                    matched_regions.append(reg)
+        if snippets:
+            parts.append("Failing lines:\n" + "\n".join(snippets))
+        if matched_regions:
+            inst_blocks = []
+            for reg in matched_regions:
+                lo, hi = assigned[reg]
+                reg_insts = [
+                    c["instruction"] for c in packet["changes"] if c["region"] == reg
+                ]
+                if reg_insts:
+                    inst_blocks.append(
+                        f"[{reg} (lines {lo}-{hi})]\n"
+                        + "\n".join(f"- {ins}" for ins in reg_insts)
+                    )
+            if inst_blocks:
+                parts.append(
+                    "Original TPM instructions for affected regions:\n"
+                    + "\n".join(inst_blocks)
+                )
+    message = "\n\n".join(parts)
+    if len(message) > REPAIR_BRIEF_LIMIT:
+        message = message[: REPAIR_BRIEF_LIMIT - 3] + "..."
+    return message
+
+
+def step(action, path, file, failure_path=None):
     state = parse(path.read_text())
     packet = state["packet"]
     require(packet["file"] == file, "task file mismatch")
@@ -333,16 +453,20 @@ def step(action, path, file):
     if action == "brief":
         require(digest(current) == state["sha"], "source changed since last group")
         if repair and len(groups) > 1:
-            spans = ", ".join(
-                f"{name}: {lo}-{hi}" for name, (lo, hi) in assigned.items()
+            lastfail = (
+                Path(failure_path)
+                if failure_path is not None
+                else path.parent.parent / "tasks" / f"{path.name}.lastfail"
             )
-            message = (
-                f"All groups for {file} have applied. Fix only the reported acceptance failure. "
-                f"Edit only these current line ranges (inclusive): {spans}. "
-                "Preserve everything else."
+            failure = lastfail.read_text(errors="replace") if lastfail.is_file() else ""
+            print(
+                repair_brief(
+                    packet,
+                    assigned,
+                    current.decode("utf-8", errors="replace"),
+                    failure,
+                )
             )
-            require(len(message) < 2500, "repair brief exceeds budget")
-            print(message)
             return
         start, end = state["regions"][region]
         print(f"{brief}\nAssigned region: lines {start} through {end}.")
@@ -383,7 +507,7 @@ def main(action, *args):
     elif action == "prepare":
         prepare(Path(args[0]).read_text(), parse(sys.stdin.read()), *args[1:])
     elif action in ("brief", "check", "accepted"):
-        step(action, Path(args[0]), args[1])
+        step(action, Path(args[0]), args[1], args[2] if len(args) > 2 else None)
     else:
         raise ValueError("expected render, prepare, brief, check or accepted")
 
