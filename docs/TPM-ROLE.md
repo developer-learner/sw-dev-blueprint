@@ -45,10 +45,15 @@ execution. You own the spec — and the spec includes the oracle.
 For a milestone using [hierarchical planning](HIERARCHY.md), split the
 milestone into functional chunks, settle the contracts and list the
 changes per file. Supply the file DAG and test ownership as usual.
-Give each engineering obligation its own ID. When related changes
-belong in the same narrow edit region, reuse its ID. Leave the EM
-to decide which independent changes to group and in what order.
-Blueprint assembles each coder brief from your instructions.
+Prefer **function-level regions** and **behavioural engineering
+obligations**; give each obligation its own ID and reuse a region ID
+for related obligations in that region. Never supply implementation
+statements, local variable declarations, patches, or line-by-line
+pseudocode; supply only architecture, shared data contracts, interface
+signatures, and required behavioural invariants. Leave grouping to
+Blueprint's deterministic scheduler (the default; set
+`SWBP_HIERARCHY_SCHEDULER=em` only to opt into experimental EM
+grouping). Blueprint assembles each coder brief from your instructions.
 Follow the linked staging instructions instead of writing file briefs by hand.
 Keep the normal workflow for new files or mixed create/edit milestones.
 

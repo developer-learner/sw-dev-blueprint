@@ -3282,7 +3282,9 @@ if grep -q '^SWBP-HIERARCHY-V1 ' "$APPROVED/ERD-DELTA.md" 2>/dev/null; then
 fi
 ensure_plan
 if [ -n "$HIERARCHY" ]; then
-  if [ "${SWBP_HIERARCHY_SCHEDULER:-deterministic}" = "em" ]; then
+  _hier_sched=$(printf '%s' "${SWBP_HIERARCHY_SCHEDULER:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+  [ -n "$_hier_sched" ] || _hier_sched="deterministic"
+  if [ "$_hier_sched" = "em" ]; then
     check_budget "bounded EM"
     em_smoke_probe
   fi

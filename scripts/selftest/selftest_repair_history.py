@@ -248,3 +248,32 @@ def test_dispatch_replays_m34_without_clearing_latch_on_stale_prompt():
     assert not rh.STATE.exists()
     assert b"Blocked repeated" in admit(83).stdout
     assert len(rh.failures(OWNER)) == 1
+
+
+def test_hierarchical_group_recovery_does_not_block_next_group_first_retry():
+    """After group 1 fails once and recovers, group 2's first retry must be admitted."""
+    def call(version, text, feedback=""):
+        brief = text + "\n\nWrite EXACTLY one file: " + OWNER
+        if feedback:
+            brief += "\n\nThe previous attempt failed with: " + feedback
+        return rh.ticket(OWNER, version, brief)
+
+    # Group 1 fails once (rows=1) and recovers on retry (no second failure recorded).
+    g1 = call(80, "group 1")
+    assert not rh.admission(OWNER, g1)
+    rh.record_failure(OWNER, g1)
+
+    # Group 2 fails once (rows=2, even). Its first retry with fresh feedback must pass.
+    g2 = call(80, "group 2")
+    assert not rh.admission(OWNER, g2)
+    rh.record_failure(OWNER, g2)
+    g2_retry = call(80, "group 2", "edit outside region")
+    assert not rh.admission(OWNER, g2_retry)
+
+    # A/B/A alternation back to group 1 remains blocked.
+    assert "Blocked repeated" in rh.admission(OWNER, call(80, "group 1", "fresh error"))
+
+    # If group 2's retry also fails (rows=3), a second retry of group 2 is blocked.
+    rh.record_failure(OWNER, g2_retry)
+    assert "Blocked repeated" in rh.admission(OWNER, call(80, "group 2", "another error"))
+

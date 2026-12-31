@@ -17,20 +17,30 @@ approved handoff. Night Manager keeps its existing job and release flow.
    Each file is one acceptance task. Put cross-file dependencies in the
    file graph. Place cross-file tests on the last relevant consumer.
 3. Supply one packet per editable file in a JSON array. Consolidate
-   changes to a shared file in one packet. Use disjoint, inclusive,
-   one-based line ranges from the same clean checkout. Give each change
-   a self-contained instruction naming the target symbol, contract and
-   observable result. Keep changes small enough to stand alone.
-   Local dependencies go in `after`. Phases order groups within a file.
+   changes to a shared file in one packet. Prefer **function-level
+   regions** (disjoint, inclusive, one-based line ranges covering the
+   relevant function or cohesive block from the same clean checkout) and
+   **behavioural engineering obligations**. Give each change a
+   self-contained instruction naming the target symbol, contract and
+   observable result. Keep changes small enough to stand alone. Local
+   dependencies go in `after`. Phases order groups within a file.
    Declare the original AC numbers for the file and for each change.
 
-   **Leave task grouping to the EM.** Each change ID is indivisible.
+   **Do not write code in the inventory.** Explicitly prohibited in
+   `instruction` fields: implementation statements, local variable
+   declarations, patches, and line-by-line pseudocode. Permitted:
+   architecture, shared data contracts, interface signatures, and
+   required behavioural invariants.
+
+   **Leave task grouping to Blueprint's scheduler.** Deterministic
+   grouping is the default (`SWBP_HIERARCHY_SCHEDULER=em` opts into
+   experimental LLM EM grouping). Each change ID is indivisible.
    Describe distinct obligations separately even when they touch the
-   same code. Define each narrow edit region once and reuse its name
-   for related changes within it. The EM can group independent changes
-   in the same region and phase or assign each separately. Keep separate
-   regions when edits touch unrelated code. Never widen a region or
-   omit a dependency just to allow grouping.
+   same code. Define each function-level edit region once and reuse its
+   name for related changes within it. Blueprint groups compatible
+   independent changes in the same region and phase in topological
+   order. Keep separate regions when edits touch unrelated code. Never
+   widen a region or omit a dependency just to allow grouping.
 
 Example for a file with two constants on separate lines
 

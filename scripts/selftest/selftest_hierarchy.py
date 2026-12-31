@@ -660,3 +660,110 @@ def test_deterministic_default_skips_em_in_launcher(tmp_path, monkeypatch):
     prompt0 = (app.root / "request-0").read_text()
     assert "Set FIRST to 10." in prompt0 and "Set SECOND to 20." in prompt0
     assert not (app.root / "request-1").exists()
+
+
+@pytest.mark.parametrize(
+    "raw_val,expected_mode",
+    [
+        ("", "deterministic"),
+        ("   ", "deterministic"),
+        ("DETERMINISTIC", "deterministic"),
+        (" deterministic ", "deterministic"),
+        ("EM", "em"),
+        (" em ", "em"),
+        ("e m", "error"),
+        ("bogus", "error"),
+    ],
+)
+def test_scheduler_flag_normalization(tmp_path, monkeypatch, raw_val, expected_mode):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / FILE).write_text(SOURCE)
+    (tmp_path / ".pipeline-state").mkdir()
+    packet = inventory()
+    delta = h.render([packet])
+    plan = {"tasks": [{"id": "T1", "file": FILE, "brief": h.label(packet)}]}
+    monkeypatch.setenv("SWBP_HIERARCHY_SCHEDULER", raw_val)
+
+    em_calls = []
+
+    def fake_schedule(pkt, base, timeout):
+        em_calls.append(pkt["file"])
+        return {"groups": [["a"], ["b"]]}
+
+    monkeypatch.setattr(h, "schedule", fake_schedule)
+    if expected_mode == "error":
+        with pytest.raises(ValueError, match="unknown scheduler mode"):
+            h.prepare(delta, plan, "1", "60")
+        return
+
+    h.prepare(delta, plan, "1", "60")
+    if expected_mode == "em":
+        assert em_calls == [FILE]
+    else:
+        assert em_calls == []
+        assert (tmp_path / ".em-archive/hierarchy-1/T1.json").is_file()
+
+
+@pytest.mark.parametrize("retry_mode", [False, True])
+def test_d260_audit_ignores_successful_hierarchical_groups_but_counts_retries(tmp_path, retry_mode):
+    import hashlib
+    import adherence_audit as aa
+    import authorship
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lifecycle.git(repo, "init", "-q")
+    lifecycle.git(repo, "config", "user.name", "test")
+    lifecycle.git(repo, "config", "user.email", "test@example.com")
+    (repo / "src").mkdir()
+    (repo / "scripts/.approved").mkdir(parents=True)
+    (repo / "tasks").mkdir()
+    (repo / ".gate-paths").write_text("build=src/\n")
+    (repo / "scripts/.approved/VERSION").write_text("1\n")
+    (repo / "scripts/.approved/ERD-DELTA.md").write_text("# ERD delta v1\n")
+    (repo / FILE).write_text("v = 0\n")
+    (repo / "tasks/plan.json").write_text(
+        json.dumps({"tasks": [{"id": "T1", "file": FILE, "brief": "SWBP-HIERARCHY-V1 deadbeef"}]})
+    )
+    lifecycle.git(repo, "add", ".")
+    lifecycle.git(repo, "commit", "-q", "-m", "[refreeze v1]\n\nSwbp-Role: tpm")
+
+    # Commit 8 hierarchical steps (> CAP=6): first-pass group commits vs retry/repair commits.
+    for i in range(1, 9):
+        old_line = f"v = {i - 1}"
+        new_line = f"v = {i}"
+        (repo / FILE).write_text(f"{new_line}\n")
+        if retry_mode:
+            if i == 8:
+                prompt_text = f"All groups for {FILE} have applied. Fix only the reported acceptance failure."
+            else:
+                prompt_text = f"Edit only {FILE}.\n\nThe previous attempt failed with: test failed #{i}"
+        else:
+            prompt_text = f"Edit only {FILE}. Group {i}.\nAssigned region: lines 1 through 1."
+        reply_text = f"<<<<<<< SEARCH\n{old_line}\n=======\n{new_line}\n>>>>>>> REPLACE\n"
+        ev_dir = repo / authorship.EVIDENCE / f"step-{i}"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / "prompt.txt").write_text(prompt_text)
+        (ev_dir / "reply.raw").write_text(reply_text)
+        p_sha = hashlib.sha256(prompt_text.encode()).hexdigest()
+        r_sha = hashlib.sha256(reply_text.encode()).hexdigest()
+        lifecycle.git(repo, "add", ".")
+        lifecycle.git(
+            repo,
+            "commit",
+            "-q",
+            "-m",
+            f"[task T1] attempt {i}\n\nSwbp-Role: coder\nSwbp-Model: sim-coder\nSwbp-Prompt-SHA256: {p_sha}\nSwbp-Reply-SHA256: {r_sha}",
+        )
+
+    lifecycle.git(repo, "commit", "-q", "--allow-empty", "-m", "[success] spec v1\n\nSwbp-Role: pipeline")
+    audit = aa.Audit(repo, "HEAD", False).run(None, work_only=True)
+    assert audit.facts["attempts"][FILE] == 8
+    d260_rows = [r for r in audit.rows if r["rule"] == "D-260" and r["area"] == "attempts"]
+    if retry_mode:
+        assert len(d260_rows) == 1
+        assert "8 attempts" in d260_rows[0]["text"]
+    else:
+        assert d260_rows == []
+

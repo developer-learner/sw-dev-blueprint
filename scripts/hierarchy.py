@@ -261,7 +261,7 @@ def schedule(packet, base, timeout):
 
 
 def prepare(delta, plan, version, timeout):
-    mode = os.environ.get("SWBP_HIERARCHY_SCHEDULER", "deterministic").strip().lower()
+    mode = (os.environ.get("SWBP_HIERARCHY_SCHEDULER") or "").strip().lower() or "deterministic"
     require(mode in ("deterministic", "em"), f"unknown scheduler mode {mode!r}")
     packets = {}
     for line in delta.splitlines():
