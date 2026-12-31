@@ -21,6 +21,14 @@
 
 ## Decisions
 
+## D-344 — 2026-12-31 — The push check runs mypy only on Python it would check
+
+**Decision:** In app mode, `.githooks/pre-push` runs `mypy --explicit-package-bases src/` only when `src/` holds, at any depth, a `.py` or `.pyi` file that mypy would collect. The test mirrors mypy's own directory walk: it skips names that start with a dot and directories named `__pycache__`, `site-packages` or `node_modules`, and follows links to files. Otherwise the hook prints `release-gate: note — mypy skipped: src/ holds no Python files it would check.` and goes on. ruff, the frozen-spec check, the guard and every other step are unchanged, and Python and mixed-language apps are type-checked exactly as before.
+
+**Reason:** mypy exits 2 ("There are no .py[i] files in directory 'src'") on a source directory with nothing for it to check. Every push of a JavaScript-only app was therefore refused on any machine with mypy installed, while CI, which does not install mypy, skipped the step and passed. Six release-integrity selftests failed for this reason wherever mypy was present. A mypy `exclude` setting that removes every Python file still produces that exit; that case is left as it was.
+
+**Do not suggest:** treating any mypy exit 2 as "nothing to check", which would also pass a broken mypy configuration; dropping mypy from the push check for mixed-language apps.
+
 ## D-343 — 2026-12-31 — Retire the builder's control-plane manifests
 
 **Decision:** Delete `scripts/.manifest-template`, `scripts/.manifest-project` and `scripts/regen-manifest.sh`, the control-plane loop in `phase-gate.sh` and orchestrate's check that both manifest files exist. `phase-gate.sh manifest` now checks the frozen spec only (D-31: `frozen-manifest`, the missing-manifest guard, unpinned tests, the D-160 placeholder scan); the `em` and `task` lane checks are unchanged. Approved by the CEO on 2026-12-31, to land after release-integrity (#53), which is merged.
