@@ -1362,7 +1362,7 @@ task_attempt_brief() {
       brief=""
     fi
   fi
-  [ -n "$brief" ] || brief=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field brief)
+  [ -n "$brief" ] || brief=$(plan_field "$id" brief)
   attempt_brief="$brief
 
 Write EXACTLY one file: $file — the gate rejects any other change, including new files. Before answering, check your change against the file content already in this message and confirm it satisfies every acceptance condition in this brief. You have no tools — do not emit tool calls."
@@ -3532,6 +3532,18 @@ write_state spec_version "$FROZEN_V"
 # killed run resumes as if the recheck had not started.
 DEFERRED=""
 DEFERRED_DIGESTS=""
+# plan_field <id> <field>: what `validate-plan.py --task ID --field F` prints
+# for file, tests, smoke_check or brief, read from the view this pass's
+# --schedule wrote (C9), while tasks/plan.json is byte-identical to the plan
+# that view was built from. Any other case, a re-plan included, asks live.
+plan_field() {
+  local view="${STATE_DIR:-.pipeline-state}/schedule-view"
+  if [ -f "$view/$1.$2" ] && cmp -s tasks/plan.json "$view/plan.json"; then
+    cat "$view/$1.$2"
+    return
+  fi
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$1" --field "$2"
+}
 DEFER_RECHECKS=1
 deferred_digest() {
   local entry
@@ -3754,7 +3766,7 @@ while :; do
   # topological order, the same fingerprint and depends_on that a --task
   # query of this unchanged plan prints; nothing in this pass writes the
   # plan before those values are read, and the next pass validates afresh.
-  SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule) || die "plan invalidated mid-run"
+  SCHEDULE=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --schedule --details "${STATE_DIR:-.pipeline-state}/schedule-view") || die "plan invalidated mid-run"
   # Rows are read in-shell (no associative arrays: the selftests that cut
   # this loop out also run under macOS's stock Bash 3.2).
   while IFS=$'\t' read -r _sid _sfp _sdeps; do
@@ -3812,15 +3824,15 @@ while :; do
 
   id="$NEXT"
   check_budget "task $id"
-  file=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field file)
+  file=$(plan_field "$id" file)
   # Read into an array so parametrized node-ids (containing spaces or '['..']')
   # aren't word-split or glob-expanded by an unquoted expansion.
-  mapped_out=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field tests)
+  mapped_out=$(plan_field "$id" tests)
   mapped=()
   while IFS= read -r line; do
     [ -n "$line" ] && mapped+=("$line")
   done <<< "$mapped_out"
-  smoke=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field smoke_check)
+  smoke=$(plan_field "$id" smoke_check)
   strikes=$(counter "$id" strikes)
   if [ -f "$TASK_STATE/$id.untested" ]; then   # D-299: written, but never tested
     if [ "$recheck" = 0 ] && [ -f "$file" ] &&

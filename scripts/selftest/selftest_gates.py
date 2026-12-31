@@ -3754,6 +3754,76 @@ def test_phase_gate_shasum_only_tamper_still_detected(frozen_repo):
     assert "frozen spec tampered" in r.stdout
 
 
+# --- one hasher call for a whole manifest (C9) ---------------------------------
+# phase-gate.sh hashes every pinned file in one sha256sum/shasum call and pairs
+# the digests with the manifest by order. These pin that pairing on a manifest
+# of many files: the verdict and the named file must be exactly those of the
+# old one-file-at-a-time loop, whichever entry changed.
+
+def _pin_many(repo, count=12, extra=()):
+    names = [f"tests/test_{i:02d}.py" for i in range(count)] + list(extra)
+    for i, rel in enumerate(names):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(f"def test_{i}(): pass\n" * (i + 1))
+    names.append("tests/test_x.py")
+    (repo / "scripts" / ".approved" / "frozen-manifest").write_text("".join(
+        hashlib.sha256((repo / rel).read_bytes()).hexdigest() + "  " + rel + "\n"
+        for rel in names))
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    return names
+
+
+@pytest.mark.parametrize("hasher", ["sha256sum", "shasum"])
+def test_phase_gate_names_the_one_changed_file_among_many(frozen_repo, hasher):
+    names = _pin_many(frozen_repo)
+    stub = _stubbin(frozen_repo, [*_GATE_CMDS, hasher])
+    assert _run_gate_with_path(frozen_repo, stub).returncode == 0
+    for changed in (names[0], names[6], names[-1]):
+        before = (frozen_repo / changed).read_bytes()
+        (frozen_repo / changed).write_text("changed\n")
+        r = _run_gate_with_path(frozen_repo, stub)
+        assert r.returncode == 1
+        assert f"frozen spec tampered — {changed} changed" in r.stdout
+        (frozen_repo / changed).write_bytes(before)
+
+
+def test_phase_gate_reports_the_first_changed_entry_in_manifest_order(frozen_repo):
+    names = _pin_many(frozen_repo)
+    (frozen_repo / names[9]).write_text("later\n")
+    (frozen_repo / names[4]).unlink()
+    r = _run_gate(frozen_repo)
+    assert r.returncode == 1
+    assert f"frozen spec tampered — {names[4]} changed" in r.stdout
+    assert names[9] not in r.stdout
+
+
+def test_phase_gate_pairs_odd_file_names(frozen_repo):
+    names = _pin_many(frozen_repo, 4, extra=("docs/with space.md", "docs/back\\slash.md"))
+    assert _run_gate(frozen_repo).returncode == 0, _run_gate(frozen_repo).stdout
+    (frozen_repo / "docs/with space.md").write_text("x\n")
+    r = _run_gate(frozen_repo)
+    assert r.returncode == 1 and "docs/with space.md changed" in r.stdout
+    assert names
+
+
+def test_phase_gate_falls_back_when_the_batch_cannot_be_paired(frozen_repo):
+    """A hasher answer that does not pair line for line with the files (here:
+    one digest missing) must not shift the comparison; the gate hashes each
+    file alone and still finds the changed one."""
+    names = _pin_many(frozen_repo)
+    real = shutil.which("sha256sum")
+    stub = _stubbin(frozen_repo, _GATE_CMDS)
+    (stub / "sha256sum").write_text(
+        "#!/bin/bash\n"
+        f'if [ "$#" -gt 2 ]; then "{real}" "$@" | {shutil.which("sed")} 1d; exit 0; fi\n'
+        f'exec "{real}" "$@"\n')
+    (stub / "sha256sum").chmod(0o755)
+    assert _run_gate_with_path(frozen_repo, stub).returncode == 0
+    (frozen_repo / names[5]).write_text("changed\n")
+    r = _run_gate_with_path(frozen_repo, stub)
+    assert r.returncode == 1 and f"{names[5]} changed" in r.stdout
+
+
 # --- portable hash in the enforcement point (D-152 family) -----------------
 # phase-gate.sh runs wherever a commit happens, including stock macOS, which
 # ships shasum but not sha256sum. (regen-manifest.sh, the other copy, was
@@ -11054,6 +11124,70 @@ def test_doc_consistency_skips_historical_correction_rows(tmp_path):
     )
     assert r.returncode == 0
     assert r.stdout.strip() == ""
+
+# --- C9: the hook scans only commits that touch the scanned docs ------------
+# `--staged` reads the commit's staged paths. A commit of code alone cannot
+# change the verdict, so it prints nothing; a commit that stages one of the
+# scanned docs, or the script with its token list, gets the full scan.
+
+def _staged_repo(tmp_path):
+    (tmp_path / "BLUEPRINT.md").write_text("feature is done when the FULL frozen suite is green\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.py").write_text("A = 1\n")
+    _init_git(tmp_path)
+    return tmp_path
+
+
+def _staged_scan(repo):
+    return subprocess.run(["bash", str(SCRIPTS / "doc-consistency.sh"), "--staged"],
+                          cwd=repo, capture_output=True, text=True)
+
+
+def test_doc_consistency_staged_is_silent_for_a_code_only_commit(tmp_path):
+    repo = _staged_repo(tmp_path)
+    (repo / "src/a.py").write_text("A = 2\n")
+    subprocess.run(["git", "add", "src/a.py"], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0 and r.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("staged", ["BLUEPRINT.md", "tasks/CURRENT.md", "scripts/doc-consistency.sh"])
+def test_doc_consistency_staged_scans_when_a_scanned_doc_or_the_script_changes(tmp_path, staged):
+    repo = _staged_repo(tmp_path)
+    (repo / staged).parent.mkdir(parents=True, exist_ok=True)
+    (repo / staged).write_text((repo / staged).read_text() + "x\n" if (repo / staged).exists() else "x\n")
+    subprocess.run(["git", "add", staged], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0
+    assert "DOC-CONSISTENCY WARNING" in r.stdout and "BLUEPRINT.md" in r.stdout
+
+
+@pytest.mark.parametrize("renames", [None, "true", "false"])
+def test_doc_consistency_staged_scans_when_a_scanned_doc_is_renamed_away(tmp_path, renames):
+    """Git's rename detection lists a moved file by its new name only. A scanned
+    doc renamed to a name outside DOCS still leaves DOCS, which changes the
+    verdict, so the scan must run whatever diff.renames says."""
+    repo = _staged_repo(tmp_path)
+    (repo / "INTRO.md").write_text("see the frozen suite green rule\n")
+    subprocess.run(["git", "add", "INTRO.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "intro"], cwd=repo, check=True)
+    if renames:
+        subprocess.run(["git", "config", "diff.renames", renames], cwd=repo, check=True)
+    subprocess.run(["git", "mv", "BLUEPRINT.md", "OLD-BLUEPRINT.md"], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0
+    assert "DOC-CONSISTENCY WARNING" in r.stdout and "INTRO.md" in r.stdout
+
+
+def test_doc_consistency_staged_scans_when_staging_is_unknown(tmp_path):
+    (tmp_path / "BLUEPRINT.md").write_text("feature is done when the FULL frozen suite is green\n")
+    r = _staged_scan(tmp_path)  # not a repository: git cannot say what is staged
+    assert r.returncode == 0 and "DOC-CONSISTENCY WARNING" in r.stdout
+
+
+def test_pre_commit_hook_scans_staged_docs_only():
+    hook = (SCRIPTS.parent / ".githooks/pre-commit").read_text()
+    assert 'scripts/doc-consistency.sh" --staged || true' in hook
 
 
 
