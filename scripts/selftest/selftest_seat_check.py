@@ -95,3 +95,37 @@ def test_em_with_invalid_diagnosis_is_refused(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_em_seat_check_sends_the_live_diagnosis_prompt(tmp_path):
+    """D-338: the EM seat is checked with the prompt diagnosis calls use, the
+    em.md core followed by em-diagnose.md."""
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"model": "m", "choices": [
+                {"message": {"content": GOOD_JSON}, "finish_reason": "stop"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = {**os.environ, "HOME": str(tmp_path), "SANDBOX_LLM_HOST": "127.0.0.1",
+               "SANDBOX_LLM_PORT": str(srv.server_port), "SWBP_EM_MODEL": "m"}
+        r = subprocess.run(["bash", str(SCRIPTS / "seat-check.sh"), "em"],
+                           capture_output=True, text=True, env=env, timeout=60)
+    finally:
+        srv.shutdown()
+    assert r.returncode == 0, r.stdout + r.stderr
+    prompts = SCRIPTS.parent / ".opencode" / "prompts"
+    want = (prompts / "em.md").read_text() + (prompts / "em-diagnose.md").read_text()
+    system = [m["content"] for m in seen[0]["messages"] if m["role"] == "system"]
+    assert system == [want]

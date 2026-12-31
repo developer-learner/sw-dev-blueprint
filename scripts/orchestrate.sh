@@ -1271,16 +1271,19 @@ em_call() {
   # real EM call — the failure mode it guards is the model-call path itself.
   type em_smoke_probe &>/dev/null && em_smoke_probe || true
   local phase_start; phase_start=$(git rev-parse HEAD)
-  # Plan emission ships em.md PLUS the em-plan.md block (the plan-emission
-  # requirements live there since the prompt split); diagnosis calls ship
-  # em.md alone. The combined file lands inside .pipeline-state, which the
-  # run lifecycle owns. Missing em-plan.md fails the cat loudly (set -e) —
-  # the split em.md must never reach the plan call without its block.
-  local sys_prompt="$PLANE_DIR/.opencode/prompts/em.md"
+  # em.md is the shared core. Plan emission ships it PLUS the em-plan.md
+  # block; diagnosis ships it PLUS em-diagnose.md (D-338: the diagnosis text
+  # no longer rides on plan calls, and core + em-diagnose.md is byte-for-byte
+  # the em.md diagnosis used before the split). The combined file lands inside
+  # .pipeline-state, which the run lifecycle owns. A missing block fails the
+  # cat loudly (set -e) — the core must never reach either call alone.
+  local sys_prompt="$LOG_DIR/em-diagnose.sys"
+  local em_block="$PLANE_DIR/.opencode/prompts/em-diagnose.md"
   if [[ "$schema" == *plan.schema.json ]]; then
     sys_prompt="$LOG_DIR/em-plan.sys"
-    cat "$PLANE_DIR/.opencode/prompts/em.md" "$PLANE_DIR/.opencode/prompts/em-plan.md" > "$sys_prompt"
+    em_block="$PLANE_DIR/.opencode/prompts/em-plan.md"
   fi
+  cat "$PLANE_DIR/.opencode/prompts/em.md" "$em_block" > "$sys_prompt"
   write_state phase em
   mark "em-call start -> $out"
   { printf '%s\n' "$instr"; build_context "$@"; } > "$LOG_DIR/em-last.prompt"

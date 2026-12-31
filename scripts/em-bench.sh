@@ -39,7 +39,7 @@ done
 PLANE_DIR="${SWBP_PLANE_SNAPSHOT:-$(cd "$(dirname "$_plane_self")/.." && pwd -P)}"
 cd "${SWBP_APP_ROOT:-$(cd "$(dirname "$0")/.." && pwd -P)}"  # D-186: swbp sets the app root
 
-BRIEF="$PLANE_DIR/.opencode/prompts/em.md"
+BRIEF=""
 ALL=0
 ENTRIES=()
 
@@ -52,6 +52,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# Default brief: the live diagnosis prompt, which is the em.md core followed
+# by em-diagnose.md (D-338). Built under the name em.md so replay folders keep
+# their old "_em" suffix.
+if [ -z "$BRIEF" ]; then
+  BRIEF_DIR="$(mktemp -d "${TMPDIR:-/tmp}/em-bench.XXXXXX")"
+  trap 'rm -rf "$BRIEF_DIR"' EXIT
+  BRIEF="$BRIEF_DIR/em.md"
+  cat "$PLANE_DIR/.opencode/prompts/em.md" "$PLANE_DIR/.opencode/prompts/em-diagnose.md" > "$BRIEF"
+fi
 [ -f "$BRIEF" ] || { echo "em-bench: brief not found: $BRIEF" >&2; exit 1; }
 [ -x "$PLANE_DIR/scripts/llm-call.sh" ] || { echo "em-bench: $PLANE_DIR/scripts/llm-call.sh missing" >&2; exit 1; }
 

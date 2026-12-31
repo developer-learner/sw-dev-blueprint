@@ -53,7 +53,8 @@ else
   cat > "$TMP/prompt" <<'EOF'
 Task T1 (src/app.py) failed twice: the frozen test expects HTTP 201 from POST /items, the coder's file returns 200 because the brief never states the status code. Diagnose the single likeliest cause and reply with ONLY the JSON verdict.
 EOF
-  bash "$PLANE/scripts/llm-call.sh" em "$PLANE/.opencode/prompts/em.md" \
+  cat "$PLANE/.opencode/prompts/em.md" "$PLANE/.opencode/prompts/em-diagnose.md" > "$TMP/em-diagnose.sys"
+  bash "$PLANE/scripts/llm-call.sh" em "$TMP/em-diagnose.sys" \
     --schema "$PLANE/scripts/schemas/diagnosis.schema.json" \
     < "$TMP/prompt" > "$TMP/reply" 2> "$TMP/log" \
     || refuse "llm-call failed: $(tail -2 "$TMP/log" | tr '\n' ' ')"

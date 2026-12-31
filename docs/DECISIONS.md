@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-338 — 2026-12-31 — The EM diagnosis text rides only on diagnosis calls
+
+**Decision:** `.opencode/prompts/em.md` keeps only the shared core (who the EM is, the standing summary and ERD-delta, "you advise; the shell drives"). The diagnosis section moves verbatim into `.opencode/prompts/em-diagnose.md`. `em_call` sends `em.md` + `em-plan.md` on plan calls and `em.md` + `em-diagnose.md` on diagnosis calls; `seat-check.sh` and `em-bench.sh` (default brief) build the same diagnosis prompt. The split point is the start of the diagnosis section, so the diagnosis system prompt is byte-for-byte the pre-split `em.md` (sha256 `e180fcfb…7d5f` before and after). The role boundary "never code, tests, docs, or architecture" stays in both blocks.
+
+**Reason:** Every plan call carried about 4.4 KB (roughly 1,100 tokens) of diagnosis rules it can never use, on the model's context budget (D-284). Diagnosis behaviour is untouched because its prompt bytes are unchanged. The plan prompt loses only text addressed to the other call site; no plan rule, acceptance condition or audit duty moves or changes. Measured by sha256 and by `selftest_phase2_instruction_quality`; not yet replayed against the EM model.
+
+(D-336 and D-337 are taken by the unmerged cleanup PR #56.)
+
+**Do not suggest:** sending the diagnosis block on plan calls "for context"; reflowing `em.md` or `em-diagnose.md` in a way that changes the diagnosis prompt bytes without replaying archived consults with `em-bench.sh`.
+
 ## D-335 — 2026-12-30 — Recalibrate D-60 coder sizing for Qwen4-35B-A3B and Muse Glimmer 1.5 30B
 
 **Decision:** Update the D-60 coder-sizing profile encoded in `.opencode/prompts/em-plan.md`, `scripts/orchestrate.sh`, and `docs/TPM-ROLE.md` from the original Qwen3.6-27B limits (~150 lines / at most 2 edits) to:

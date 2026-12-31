@@ -29,6 +29,7 @@ mkdir -p scripts/schemas tasks .opencode/prompts prompts
 cp "$REPO/scripts/validate-plan.py" "$REPO/scripts/code_surface.py" "$REPO/scripts/instruction_checks.py" scripts/
 cp "$REPO/scripts/schemas/diagnosis.schema.json" scripts/schemas/
 : > .opencode/prompts/em.md
+: > .opencode/prompts/em-diagnose.md
 
 # Fake EM: replay replies/N in call order; keep each prompt for assertions.
 cat > scripts/llm-call.sh <<'STUB'

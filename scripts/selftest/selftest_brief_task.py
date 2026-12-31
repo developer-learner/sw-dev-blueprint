@@ -102,5 +102,5 @@ def test_consults_and_drift_route_brief_task():
     d = body.index("drift traced to $drift_target's brief")
     assert body.index('consult_em "DRIFT"') < d < body.index(
         'package_escalation "spec-drift" "DRIFT"')
-    em = (SCRIPTS.parent / ".opencode" / "prompts" / "em.md").read_text()
+    em = (SCRIPTS.parent / ".opencode" / "prompts" / "em-diagnose.md").read_text()
     assert '"brief_task"' in em

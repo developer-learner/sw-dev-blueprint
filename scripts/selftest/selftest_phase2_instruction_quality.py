@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -109,6 +110,7 @@ def test_an_oversized_em_request_warns_and_stops_only_when_asked(tmp_path, stric
     (plane / "scripts").mkdir(parents=True)
     (plane / ".opencode/prompts").mkdir(parents=True)
     (plane / ".opencode/prompts/em.md").write_text("role")
+    (plane / ".opencode/prompts/em-diagnose.md").write_text("diagnose")
     (plane / "scripts/llm-call.sh").write_text("#!/bin/sh\necho x >> calls\necho '{}'\n")
     (plane / "scripts/llm-call.sh").chmod(0o755)
     (plane / "scripts/phase-gate.sh").write_text("#!/bin/sh\nexit 0\n")
@@ -131,3 +133,73 @@ def test_an_oversized_em_request_warns_and_stops_only_when_asked(tmp_path, stric
     assert (len(log.read_text().split()) if log.exists() else 0) == calls, r.stderr
     assert (r.returncode == 0) == bool(calls), r.stderr
     assert ("em-context is" in r.stderr) == warns, r.stderr
+
+
+@pytest.mark.parametrize("schema,block,other", [
+    ("diagnosis.schema.json", "em-diagnose.md", "em-plan.md"),
+    ("plan.schema.json", "em-plan.md", "em-diagnose.md")])
+def test_each_em_call_sends_the_core_plus_only_its_own_block(tmp_path, schema, block, other):
+    """D-338: the diagnosis text rides only on diagnosis calls, the plan text
+    only on plan calls, and both start with the shared em.md core."""
+    body = re.search(r"^em_call\(\) \{.*?^\}", (SCRIPTS / "orchestrate.sh").read_text(), re.M | re.S).group(0)
+    plane = tmp_path / "plane"
+    (plane / "scripts").mkdir(parents=True)
+    (plane / ".opencode/prompts").mkdir(parents=True)
+    for name, text in (("em.md", "CORE\n\n"), ("em-diagnose.md", "DIAGNOSE\n"), ("em-plan.md", "PLAN\n")):
+        (plane / ".opencode/prompts" / name).write_text(text)
+    (plane / "scripts/llm-call.sh").write_text("#!/bin/sh\ncat \"$2\" > sent.sys\necho '{}'\n")
+    (plane / "scripts/llm-call.sh").chmod(0o755)
+    (plane / "scripts/phase-gate.sh").write_text("#!/bin/sh\nexit 0\n")
+    (plane / "scripts/phase-gate.sh").chmod(0o755)
+    (tmp_path / schema).write_text("{}")
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "tasks").mkdir()
+    subprocess.run("git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x",
+                   shell=True, cwd=tmp_path, check=True)
+    script = "\n".join([
+        "set -euo pipefail", f"PLANE_DIR={plane} LOG_DIR=logs AGENT_TIMEOUT=20 CONTEXT_BUDGET_TOOL={BUDGET_TOOL}",
+        "timeout() { shift; \"$@\"; }", "write_state() { :; }", "mark() { :; }", "build_context() { :; }",
+        "validate_plan_reply() { :; }", 'die() { echo "FAIL: $*" >&2; exit 1; }', body,
+        f"em_call tasks/out.json {schema} instr"])
+    r = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+    sent = (tmp_path / "sent.sys").read_text()
+    want = "CORE\n\n" + (plane / ".opencode/prompts" / block).read_text()
+    assert sent == want, r.stderr
+    assert (plane / ".opencode/prompts" / other).read_text() not in sent
+
+
+def test_em_diagnose_block_carries_the_whole_diagnosis_section():
+    """D-338: the real core stops where the diagnosis section starts, so the
+    diagnosis call still gets every diagnosis rule and the plan call none."""
+    prompts = SCRIPTS.parent / ".opencode" / "prompts"
+    core = (prompts / "em.md").read_text()
+    diagnose = (prompts / "em-diagnose.md").read_text()
+    assert diagnose.startswith("**Diagnosis** (schema `scripts/schemas/diagnosis.schema.json`)")
+    assert core.endswith("\n\n") and "**Diagnosis**" not in core
+    assert '"brief_task"' in diagnose and "code_quote" in diagnose
+    assert "never code, tests, docs, or architecture" in diagnose
+    assert "never code, tests, docs, or architecture" in (prompts / "em-plan.md").read_text()
+
+
+def test_em_bench_replays_with_the_live_diagnosis_prompt_by_default(tmp_path):
+    """D-338: with no --brief, em-bench replays archived consults with the
+    prompt diagnosis calls use: the em.md core followed by em-diagnose.md."""
+    plane = tmp_path / "plane"
+    (plane / "scripts").mkdir(parents=True)
+    (plane / ".opencode/prompts").mkdir(parents=True)
+    shutil.copy(SCRIPTS / "em-bench.sh", plane / "scripts" / "em-bench.sh")
+    (plane / ".opencode/prompts/em.md").write_text("CORE\n\n")
+    (plane / ".opencode/prompts/em-diagnose.md").write_text("DIAGNOSE\n")
+    (plane / ".opencode/prompts/em-plan.md").write_text("PLAN\n")
+    (plane / "scripts/llm-call.sh").write_text("#!/bin/sh\nexit 1\n")
+    (plane / "scripts/llm-call.sh").chmod(0o755)
+    entry = tmp_path / "app" / ".em-archive" / "e1"
+    entry.mkdir(parents=True)
+    (entry / "prompt.txt").write_text("task failed\n")
+    (entry / "meta.txt").write_text("out=tasks/diagnosis.json\nverdict=coder_error\n")
+    env = {**os.environ, "SWBP_PLANE_SNAPSHOT": str(plane), "SWBP_APP_ROOT": str(tmp_path / "app")}
+    r = subprocess.run(["bash", str(plane / "scripts" / "em-bench.sh"), ".em-archive/e1"],
+                       cwd=tmp_path / "app", capture_output=True, text=True, env=env)
+    used = list(entry.glob("replays/*_em/brief-used.md"))
+    assert len(used) == 1, r.stdout + r.stderr
+    assert used[0].read_text() == "CORE\n\nDIAGNOSE\n"
