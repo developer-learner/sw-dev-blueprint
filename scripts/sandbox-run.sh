@@ -4,9 +4,9 @@
 # D-30: the repo is mounted READ-ONLY; write access is granted per-lane with
 # --rw. Lane violations and gate-tampering are therefore physically impossible
 # in-loop, not merely detected — phase-gate.sh remains as the backstop for the
-# interactive/human path. The control-plane manifest and the frozen spec get
-# their out-of-band anchor for free: no agent can write the gate that polices
-# it, nor the manifest, nor the frozen tests.
+# interactive/human path. The gate and the frozen spec get their out-of-band
+# anchor for free: no agent can write the gate that polices it, nor the frozen
+# tests.
 #
 # D-53: this sandbox now runs ONLY pytest and smoke_check — the model calls
 # that used to happen inside it (via containerized OpenCode) now happen on

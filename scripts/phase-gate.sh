@@ -8,8 +8,8 @@
 #   em        — tasks/ only (the EM's sole write lane, D-26)
 #   task      — EXACTLY ONE file may change: the task target passed as $3
 #               (structural atomicity for the coder, D-26)
-#   manifest  — integrity checks only (control plane + frozen spec); used by
-#               the orchestrator pre-flight and the pre-commit hook
+#   manifest  — integrity checks only (frozen spec, D-31); used by the
+#               orchestrator pre-flight and the pre-commit hook
 #
 # Retired 2026-07-22 (D-25/D-37 amended): the `build`, `test`, and
 # `architect` phases + their INV-3 check ran under the pre-D-53 architecture
@@ -42,38 +42,11 @@ hash_file() {
   fi
 }
 
-# D-186: a builder-targeted app (marked by .swbp) hosts no plane — it runs
-# from a content-addressed snapshot of the pinned builder ref, so there is
-# nothing here to hash. The frozen-spec check below still runs. (The linked-
-# child structural pass went with the sync layer at stage F, D-218.)
-APP_MODE=0
-[ -f .swbp ] && APP_MODE=1
-
-# Control-plane hash check, split by ownership (D-33):
-#   .manifest-template — template-owned logic; drift against the template repo
-#                        (the builder's own control plane)
-#   .manifest-project  — per-project adaptations (Rule 3); never drift-checked
-# Both are required and both fail closed.
-for MANIFEST in scripts/.manifest-template scripts/.manifest-project; do
-  [ "$APP_MODE" = 1 ] && break
-  if [ ! -f "$MANIFEST" ]; then
-    echo "GATE FAIL: control-plane manifest missing: $MANIFEST"
-    exit 1
-  fi
-  while IFS='  ' read -r expected_hash path; do
-    [ -z "$expected_hash" ] && continue
-    [ -z "$path" ] && continue
-    if [ -f "$path" ]; then
-      actual=$(hash_file "$path")
-    else
-      actual="MISSING"
-    fi
-    if [ "$actual" != "$expected_hash" ]; then
-      echo "GATE FAIL: control plane tampered — $path (expected $expected_hash, got $actual)"
-      exit 1
-    fi
-  done < "$MANIFEST"
-done
+# The builder's control-plane manifests (.manifest-template/.manifest-project,
+# D-33) were retired by D-343: apps skip them because they run from a
+# content-addressed snapshot of a pinned builder commit (D-168, D-186), and in
+# the builder checkout they only caught a listed file committed without a regen.
+# Git history, CI and the pre-push suite check the builder's own content.
 
 # Frozen-spec integrity (D-31). The frozen TPM artifacts (PRD/ERD/contracts/
 # tests) may only change via scripts/refreeze.sh, which regenerates this

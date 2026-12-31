@@ -102,7 +102,7 @@ The full stack this system runs on. Know every object before operating it.
 | **pytest / CI** | The test harness = **binding automated completion evidence**, machine-readable via `.cache/test-report.json`. The suite is TPM-authored and frozen; the shell runs it. |
 | **The docs** | The memory layer for stateless LLMs (this file + CLAUDE.md + CONVENTIONS.md + docs/ + tasks/). |
 | **AGENTS.md** | Symlink to CLAUDE.md. OpenCode's preferred filename, kept for CEOs who use OpenCode as their conductor; symlink keeps content in sync with no duplication. |
-| **phase-gate.sh** | Mechanical lane + integrity enforcement — per-phase write whitelists, control-plane manifests, frozen-spec hashes. Fail-closed. |
+| **phase-gate.sh** | Mechanical lane + integrity enforcement — per-phase write whitelists, frozen-spec hashes. Fail-closed. |
 | **.swbp** | An app's pin to the builder version it runs on (`ref=<sha>`, D-186). Every `scripts/swbp` step runs from a snapshot of exactly that commit; change it only between milestones. |
 
 ---
@@ -715,8 +715,8 @@ When a project reaches feature-complete and enters maintenance mode:
    section alongside the "Developers" build instructions
 6. **Prune leftover blueprint-usage docs if you want** — `QUICKSTART.md`, the
    one-pager, and `examples/` are safe to remove once your product stands
-   alone, but NEVER a manifest-owned file (the setup scripts, `INTRO.md`, the
-   prompts): the integrity gate fails closed on a missing one (see Step 4)
+   alone (the plane's scripts and prompts come from the pinned builder
+   snapshot, not the app, D-186)
 
 The project is not "dead" — it is transitioned. Future sessions should check
 BACKLOG.md first rather than CURRENT.md.

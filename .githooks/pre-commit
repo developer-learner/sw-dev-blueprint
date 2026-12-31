@@ -4,8 +4,7 @@
 # The orchestrator runs phase-gate.sh itself after every phase; this hook
 # covers the OTHER entry point: a human (or a hand-driven agent session)
 # committing directly. It enforces whatever phase the pipeline says is
-# active, and always verifies the control-plane manifest and the frozen
-# spec (both fail-closed).
+# active, and always verifies the frozen spec (fail-closed).
 #
 # Enabled by: core.hooksPath (the builder checkout: .githooks; an app: swbp sets it)
 #
@@ -13,8 +12,7 @@
 # executing from a D-168 plane snapshot gates its commits through the
 # snapshot's copies — while an interactive commit reached via a child's
 # symlinked .githooks resolves to the blueprint those symlinks serve. Either
-# way the gate code and the manifest expectations it enforces come from one
-# coherent tree, never mixed.
+# way the gate code it enforces comes from one coherent tree, never mixed.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 # Self-resolving without readlink -f (unavailable on stock macOS < 13):
