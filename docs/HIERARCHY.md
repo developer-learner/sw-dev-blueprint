@@ -24,6 +24,14 @@ approved handoff. Night Manager keeps its existing job and release flow.
    Local dependencies go in `after`. Phases order groups within a file.
    Declare the original AC numbers for the file and for each change.
 
+   **Leave task grouping to the EM.** Each change ID is indivisible.
+   Describe distinct obligations separately even when they touch the
+   same code. Define each narrow edit region once and reuse its name
+   for related changes within it. The EM can group independent changes
+   in the same region and phase or assign each separately. Keep separate
+   regions when edits touch unrelated code. Never widen a region or
+   omit a dependency just to allow grouping.
+
 Example for a file with two constants on separate lines
 
 ```json

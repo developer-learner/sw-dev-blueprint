@@ -45,9 +45,11 @@ execution. You own the spec — and the spec includes the oracle.
 For a milestone using [hierarchical planning](HIERARCHY.md), split the
 milestone into functional chunks, settle the contracts and list the
 changes per file. Supply the file DAG and test ownership as usual.
-Blueprint asks the EM to group and order the changes, then assembles
-each coder brief from your instructions. Follow the linked staging
-instructions in place of writing the verbatim file briefs by hand.
+Give each engineering obligation its own ID. When related changes
+belong in the same narrow edit region, reuse its ID. Leave the EM
+to decide which independent changes to group and in what order.
+Blueprint assembles each coder brief from your instructions.
+Follow the linked staging instructions instead of writing file briefs by hand.
 Keep the normal workflow for new files or mixed create/edit milestones.
 
 ### Normal milestone execution via Night Manager
