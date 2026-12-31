@@ -21,6 +21,50 @@
 
 ## Decisions
 
+## D-343 — 2026-12-31 — Retire the builder's control-plane manifests
+
+**Decision:** Delete `scripts/.manifest-template`, `scripts/.manifest-project` and `scripts/regen-manifest.sh`, the control-plane loop in `phase-gate.sh` and orchestrate's check that both manifest files exist. `phase-gate.sh manifest` now checks the frozen spec only (D-31: `frozen-manifest`, the missing-manifest guard, unpinned tests, the D-160 placeholder scan); the `em` and `task` lane checks are unchanged. Approved by the CEO on 2026-12-31, to land after release-integrity (#53), which is merged.
+
+**Reason:** The loop protected nothing at run time. Apps skip it (`.swbp`, D-186) because they run from a content-addressed `git archive` of a pinned builder commit (D-168). In the builder checkout it only caught a listed file committed without running the regen script, undone with one command. Its original purpose, drift in copied children (D-33), retired with them (D-218). It cost a regen in about 61% of builder commits since Dec 1 and was C7's only merge conflict. Git history, CI and the pre-push suite already check the builder's content. Night Manager never read these files. Nothing re-checks a published snapshot in `~/.cache/swbp-plane/<sha>` once stamped; that was true before and is a separate reliability question.
+
+**Do not suggest:** reintroducing a hand-regenerated hash list for builder files; weakening `frozen-manifest` or the unpinned-test check on the strength of this decision. (D-342 is taken by the prototype-fidelity work in #63.)
+
+## D-342 — 2026-12-31 — A prototype reference says how the file uses it, and exact and rule references are compared
+
+**Status:** two steps, recorded apart.
+- **Implementation authorised:** by the CEO on 2026-12-31 at 08:29 UTC ("Build the prototype fidelity correction"). That authorised building and opening the PRs. It did not approve this decision.
+- **Decision approved:** by the CEO on 2026-12-31 at 09:34 UTC. The approval covers the narrow exception for exact reuse and named CSS rules, "subject to preserving role integrity", with independently verifiable approval of the referenced artifact and its contents (the approval section below).
+
+**Decision:** D-235's `contracts.prototype_refs` entry now says how its source file uses the approved prototype. `scripts/prototype_fidelity.py` does all four steps.
+- **create:** no entry. The coder writes the file from its brief, as before.
+- **adapt:** `"prototype/x"` (the old form, same meaning) or `{"from": "prototype/x", "use": "adapt"}`. The coder sees the reference and matches its look. Nothing compares it.
+- **adapt with rules:** `{"from": "prototype/x.css", "use": "adapt", "rules": [".sel"]}`. The coder sees only those top-level CSS rules. After every coder attempt, each rule's declarations in the built file must equal the prototype's after whitespace is normalised.
+- **exact:** `{"from": "prototype/x", "use": "exact"}`. The built file must equal the prototype file byte for byte, checked after every attempt.
+- **refreeze.sh refuses:** an unknown use, a missing file or rule, rules on anything but an adapt `.css` reference, any key besides `from`, `use` and `rules`, a selector that holds `{`, `}` or `;`, and a source file whose references exceed `SWBP_PROTOTYPE_CHARS` (16000). It warns, and does not refuse, about a staged prototype file that no entry uses (Everything v142 staged a demo page for the CEO only). It names every compared reference in the freeze output.
+- **orchestrate.sh:** sends a reference whole or not at all. When the references do not fit, the prompt is not built: `coder_prompt` now returns on a `prototype_context` failure, which `|| die` used to ignore. `prototype_gate` fails an attempt that breaks an exact or rule reference (catch `prototype-fidelity`). `check-all` runs before the verdict.
+- **No-op elsewhere:** with no `prototype_refs`, or no readable contracts, every step does nothing. When the contracts name no `prototype/` path, orchestrate.sh skips the interpreter. Measured per coder prompt, that is 2 ms, against main's 20 ms. With the v237 references, each attempt on a referenced file costs about 29 ms.
+
+**Reason:** Everything v237 (30 Dec 2026) rebuilt the Better You award dock and the sprinter artwork from prose, with `prototype_refs: {}`. Production 559916f put the dock at `top:58%` over the list and redrew the approved inline-SVG sprinters, and the frozen tests passed, because they check counts and classes, not position or artwork. Even with references, D-235 would have pasted the first 16,000 of the prototype style sheet's 34,938 characters. That cut falls before `.by-dock` (character 23,524) and `.liltrack` (19,704), and the prompt told the coder "it is NOT the file you write". With the proposed references, `check-all` fails 559916f on both defects, and passes the Test copy ed4acc1 and the correction in masterlist-src PR #46.
+
+**Approval of the referenced artifact:** a reference the build compares (exact, or adapt with rules) also needs the CEO's own approval of that file's exact contents.
+- **The record:** `swbp approve-design` writes it to `.design-approvals.json` at the app root, as path and sha256 per file. It is signed with the CEO approval key that signs release approvals (`SWBP_CEO_APPROVAL_KEY` or `_FILE`, kept out of the VM). A record without a valid signature approves nothing. The TPM can edit the file but cannot sign it. A brief's `owner.approved_designs` or a contracts entry is a declaration and approves nothing.
+- **refreeze:** refuses a compared file with no approved contents, or whose contents changed since the approval. Where the key is present, it verifies the signature itself.
+- **Night Manager:** checks it on the Mac at `queue()`, and again just before each freeze: the preview and the real one, whether the spec was handed over, corrected on resume or written by Claude. Those two calls are its only ways into a freeze. It passes the exact files it verified to the VM's freeze as `SWBP_DESIGNS_VERIFIED` ({path: sha256} of the bytes it sends).
+- **refreeze in the VM:** without the key, it accepts an approval only when every compared file it consumes has exactly the sha256 the Mac verified. With nothing from the Mac, it refuses. It never treats an approval it cannot verify as verified.
+- **The release check:** verifies the signature again, fail closed, for every compared reference in the released spec.
+- **The limit, deferred with public-key verification:** the VM cannot verify `SWBP_DESIGNS_VERIFIED` itself. A person or agent who sets it by hand in the VM gets past the freeze and is stopped only at release. That is a deliberate act, and the freeze output names it. The key's isolation is the same as for release approvals (docs/RELEASE-CREDENTIAL-ISOLATION.md).
+
+**Role integrity:** the TPM only names files, a use and selectors. A reference cannot carry code (refused above), and the coder still writes every file. Plain adapt references need no approval, and Night Manager's notes on approved designs that no reference uses stay advisory.
+
+**Alternatives considered:**
+- Pixel or screenshot comparison: rejected. It is a new gate that needs a browser and becomes flaky across machines. Night Manager's product checks (fix 2) render journeys, and compare no pixels.
+- Raising the budget: rejected. It moves the cut, and the prompt still says not to copy.
+- Comparing whole adapt files: rejected. Adapting means the file differs.
+
+**Supersedes:** D-235's "Do not suggest: treating the prototype as a test oracle", only for references the TPM marks exact or names rules for. Plain adapt references are still never compared. The frozen tests stay the acceptance authority for behaviour.
+
+**Do not suggest:** truncating a reference to fit; letting a reference carry code or a declaration; comparing adapt references without rules; refusing a freeze over an unused staged prototype file (v142); accepting a TPM-editable declaration (contracts, brief, an unsigned record) as the CEO's approval of a compared file.
+
 ## D-339 — 2026-12-31 — A correction does not take away a test because it fails
 
 **Decision:** in a correction freeze (`SWBP_REFREEZE_KIND=correction`), or any freeze while a build has stopped (the
@@ -4924,6 +4968,8 @@ task whose ledger fingerprint differs from its `.fp`.
 ---
 
 ## D-33 — 2026-07-01 — Fleet drift: birth-SHA identity, ownership-split manifests, drift detection
+
+> **Partly retired 2026-12-31 (D-343):** the ownership-split manifests `.manifest-template` and `.manifest-project` and their check in `phase-gate.sh` are gone. The birth-SHA and drift pieces went with the copied children at stage F (D-218).
 
 **Decision:** Three pieces. (1) **Birth-SHA**: `.template-version` records `repo=` (template slug) and `ref=` (template HEAD SHA at instantiation, stamped by `bootstrap.sh`, retrofittable via `update-template.sh --stamp`); `gh repo create --template` leaves no upstream link, so this is the only moment fleet identity can be captured. (2) **Ownership split**: the control-plane manifest becomes `scripts/.manifest-template` (template-owned logic — gates, orchestrator, validators, schemas, prompts, hooks, drift tooling) and `scripts/.manifest-project` (per-project adaptations under Rule 3 — `.gate-paths`, `opencode.json`, `Containerfile`, `ci.yml`, the doc layer). phase-gate verifies both, fail-closed; drift is computed over exactly the template list, so a Rule 3 adaptation is never a false positive. One-shot setup scripts are deliberately unlisted: children delete them at instantiation, and the read-only mounts (D-30) already cover them. (3) **Detection**: `scripts/check-drift.sh` does a three-way compare per template-owned file (child vs template@birth vs template@HEAD) → IN_SYNC / BEHIND (exit 2, CI warns) / LOCALLY_MODIFIED, MISSING_IN_CHILD, CHILD_ONLY (exit 1, CI fails); `.github/workflows/check-drift.yml` runs it on push and weekly, skipping itself in the template repo and unstamped children.
 

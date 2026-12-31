@@ -72,8 +72,8 @@ Testing:      pytest
 │   │                         # durable cross-run bookkeeping (.measurement/, D-108/D-111/D-126)
 │   ├── feature_time.py
 │   │                         # speed trial: request-to-acceptance time (report only, D-296)
-│   ├── regen-manifest.sh / doc-consistency.sh
-│   │                         # builder manifest repair + doc guard (the fleet-sync scripts retired at stage F, D-218)
+│   ├── doc-consistency.sh
+│   │                         # doc guard (the fleet-sync scripts retired at stage F, D-218; the builder manifests with D-343)
 │   ├── tpm-pack.sh / tpm-unpack.sh / tpm-view.sh / tpm-agent.sh (+ *-settings.json)
 │   │                         # TPM shuttle: verbatim relay, scoped agent (D-49/D-139)
 │   ├── teardown.sh / status.sh / em-bench.sh / feature-summary.py
@@ -254,9 +254,7 @@ For every meaningful change, ask — and update wherever the answer is yes:
 - [ ] A design/spike doc reached its end state → mark it historical
 
 One canonical source per rule: entry points and role docs POINT at it, they do
-not restate it. When you touch a manifest-owned doc (anything in
-`scripts/.manifest-project` or `.manifest-template`), regenerate the manifest in
-the same change (`scripts/regen-manifest.sh <manifest>`).
+not restate it.
 
 ---
 

@@ -418,6 +418,7 @@ task_no_edit() { case " ${NO_EDIT_FILES:-} " in *" $2 "*) echo "1 frozen contrac
 task_attempt_brief() { echo brief; }
 prefetch_launch() { :; }
 module_gate() { echo "GATE $1"; }
+prototype_gate() { :; }
 js_pending_files() { :; }; js_gate() { echo "JS $1"; }
 verify_frozen_modules() { :; }
 finalize_batch() { [ -z "$(find "$ESC_DIR" -name bundle.md)" ] || { echo ESCALATED; exit 2; }; }

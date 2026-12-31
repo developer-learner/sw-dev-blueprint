@@ -36,7 +36,6 @@ metrics-report	scripts/metrics-report.py	tool	proven	python3 scripts/metrics-rep
 mutation-pass	scripts/mutation-pass.sh	tool	proven
 new-project	scripts/new-project.sh	tool	proven
 orchestrate	scripts/orchestrate.sh	orchestrator	proven
-regen-manifest	scripts/regen-manifest.sh	tool	proven
 refreeze	scripts/refreeze.sh	orchestrator	proven
 sandbox-run	scripts/sandbox-run.sh	tool	proven
 standing-summary	scripts/standing-summary.py	tool	proven	
@@ -48,6 +47,7 @@ tpm-unpack	scripts/tpm-unpack.sh	tool	proven
 tpm-view	scripts/tpm-view.sh	tool	proven
 module-contract	scripts/orchestrate.sh	hard	proven
 js-check	scripts/orchestrate.sh	hard	proven
+prototype-fidelity	scripts/orchestrate.sh	hard	proven
 finished-code	scripts/validate-plan.py	hard	proven
 guidance	scripts/guidance_audit.py	hard	proven
 adherence	scripts/adherence_audit.py	hard	proven

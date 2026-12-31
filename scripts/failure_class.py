@@ -91,6 +91,8 @@ _EVIDENCE_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "coding", "generated code does not export what the architecture promises"),
     (re.compile(r"JavaScript check \(D-290\)|module contract \(D-238\)", re.I),
      "coding", "a generated file does not parse, link or export what it must"),
+    (re.compile(r"prototype fidelity \(D-342\)|differ from their CEO-approved prototype", re.I),
+     "coding", "a generated file differs from the CEO-approved prototype it must keep"),
     # Coding / applier / static checks
     (re.compile(r"apply-edit-blocks|SEARCH/REPLACE|anchor (?:not found|matched \d+|mismatch)|edit[- ]block", re.I),
      "coding", "edit-block mismatch or applier rejection"),

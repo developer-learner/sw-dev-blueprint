@@ -8,8 +8,8 @@
 #   em        — tasks/ only (the EM's sole write lane, D-26)
 #   task      — EXACTLY ONE file may change: the task target passed as $3
 #               (structural atomicity for the coder, D-26)
-#   manifest  — integrity checks only (control plane + frozen spec); used by
-#               the orchestrator pre-flight and the pre-commit hook
+#   manifest  — integrity checks only (frozen spec, D-31); used by the
+#               orchestrator pre-flight and the pre-commit hook
 #
 # Retired 2026-07-22 (D-25/D-37 amended): the `build`, `test`, and
 # `architect` phases + their INV-3 check ran under the pre-D-53 architecture
@@ -42,7 +42,7 @@ hash_file() {
   fi
 }
 
-# check_manifest <manifest> <frozen|control>: hash every listed file in ONE
+# check_manifest <manifest>: hash every frozen-spec file in ONE
 # hasher call (one subprocess per file cost ~0.7 s on 125 frozen files, about
 # twice per task), then report the first entry, in manifest order, whose bytes
 # differ. Verdict, order and message are those of the per-file loop it
@@ -51,7 +51,7 @@ hash_file() {
 # file alone. Only bash builtins plus the hasher: the gate's PATH may hold
 # nothing else (stock macOS hook, selftest stubbins).
 check_manifest() {
-  local manifest="$1" kind="$2" expected_hash path actual out line
+  local manifest="$1" expected_hash path actual out line
   local want=() paths=() here=() present=() got=() n k j
   while IFS='  ' read -r expected_hash path; do
     [ -z "$expected_hash" ] && continue
@@ -59,11 +59,9 @@ check_manifest() {
     # Defense-in-depth for manifests frozen before refreeze.sh learned to
     # exclude bytecode caches — skip such entries so an old project isn't
     # forced to re-freeze just to clear a false tamper alarm.
-    if [ "$kind" = frozen ]; then
-      case "$path" in
-        */__pycache__/*|*/.pytest_cache/*) continue ;;
-      esac
-    fi
+    case "$path" in
+      */__pycache__/*|*/.pytest_cache/*) continue ;;
+    esac
     want+=("$expected_hash"); paths+=("$path")
     if [ -f "$path" ]; then here+=(1); present+=("$path"); else here+=(0); fi
   done < "$manifest"
@@ -93,37 +91,18 @@ check_manifest() {
     path=${paths[$k]}
     if [ "${here[$k]}" = 1 ]; then actual=${got[$j]}; j=$((j + 1)); else actual=MISSING; fi
     if [ "$actual" != "${want[$k]}" ]; then
-      if [ "$kind" = frozen ]; then
-        echo "GATE FAIL: frozen spec tampered — $path changed outside scripts/refreeze.sh"
-      else
-        echo "GATE FAIL: control plane tampered — $path (expected ${want[$k]}, got $actual)"
-      fi
+      echo "GATE FAIL: frozen spec tampered — $path changed outside scripts/refreeze.sh"
       exit 1
     fi
     k=$((k + 1))
   done
 }
 
-# D-186: a builder-targeted app (marked by .swbp) hosts no plane — it runs
-# from a content-addressed snapshot of the pinned builder ref, so there is
-# nothing here to hash. The frozen-spec check below still runs. (The linked-
-# child structural pass went with the sync layer at stage F, D-218.)
-APP_MODE=0
-[ -f .swbp ] && APP_MODE=1
-
-# Control-plane hash check, split by ownership (D-33):
-#   .manifest-template — template-owned logic; drift against the template repo
-#                        (the builder's own control plane)
-#   .manifest-project  — per-project adaptations (Rule 3); never drift-checked
-# Both are required and both fail closed.
-for MANIFEST in scripts/.manifest-template scripts/.manifest-project; do
-  [ "$APP_MODE" = 1 ] && break
-  if [ ! -f "$MANIFEST" ]; then
-    echo "GATE FAIL: control-plane manifest missing: $MANIFEST"
-    exit 1
-  fi
-  check_manifest "$MANIFEST" control
-done
+# The builder's control-plane manifests (.manifest-template/.manifest-project,
+# D-33) were retired by D-343: apps skip them because they run from a
+# content-addressed snapshot of a pinned builder commit (D-168, D-186), and in
+# the builder checkout they only caught a listed file committed without a regen.
+# Git history, CI and the pre-push suite check the builder's own content.
 
 # Frozen-spec integrity (D-31). The frozen TPM artifacts (PRD/ERD/contracts/
 # tests) may only change via scripts/refreeze.sh, which regenerates this
@@ -141,7 +120,7 @@ if [ -f "$FROZEN_VERSION" ]; then
     echo "GATE FAIL: frozen spec present ($FROZEN_VERSION) but $FROZEN is missing — integrity cannot be verified (D-31)"
     exit 1
   }
-  check_manifest "$FROZEN" frozen
+  check_manifest "$FROZEN"
   # INV-1 addition coverage: the hash loop catches modification and deletion
   # of pinned files, but a hand-added new tests/test_x.py is invisible to it
   # and would run in the frozen suite (and the on-demand --full-suite

@@ -340,13 +340,20 @@ def test_phase_gate_app_mode_skips_hosted_plane_but_keeps_frozen_spec(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0
     assert "tampered" in r.stdout
-    # without the .swbp marker the hosted-plane checks still apply
+    # without the .swbp marker the gate is the same: the hosted-plane
+    # manifests were retired (D-343), and the frozen spec is still checked
     (app / ".swbp").unlink()
     _frozen(app)
     r = subprocess.run(["bash", gate, "manifest", "HEAD"], cwd=app,
                        capture_output=True, text=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "manifest missing" not in r.stdout
+    with open(app / "tests" / "api_tests.py", "a") as fh:
+        fh.write("# tampered\n")
+    r = subprocess.run(["bash", gate, "manifest", "HEAD"], cwd=app,
+                       capture_output=True, text=True)
     assert r.returncode != 0
-    assert "manifest missing" in r.stdout
+    assert "tampered" in r.stdout
 
 
 # ---------------------------------------------------------------------------

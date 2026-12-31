@@ -536,29 +536,12 @@ elif [ -n "$CHANGED_CAPTURES" ] && [ ! -f "$EXT_CONTRACTS" ]; then
   reject "staging has captures/ but no contracts.json declares them (D-56: captures enter only via contracts.externals)"
 fi
 
-# --- D-235: every contracts.prototype_refs path names a frozen prototype file ---
+# --- D-235: every contracts.prototype_refs entry names a frozen prototype file, its
+# use (adapt or exact) and rules exist, every staged prototype file is used, and each
+# source file's references fit the coder budget whole (never truncated silently) ---
 if [ "$CONTRACTS_USABLE" = 1 ] && [ -f "$EXT_CONTRACTS" ]; then
-  SWBP_IN="$IN" SWBP_APPROVED="$APPROVED" python3 - "$EXT_CONTRACTS" <<'PYD235' || rejected
-import json, os, sys
-from pathlib import Path
-c = json.load(open(sys.argv[1]))
-staging, approved = os.environ["SWBP_IN"], os.environ["SWBP_APPROVED"]
-refs = c.get("prototype_refs") or {}
-errs = []
-if not isinstance(refs, dict):
-    errs.append("contracts.prototype_refs must be an object of file -> [prototype paths]")
-else:
-    for src, paths in sorted(refs.items()):
-        if not isinstance(paths, list) or not paths:
-            errs.append(f"prototype_refs[{src}] must be a non-empty list"); continue
-        for ref in paths:
-            if not (isinstance(ref, str) and ref.startswith("prototype/") and ".." not in ref):
-                errs.append(f"prototype_refs[{src}]: {ref!r} is not a prototype/ path"); continue
-            if not (Path(staging, ref).is_file() or Path(approved, ref).is_file()):
-                errs.append(f"prototype_refs[{src}]: {ref} is not staged or frozen")
-if errs:
-    sys.exit("REFREEZE FAIL (D-235): " + "; ".join(errs))
-PYD235
+  python3 "$PLANE_DIR/scripts/prototype_fidelity.py" validate "$EXT_CONTRACTS" "$IN" "$APPROVED" \
+    --budget "${SWBP_PROTOTYPE_CHARS:-16000}" || rejected
 fi
 
 # --- INV-4: test-visible surface ⊆ locked surface, checked on the MERGED
