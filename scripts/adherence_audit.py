@@ -335,7 +335,10 @@ class Audit:
                              r"|\bcoder (?:wrote|built|made)\b.*\b(?:all|every|each|everything|entire)\b", re.I)
 
     # The closing report's own list of commits between milestones (D-337): its heading and indented lines.
-    REPAIRS = re.compile(rf"^{re.escape(metrics.REPAIRS_HEADING)}\n(?:[ \t]+.*(?:\n|$))*", re.M)
+    # Only the lines the report writes there: anything else under the heading is still read.
+    REPAIRS = re.compile(rf"^{re.escape(metrics.REPAIRS_HEADING)}\r?\n"
+                         r"(?:  (?:none|not known: [^\n]*|\d+ commits? changed the build lane between milestones[^\n]*)\r?(?:\n|$)"
+                         r"(?:    (?:[0-9a-f]{7,40} [^\n]*|and \d+ more)\r?(?:\n|$))*)?", re.M)
 
     NUMBERS = {word: n for n, word in enumerate(("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"))}
     # "2 stopped", "no build run failed", "none of the 3 runs stopped". What failed has to be a run; a test is something else.

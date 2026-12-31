@@ -656,6 +656,8 @@ def test_the_list_of_commits_between_milestones_tells_nothing(past):
                "    abc1234 fixed by hand, handed over and copied in, retry after a crash, breach found afterwards\n")
     found = past.audit("All green.\n\n" + section + "\nDepartures from the method\n  none")
     assert any("does not mention" in text for text in found["confirmed"])
+    hidden = section + "  Every file was built by the coder.\n"    # not a line the report writes: still read
+    assert any("is not so" in text for text in past.audit(hidden)["confirmed"])
 
 
 def test_what_was_not_kept_is_not_called_clean(past):
