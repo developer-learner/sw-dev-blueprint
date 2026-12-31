@@ -20,7 +20,8 @@ vacuous. It reads only the merged preview of the tests; nothing is run.
 
 D-339, same script (--retired-failing, run in the app root): in a correction freeze, or any freeze while a build
 has stopped, a frozen test that the delta takes away is run on the code as it stands. If it fails, the freeze is
-refused: a test is not removed because it fails. Retiring a passing test is reported, not refused. Only the operator
+refused: a test is not removed because it fails. A single parameterized case counts as a test, and a run that is
+inconclusive (nothing ran, skipped, not collected) is not a pass. Retiring a passing test is reported. Only the operator
 can let a failing one go, by naming it in SWBP_RETIRE_FAILING_JUSTIFIED; refreeze records that in the commit.
 
 Usage: check-pinned-tests.py --tests DIR --contracts contracts.json
@@ -31,6 +32,8 @@ import argparse
 import ast
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -258,21 +261,77 @@ def unfinished_build():
     return not success or subprocess.run(["git", "merge-base", "--is-ancestor", task, success], capture_output=True).returncode != 0
 
 
-def retired_failing(approved, preview_tests, plane, justified):
-    """D-339: in a correction (SWBP_REFREEZE_KIND=correction, or a build that stopped), a frozen test this delta takes
-    away must not be failing on the code as it stands. Each one is run on the current tree, so the evidence is the test
-    itself, not anyone's account of it. Returns (blocked, justified_and_failing, retired_passing)."""
-    nodeids = Path(approved) / "test-nodeids"
-    if not nodeids.is_file():
-        return [], [], []
+STAGE = Path(".cache/swbp-d339")
+
+
+def preview_cases(preview_tests, files, plane):
+    """The parameterized case ids (file::name[case]) the corrected suite holds for these files, listed by pytest
+    itself on a copy of the preview inside the app (so its imports resolve). None for a file it cannot list."""
+    shutil.rmtree(STAGE, ignore_errors=True)
+    shutil.copytree(preview_tests, STAGE / "tests")
+    try:
+        out = {}
+        for f in sorted(files):
+            run = subprocess.run([str(Path(plane) / "scripts/sandbox-run.sh"), "--rw", ".cache", "--", "pytest", "--collect-only", "-q",
+                                  "-p", "no:cacheprovider", "--rootdir=.", str(STAGE / "tests" / f)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            prefix = f"{STAGE.as_posix()}/"
+            ids = {line.strip()[len(prefix):] for line in run.stdout.splitlines() if line.strip().startswith(prefix) and "::" in line}
+            out[f] = ids if run.returncode == 0 else None
+        return out
+    finally:
+        shutil.rmtree(STAGE, ignore_errors=True)
+
+
+def taken_away(frozen, preview_tests, plane):
+    """Frozen node ids the corrected suite no longer has: whole functions (read from the preview), and single
+    parameterized cases of a function that stays (listed by pytest). Returns (gone, unlisted): unlisted are cases
+    whose file pytest could not list, so whether they stay is not known."""
     present = present_tests(preview_tests)
-    retired = sorted({i for i in nodeids.read_text().split() if i.split("[", 1)[0] not in present})
-    failing, passing = [], []
-    for node_id in retired:
-        run = subprocess.run([str(Path(plane) / "scripts/sandbox-run.sh"), "--", "pytest", "-q", "-p", "no:cacheprovider",
-                              "--rootdir=.", node_id], capture_output=True, text=True, stdin=subprocess.DEVNULL)
-        (passing if run.returncode in (0, 4, 5) else failing).append(node_id)  # 4, 5: not found here, so nothing failed
-    return [i for i in failing if i not in justified], [i for i in failing if i in justified], passing
+    gone = {i for i in frozen if i.split("[", 1)[0] not in present}
+    cases = {i for i in frozen if "[" in i and i not in gone}
+    unlisted = set()
+    if cases:
+        listed = preview_cases(preview_tests, {i.split("::", 1)[0][len("tests/"):] for i in cases}, plane)
+        for i in cases:
+            have = listed.get(i.split("::", 1)[0][len("tests/"):])
+            if have is None:
+                unlisted.add(i)
+            elif i not in have:
+                gone.add(i)
+    return sorted(gone), sorted(unlisted)
+
+
+def outcome(node_id, plane):
+    """passing (exactly this one test ran and passed), failing, or inconclusive (nothing ran, it was skipped, or it
+    could not be collected): only a real pass counts as evidence that the test is not failing."""
+    run = subprocess.run([str(Path(plane) / "scripts/sandbox-run.sh"), "--", "pytest", "-q", "-rN", "-p", "no:cacheprovider",
+                          "--rootdir=.", node_id], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    summary = (run.stdout.strip().splitlines() or [""])[-1]
+    if run.returncode == 0 and re.fullmatch(r"=*\s*1 passed(, \d+ warnings?)? in [\d.]+s( \([\d:]+\))?\s*=*", summary):
+        return "passing"
+    if run.returncode == 1 and re.search(r"\b1 failed\b", summary):
+        return "failing"
+    return "inconclusive"
+
+
+def retired_failing(approved, preview_tests, plane, justified):
+    """D-339: in a correction (SWBP_REFREEZE_KIND=correction, or a build that stopped), a frozen test or parameterized
+    case that this delta takes away must be shown to pass on the code as it stands. Each one is run on the current tree,
+    so the evidence is the test itself, not anyone's account of it. Returns {outcome: [node ids]} with the outcomes
+    passing, failing, inconclusive, and justified (failing or inconclusive, but named by the operator)."""
+    nodeids = Path(approved) / "test-nodeids"
+    result = {"passing": [], "failing": [], "inconclusive": [], "justified": []}
+    if not nodeids.is_file():
+        return result
+    gone, unlisted = taken_away(set(nodeids.read_text().split()), preview_tests, plane)
+    for node_id in gone:
+        found = outcome(node_id, plane)
+        result["justified" if found != "passing" and node_id in justified else found].append(node_id)
+    for node_id in unlisted:  # it may or may not stay: unless it passes now, it is not known to be safe to lose
+        found = outcome(node_id, plane)
+        if found != "passing":
+            result["justified" if node_id in justified else "inconclusive"].append(node_id)
+    return result
 
 
 def main(argv):
@@ -287,15 +346,17 @@ def main(argv):
         if os.environ.get("SWBP_REFREEZE_KIND") != "correction" and not unfinished_build():
             return 0
         justified = set(filter(None, os.environ.get("SWBP_RETIRE_FAILING_JUSTIFIED", "").replace(",", " ").split()))
-        blocked, allowed, passing = retired_failing(a.approved, a.tests, a.plane, justified)
-        for i in passing:
-            print(f"retired test (passing now; reported, not blocked): {i}")
-        for i in allowed:
-            print(f"retired FAILING test, justified by SWBP_RETIRE_FAILING_JUSTIFIED: {i}")
-        if blocked:
-            print("RETIRED FAILING TEST (D-339): this correction takes away tests that fail on the code as it stands:", file=sys.stderr)
-            for i in blocked:
-                print(f"  {i}", file=sys.stderr)
+        found = retired_failing(a.approved, a.tests, a.plane, justified)
+        for i in found["passing"]:
+            print(f"retired test (passed just now; reported, not blocked): {i}")
+        for i in found["justified"]:
+            print(f"retired test that did not pass, let go by SWBP_RETIRE_FAILING_JUSTIFIED: {i}")
+        if found["failing"] or found["inconclusive"]:
+            print("RETIRED FAILING TEST (D-339): this correction takes away tests that are not shown to pass on the code as it stands:", file=sys.stderr)
+            for i in found["failing"]:
+                print(f"  {i}  (fails)", file=sys.stderr)
+            for i in found["inconclusive"]:
+                print(f"  {i}  (inconclusive: it did not run and pass here, or its corrected file could not be listed)", file=sys.stderr)
             print("  -> keep each test and correct the code or the test's own body; a test is not removed because it fails.\n"
                   "     Only when someone other than the author of this correction has decided it should go, the operator\n"
                   "     names it in SWBP_RETIRE_FAILING_JUSTIFIED (recorded in the freeze commit).", file=sys.stderr)

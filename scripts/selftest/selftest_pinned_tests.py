@@ -184,7 +184,7 @@ def test_retiring_a_passing_test_is_reported_not_refused(stopped):
     stage_tip(stopped, ("test_tip_is_added", "test_negative_refused"))
     r = stopped.freeze(SWBP_REFREEZE_KIND="correction")
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "retired test (passing now; reported, not blocked): tests/test_tip.py::test_tip_rounds" in r.stdout
+    assert "retired test (passed just now; reported, not blocked): tests/test_tip.py::test_tip_rounds" in r.stdout
 
 
 def test_the_operator_can_let_a_named_failing_test_go_and_it_is_recorded(stopped):
@@ -204,3 +204,68 @@ def test_ordinary_retirement_after_success_is_not_judged(app):
     stage_tip(app, ("test_tip_is_added", "test_negative_refused"))
     r = app.freeze()
     assert r.returncode == 0 and "D-339" not in r.stdout + r.stderr, r.stdout[-3000:]
+
+
+# --- D-339: a parameterized case is a test, and only a real pass is evidence --------------------------
+
+def load_check():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_pinned_tests", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def passthrough(tmp_path, monkeypatch):
+    """A plane whose sandbox runs the command directly, and an app folder to run in."""
+    plane = tmp_path / "plane"
+    (plane / "scripts").mkdir(parents=True)
+    sandbox = plane / "scripts/sandbox-run.sh"
+    sandbox.write_text('#!/usr/bin/env bash\nwhile [ "$1" != "--" ]; do shift; done; shift\nexec ' + sys.executable + ' -m "$@"\n')
+    sandbox.chmod(0o755)
+    app = tmp_path / "app"
+    (app / "tests").mkdir(parents=True)
+    monkeypatch.chdir(app)
+    return plane, app
+
+
+def test_only_a_real_pass_counts(passthrough):
+    plane, app = passthrough
+    (app / "tests/test_x.py").write_text("import pytest\n\n\ndef test_ok():\n    assert 1\n\n\ndef test_bad():\n    assert 0\n\n\n"
+                                         "@pytest.mark.skip\ndef test_skipped():\n    assert 0\n")
+    check = load_check()
+    assert check.outcome("tests/test_x.py::test_ok", plane) == "passing"
+    assert check.outcome("tests/test_x.py::test_bad", plane) == "failing"
+    assert check.outcome("tests/test_x.py::test_skipped", plane) == "inconclusive"      # rc 0, nothing passed
+    assert check.outcome("tests/test_x.py::test_missing", plane) == "inconclusive"      # rc 4/5, nothing ran
+    assert check.outcome("tests/test_gone.py::test_ok", plane) == "inconclusive"
+
+
+def test_a_removed_parameterized_case_is_found_and_run(passthrough):
+    plane, app = passthrough
+    frozen = ("import pytest\n\n\n@pytest.mark.parametrize('n, want', [(1, 2), (2, 4), (3, 7)], ids=['one', 'two', 'three'])\n"
+              "def test_double(n, want):\n    assert n * 2 == want\n")
+    (app / "tests/test_d.py").write_text(frozen)
+    approved = app / "scripts/.approved"
+    approved.mkdir(parents=True)
+    (approved / "test-nodeids").write_text("".join(f"tests/test_d.py::test_double[{c}]\n" for c in ("one", "two", "three")))
+    preview = app.parent / "preview/tests"
+    preview.mkdir(parents=True)
+    check = load_check()
+    # the correction drops the failing case 'three' and keeps the function: still refused
+    (preview / "test_d.py").write_text(frozen.replace(", (3, 7)], ids=['one', 'two', 'three']", "], ids=['one', 'two']"))
+    found = check.retired_failing(approved, preview, plane, set())
+    assert found["failing"] == ["tests/test_d.py::test_double[three]"] and found["passing"] == [], found
+    # dropping a passing case is only reported
+    (preview / "test_d.py").write_text(frozen.replace("(2, 4), (3, 7)], ids=['one', 'two', 'three']", "(3, 7)], ids=['one', 'three']"))
+    found = check.retired_failing(approved, preview, plane, set())
+    assert found["passing"] == ["tests/test_d.py::test_double[two]"] and not found["failing"] and not found["inconclusive"], found
+    # a corrected file pytest cannot list: its frozen cases are not known to stay, so a case that does not pass now is refused
+    (preview / "test_d.py").write_text("import not_a_module\n" + frozen)
+    found = check.retired_failing(approved, preview, plane, set())
+    assert found["inconclusive"] == ["tests/test_d.py::test_double[three]"], found
+    # the operator can name it
+    found = check.retired_failing(approved, preview, plane, {"tests/test_d.py::test_double[three]"})
+    assert found["justified"] == ["tests/test_d.py::test_double[three]"] and not found["inconclusive"], found
+    assert not (app / ".cache/swbp-d339").exists()

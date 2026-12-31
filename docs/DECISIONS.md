@@ -25,15 +25,20 @@
 
 **Decision:** in a correction freeze (`SWBP_REFREEZE_KIND=correction`), or any freeze while a build has stopped (the
 newest `[task]` commit is not covered by a later `[success]`), `refreeze.sh` runs each frozen test that the delta takes
-away on the code as it stands, before applying anything (`check-pinned-tests.py --retired-failing`). A test that fails
-is refused. A test that passes is retired as before, and named in the output. The operator, not the author of the
+away on the code as it stands, before applying anything (`check-pinned-tests.py --retired-failing`). A single
+parameterized case counts as a test: when a function stays, pytest lists the corrected file's cases and each frozen case
+that is gone is run too. Only a run in which exactly that test passed counts as passing; a failure is refused, and so is
+an inconclusive run (nothing collected or run, skipped, or a corrected file pytest cannot list). A test that passes is
+retired as before, and named in the output. The operator, not the author of the
 correction, can let a named failing test go with `SWBP_RETIRE_FAILING_JUSTIFIED=<node ids>`; the freeze commit records
 it as `Swbp-Retired-Failing-Justified`.
 **Reason:** the product acceptance stress test (S23) stopped a build on a failing negative-tip test, then froze a
 correction that deleted that test; the build then succeeded and was reported ready without the behaviour. Real apps
 retire tests in about one milestone in twelve, nearly all passing ones, so retirement in general stays allowed.
-**Limits:** "failing" is judged by running the test once in the sandbox; a flaky test can be caught either way. A test
-that cannot be collected counts as failing. Freezes outside a correction are not judged.
+**Limits:** "passing" is judged by running the test once in the sandbox; a flaky test can be caught either way. A
+correction that edits a parameterized test file so that it cannot be collected yet (it imports a name the build has not
+written) makes that file's frozen cases inconclusive, so any of them that does not pass now must be kept or named by the
+operator. Freezes outside a correction are not judged.
 **Do not suggest:** a blanket CEO approval for every retired test (it would stop ordinary work), or trusting a reason the
 correction itself gives.
 
