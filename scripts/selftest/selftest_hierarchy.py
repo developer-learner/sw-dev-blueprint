@@ -109,8 +109,8 @@ print(reply)
 """
 
 
-@pytest.mark.parametrize("omit", [True, False])
-def test_bounded_milestone(tmp_path, monkeypatch, omit):
+@pytest.mark.parametrize("scenario", ["omit", "scope", "repair"])
+def test_bounded_milestone(tmp_path, monkeypatch, scenario):
     monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
     builder = lifecycle.make_builder(tmp_path)
     (builder / "scripts/llm-call.sh").write_text(STUB)
@@ -149,12 +149,18 @@ def test_bounded_milestone(tmp_path, monkeypatch, omit):
         ("coder", lifecycle.edit("FIRST = 1", "# First value\nFIRST = 10")),
         ("coder", lifecycle.edit("SECOND = 2", "SECOND = 20")),
     ]
-    if omit:
+    if scenario == "repair":
+        replies[1:] = [
+            ("coder", lifecycle.edit("FIRST = 1", "# First value\nFIRST = 11")),
+            ("coder", lifecycle.edit("SECOND = 2", "SECOND = 20")),
+            ("coder", lifecycle.edit("FIRST = 11", "FIRST = 10")),
+        ]
+    if scenario == "omit":
         replies = [("em", '{"groups":[["a"]]}')]
     (app.root / "replies").write_text(json.dumps(replies))
     for step in (app.freeze, app.build):
         result = step()
-        if omit and step == app.build:
+        if scenario == "omit" and step == app.build:
             assert result.returncode != 0 and "missing changes" in result.stderr
             assert not (app.root / "request-1").exists()
             assert Path(FILE).read_text() == SOURCE
@@ -162,6 +168,45 @@ def test_bounded_milestone(tmp_path, monkeypatch, omit):
         assert result.returncode == 0, result.stdout[-3500:] + result.stderr[-2000:]
     assert Path(FILE).read_text() == "# First value\nFIRST = 10\nSECOND = 20\n"
     prompts = [(app.root / f"request-{i}").read_text() for i in range(4)]
+    if scenario == "repair":
+        assert "Set FIRST" not in prompts[2] and "Set SECOND" in prompts[2]
+        assert "first: 1-2" in prompts[3] and "second: 3-3" in prompts[3]
+        assert sum(s.startswith("[task ") for s in app.subjects()) == 3
+        return
     assert "Set SECOND" not in prompts[1] and "outside first" in prompts[2]
     assert "Set FIRST" not in prompts[3] and "Set SECOND" in prompts[3]
     assert sum(s.startswith("[task ") for s in app.subjects()) == 2
+
+
+def test_repair_moves_bounds_across_protected_gap():
+    regions = {"one": [2, 2], "two": [4, 5]}
+    before = b"head\na\ngap\nb\nc\nend\n".splitlines(True)
+    after = b"head\nx\ny\ngap\nz\nend\n".splitlines(True)
+    h.repair_bounds(before, after, regions)
+    assert regions == {"one": [2, 3], "two": [5, 5]}
+    h.repair_bounds(after, before, regions)
+    assert regions == {"one": [2, 2], "two": [4, 5]}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"x\na\ngap\nb\nend\n",
+        b"head\nx\nBAD\ny\nend\n",
+        b"head\na\ngap\nb\nend\nx\n",
+        b"head\na\ngap\r\nb\nend\n",
+    ],
+)
+def test_repair_rejects_protected_edits(bad):
+    with pytest.raises(ValueError, match="outside repair"):
+        h.repair_bounds(
+            b"head\na\ngap\nb\nend\n".splitlines(True),
+            bad.splitlines(True),
+            {"a": [2, 2], "b": [4, 4]},
+        )
+
+
+def test_repair_adjacent_regions():
+    regions = {"a": [1, 1], "b": [2, 2]}
+    h.repair_bounds([b"a\n", b"b\n"], [b"x\n", b"y\n", b"z\n"], regions)
+    assert regions == {"a": [1, 1], "b": [2, 3]}

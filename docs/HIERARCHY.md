@@ -72,10 +72,12 @@ Each coder call gets the current file and its own instructions. Groups
 run serially. Blueprint checks the edited region, shifts remaining line
 ranges, and commits each accepted edit with its own model evidence.
 The normal lint and mapped tests run at the file boundary. Automatic
-tidying is off to avoid writing outside the assigned region. A retry
-targets the current group. Exhausted retries or a failed final verdict
-go to TPM review. A correction to an earlier group needs a revised
-handoff. Use the regular freeze process for corrections.
+tidying is off to avoid writing outside the assigned region. An edit
+retry stays in its assigned region.
+After all groups have applied, a file acceptance retry can correct any
+assigned region in that file. Lines between regions remain protected.
+Exhausted retries or a failed final verdict go to TPM review. Use the
+regular freeze process for corrections.
 
 Judge a run by first-pass success, retries and escalations, observed
 behavior against the original request, then elapsed time and model usage.

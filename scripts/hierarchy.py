@@ -1,5 +1,6 @@
 """Compile frozen, file-scoped TPM inventories into bounded coder calls."""
 
+from difflib import SequenceMatcher
 import graphlib
 import hashlib
 import json
@@ -280,6 +281,38 @@ def prepare(delta, plan, version, timeout):
         print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups")
 
 
+def repair_bounds(before, after, regions):
+    """Validate byte lines against the old spans, then move each boundary once."""
+    spans = sorted(regions.values())
+    delta = [0] * len(spans)
+    for tag, lo, hi, a, b in SequenceMatcher(
+        None, before, after, autojunk=False
+    ).get_opcodes():
+        if tag == "equal":
+            continue
+        # A pure insertion belongs to one adjacent region. A replacement
+        # can touch several adjacent regions, but cannot cross a gap.
+        cursor = lo
+        remaining = b - a
+        for i, (start, end) in enumerate(spans):
+            if start - 1 <= cursor <= end:
+                count = min(hi, end) - cursor
+                cursor += count
+                if cursor == hi:
+                    delta[i] += remaining - count
+                    break
+                kept = min(remaining, count)
+                delta[i] += kept - count
+                remaining -= kept
+        else:
+            raise ValueError(f"edit outside repair regions at line {cursor + 1}")
+    offset = 0
+    for bounds, shift in zip(spans, delta):
+        bounds[0] += offset
+        offset += shift
+        bounds[1] += offset
+
+
 def step(action, path, file):
     state = parse(path.read_text())
     packet = state["packet"]
@@ -295,32 +328,46 @@ def step(action, path, file):
             "incomplete file cannot enter acceptance",
         )
         return
+    repair = state.get("attempted") and index == len(groups) - 1
+    assigned = {name: state["regions"][name] for name, _ in groups}
     if action == "brief":
         require(digest(current) == state["sha"], "source changed since last group")
+        if repair and len(groups) > 1:
+            spans = ", ".join(
+                f"{name}: {lo}-{hi}" for name, (lo, hi) in assigned.items()
+            )
+            message = (
+                f"All groups for {file} have applied. Fix only the reported acceptance failure. "
+                f"Edit only these current line ranges (inclusive): {spans}. "
+                "Preserve everything else."
+            )
+            require(len(message) < 2500, "repair brief exceeds budget")
+            print(message)
+            return
         start, end = state["regions"][region]
         print(f"{brief}\nAssigned region: lines {start} through {end}.")
         return
     before = subprocess.check_output(["git", "show", f"HEAD:{file}"])
     require(digest(before) == state["sha"], "committed source changed since last group")
     lines = before.splitlines(keepends=True)
-    start, end = state["regions"][region]
-    prefix, suffix = b"".join(lines[: start - 1]), b"".join(lines[end:])
-    require(
-        len(current) >= len(prefix) + len(suffix)
-        and current.startswith(prefix)
-        and current.endswith(suffix),
-        f"edit outside {region}",
-    )
-    require(
-        current != before or index == len(groups) - 1 and state.get("attempted"),
-        "missing edit",
-    )
-    shift = len(current.splitlines()) - len(lines)
-    for bounds in state["regions"].values():
-        if bounds[0] > end:
-            bounds[0] += shift
-        if bounds[1] >= end:
-            bounds[1] += shift
+    if repair:
+        repair_bounds(lines, current.splitlines(keepends=True), assigned)
+    else:
+        start, end = state["regions"][region]
+        prefix, suffix = b"".join(lines[: start - 1]), b"".join(lines[end:])
+        require(
+            len(current) >= len(prefix) + len(suffix)
+            and current.startswith(prefix)
+            and current.endswith(suffix),
+            f"edit outside {region}",
+        )
+        require(current != before, "missing edit")
+        shift = len(current.splitlines()) - len(lines)
+        for bounds in state["regions"].values():
+            if bounds[0] > end:
+                bounds[0] += shift
+            if bounds[1] >= end:
+                bounds[1] += shift
     state["sha"] = digest(current)
     final = index == len(groups) - 1
     if not final:
