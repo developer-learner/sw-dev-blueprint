@@ -73,7 +73,7 @@ Testing:      pytest
 │   ├── feature_time.py
 │   │                         # speed trial: request-to-acceptance time (report only, D-296)
 │   ├── doc-consistency.sh
-│   │                         # doc guard (the fleet-sync scripts retired at stage F, D-218; the builder manifests with D-339)
+│   │                         # doc guard (the fleet-sync scripts retired at stage F, D-218; the builder manifests with D-343)
 │   ├── tpm-pack.sh / tpm-unpack.sh / tpm-view.sh / tpm-agent.sh (+ *-settings.json)
 │   │                         # TPM shuttle: verbatim relay, scoped agent (D-49/D-139)
 │   ├── teardown.sh / status.sh / em-bench.sh / feature-summary.py

@@ -43,7 +43,7 @@ hash_file() {
 }
 
 # The builder's control-plane manifests (.manifest-template/.manifest-project,
-# D-33) were retired by D-339: apps skip them because they run from a
+# D-33) were retired by D-343: apps skip them because they run from a
 # content-addressed snapshot of a pinned builder commit (D-168, D-186), and in
 # the builder checkout they only caught a listed file committed without a regen.
 # Git history, CI and the pre-push suite check the builder's own content.

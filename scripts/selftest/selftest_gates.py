@@ -3607,7 +3607,7 @@ def _init_git(repo):
 @pytest.fixture()
 def frozen_repo(tmp_path):
     """A post-refreeze builder checkout: a frozen VERSION and one pinned test
-    file on disk, with no control-plane manifests (retired, D-339). Just
+    file on disk, with no control-plane manifests (retired, D-343). Just
     enough for phase-gate to run."""
     (tmp_path / "scripts" / ".approved").mkdir(parents=True)
     (tmp_path / "tests").mkdir()
@@ -3757,7 +3757,7 @@ def test_phase_gate_shasum_only_tamper_still_detected(frozen_repo):
 # --- portable hash in the enforcement point (D-152 family) -----------------
 # phase-gate.sh runs wherever a commit happens, including stock macOS, which
 # ships shasum but not sha256sum. (regen-manifest.sh, the other copy, was
-# retired with the builder manifests, D-339.)
+# retired with the builder manifests, D-343.)
 
 
 def test_portable_hash_helper_present_in_phase_gate():
@@ -3770,7 +3770,7 @@ def test_portable_hash_helper_present_in_phase_gate():
 
 
 def test_phase_gate_needs_no_builder_manifest_in_any_phase(frozen_repo):
-    """D-339: the control-plane manifests are gone, so no phase may ask for
+    """D-343: the control-plane manifests are gone, so no phase may ask for
     them, and the frozen-spec check still fails a changed pinned test."""
     assert not (SCRIPTS / ".manifest-template").exists()
     assert not (SCRIPTS / ".manifest-project").exists()
