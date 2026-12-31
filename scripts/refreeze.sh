@@ -577,6 +577,22 @@ INV4_CONTRACTS="$APPROVED/contracts.json"
   || python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
   || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
+# --- D-338: a pinned test reaches the file it is pinned to, and can fail -----
+# Checked on the same merged preview as INV-4: a correctly named test that
+# calls another module, a local copy of the function, or an assertion that a
+# try swallows would otherwise accept its task with nothing proved.
+[ "$CONTRACTS_USABLE" = 0 ] \
+  || python3 "$PLANE_DIR/scripts/check-pinned-tests.py" --tests "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
+  || { record_catch check-pinned-tests; reject "D-338 rejected the delta — a pinned test proves nothing about its file (each one is named above)"; }
+
+# --- D-339: a correction does not take away a test because it fails ----------
+# In a correction freeze, or while a build has stopped, each frozen test this
+# delta removes is run on the code as it stands (the tree still has it). A
+# failing one is refused unless the operator names it in
+# SWBP_RETIRE_FAILING_JUSTIFIED; retiring a passing test is only reported.
+python3 "$PLANE_DIR/scripts/check-pinned-tests.py" --retired-failing --tests "$PREVIEW/tests" --approved "$APPROVED" --plane "$PLANE_DIR" \
+  || { record_catch retired-failing-tests; reject "D-339 rejected the delta — it removes tests that fail on the current code (each one is named above)"; }
+
 # --- D-300: a control or page this freeze adds is used by a browser test --------
 # D-315, same script: a new web app's browser tab has its own name and icon.
 # The CEO judges look and feel; whether a flow works is the suite's to prove. The
@@ -1238,6 +1254,11 @@ if n != 1:
 p.write_text(updated)
 PYPIN
   git add .swbp
+fi
+if [ -n "${SWBP_RETIRE_FAILING_JUSTIFIED:-}" ]; then   # D-339: the operator let named failing tests go
+  SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS:+$SWBP_EXTRA_TRAILERS
+}Swbp-Retired-Failing-Justified: $(printf '%s' "$SWBP_RETIRE_FAILING_JUSTIFIED" | tr ',\n' '  ')"
+  export SWBP_EXTRA_TRAILERS
 fi
 if [ -n "${SWBP_REFREEZE_KIND:-}" ]; then   # its value was checked before anything changed
   SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS:+$SWBP_EXTRA_TRAILERS
