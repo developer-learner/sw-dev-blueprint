@@ -21,11 +21,28 @@
 
 ## Decisions
 
+## D-339 — 2026-12-31 — A correction does not take away a test because it fails
+
+**Decision:** in a correction freeze (`SWBP_REFREEZE_KIND=correction`), or any freeze while a build has stopped (the
+newest `[task]` commit is not covered by a later `[success]`), `refreeze.sh` runs each frozen test that the delta takes
+away on the code as it stands, before applying anything (`check-pinned-tests.py --retired-failing`). A test that fails
+is refused. A test that passes is retired as before, and named in the output. The operator, not the author of the
+correction, can let a named failing test go with `SWBP_RETIRE_FAILING_JUSTIFIED=<node ids>`; the freeze commit records
+it as `Swbp-Retired-Failing-Justified`.
+**Reason:** the product acceptance stress test (S23) stopped a build on a failing negative-tip test, then froze a
+correction that deleted that test; the build then succeeded and was reported ready without the behaviour. Real apps
+retire tests in about one milestone in twelve, nearly all passing ones, so retirement in general stays allowed.
+**Limits:** "failing" is judged by running the test once in the sandbox; a flaky test can be caught either way. A test
+that cannot be collected counts as failing. Freezes outside a correction are not judged.
+**Do not suggest:** a blanket CEO approval for every retired test (it would stop ordinary work), or trusting a reason the
+correction itself gives.
+
 ## D-338 — 2026-12-31 — A pinned test reaches the file it is pinned to, and can fail
 
 **Decision:** `refreeze.sh` runs `scripts/check-pinned-tests.py` on the merged preview, beside INV-4. A test in
 `contracts.test_mapping` is refused when it drives code directly but never calls anything imported from its pinned
-file (R1), or when every assert or `pytest.raises` in it sits inside a try that swallows the failure (R2). A test that
+file (R1), or when every assert or `pytest.raises` in it sits inside a try that swallows the failure, or is always true
+(`assert True`, a comparison of literals, `x == x`, `assertTrue(True)`) (R2). A test that
 takes fixtures, starts a process, opens a page or calls a helper its own file defines may reach the file
 indirectly and is not judged by R1.
 **Reason:** the product acceptance stress test (2026-12-30) froze and built four such suites through the real launcher:

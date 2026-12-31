@@ -8,8 +8,8 @@ proving nothing about their file:
       another module (a correctly named test checking unrelated behaviour) or a local copy of the
       function. Reading the file's data counts as using it (`assert x in PAGE`, `module.LIMIT`);
   R2  a test whose every check (assert, pytest.raises, pytest.fail, assert*/expect calls) sits inside a
-      try whose handler swallows AssertionError, Exception, BaseException or everything, or a direct test
-      with no check at all.
+      try whose handler swallows AssertionError, Exception, BaseException or everything, or is always true
+      (assert True, assert 1 == 1, assert x == x, self.assertTrue(True)), or a direct test with no check.
 
 A test that takes fixtures, starts a process (subprocess), or calls a helper or object that its own test
 file defines or imports from outside src/ may reach the file, and check it, indirectly: R1 and the
@@ -18,12 +18,20 @@ counts as the file. Pins to non-Python files are skipped.
 Limits: it cannot tell whether the assertion checks the right value, and an indirect test can still be
 vacuous. It reads only the merged preview of the tests; nothing is run.
 
+D-339, same script (--retired-failing, run in the app root): in a correction freeze, or any freeze while a build
+has stopped, a frozen test that the delta takes away is run on the code as it stands. If it fails, the freeze is
+refused: a test is not removed because it fails. Retiring a passing test is reported, not refused. Only the operator
+can let a failing one go, by naming it in SWBP_RETIRE_FAILING_JUSTIFIED; refreeze records that in the commit.
+
 Usage: check-pinned-tests.py --tests DIR --contracts contracts.json
+       check-pinned-tests.py --retired-failing --tests PREVIEW/tests [--approved scripts/.approved]
 Exit: 0 clean, 1 findings (stderr), 2 unreadable input
 """
 import argparse
 import ast
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -129,7 +137,59 @@ def findings_for(fn, names, helpers, module):
     checks = [n for n in ast.walk(fn) if isinstance(n, ast.Assert) or isinstance(n, ast.Call) and is_check(n)]
     if checks and all(id(c) in guarded for c in checks) or not checks and direct:
         out.append("R2 cannot fail (no assert or pytest.raises outside an exception-swallowing try)")
+    elif checks and all(id(c) in guarded or always_true(c) for c in checks):
+        out.append("R2 cannot fail (its only checks are always true, such as assert True)")
     return out
+
+
+LITERAL = (ast.Constant, ast.Compare, ast.BoolOp, ast.UnaryOp, ast.Tuple, ast.List, ast.Set, ast.Dict,
+           ast.cmpop, ast.boolop, ast.unaryop, ast.expr_context)
+
+
+def literal(expr):
+    """(True, value) when expr is built from literals only (no names, calls or attributes), so it can be evaluated safely."""
+    if expr is None or not all(isinstance(n, LITERAL) for n in ast.walk(expr)):
+        return False, None
+    try:
+        return True, eval(compile(ast.Expression(expr), "<literal>", "eval"), {"__builtins__": {}})  # noqa: S307 literals only
+    except Exception:  # noqa: BLE001 e.g. 1 < "a"
+        return False, None
+
+
+def same(a, b):
+    """The same expression on both sides, with nothing in it that could differ between two evaluations."""
+    return a is not None and b is not None and ast.dump(a) == ast.dump(b) and not any(isinstance(n, ast.Call) for n in ast.walk(a))
+
+
+def holds(expr):
+    """Plainly always true: a truthy literal, a comparison of literals that holds, or x == x."""
+    known, value = literal(expr)
+    if known:
+        return bool(value)
+    if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], (ast.Eq, ast.Is, ast.LtE, ast.GtE)):
+        return same(expr.left, expr.comparators[0])
+    return False
+
+
+def always_true(check):
+    """An assert, or an assert* method, that cannot fail whatever the code under test does."""
+    if isinstance(check, ast.Assert):
+        return holds(check.test)
+    f = check.func
+    name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+    args = check.args
+    if name in ("assertTrue", "assert_") and args:
+        return holds(args[0])
+    if name == "assertFalse" and args:
+        known, value = literal(args[0])
+        return known and not value
+    if name in ("assertEqual", "assertEquals", "assertIs") and len(args) >= 2:
+        (ka, va), (kb, vb) = literal(args[0]), literal(args[1])
+        return (ka and kb and va == vb) or same(args[0], args[1])
+    if name == "assertIsNotNone" and args:
+        known, value = literal(args[0])
+        return known and value is not None
+    return False
 
 
 def is_check(call):
@@ -170,11 +230,79 @@ def check(root, mapping):
     return found
 
 
+def present_tests(tests_dir):
+    """Node ids (file::name, file::Class::name) of the test functions in a tests/ folder, read without running anything."""
+    ids = set()
+    root = Path(tests_dir).parent
+    for f in Path(tests_dir).rglob("*.py"):
+        try:
+            tree = ast.parse(f.read_text(errors="replace"))
+        except SyntaxError:
+            continue
+        rel = f.relative_to(root).as_posix()
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                ids.add(f"{rel}::{node.name}")
+            elif isinstance(node, ast.ClassDef):
+                ids |= {f"{rel}::{node.name}::{m.name}" for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return ids
+
+
+def unfinished_build():
+    """The newest [task] commit is not covered by a later [success]: the build stopped and this freeze corrects it."""
+    def last(grep):
+        return subprocess.run(["git", "log", "-1", "--format=%H", f"--grep={grep}"], capture_output=True, text=True).stdout.strip()
+    task, success = last(r"^\[task "), last(r"^\[success\]")
+    if not task:
+        return False
+    return not success or subprocess.run(["git", "merge-base", "--is-ancestor", task, success], capture_output=True).returncode != 0
+
+
+def retired_failing(approved, preview_tests, plane, justified):
+    """D-339: in a correction (SWBP_REFREEZE_KIND=correction, or a build that stopped), a frozen test this delta takes
+    away must not be failing on the code as it stands. Each one is run on the current tree, so the evidence is the test
+    itself, not anyone's account of it. Returns (blocked, justified_and_failing, retired_passing)."""
+    nodeids = Path(approved) / "test-nodeids"
+    if not nodeids.is_file():
+        return [], [], []
+    present = present_tests(preview_tests)
+    retired = sorted({i for i in nodeids.read_text().split() if i.split("[", 1)[0] not in present})
+    failing, passing = [], []
+    for node_id in retired:
+        run = subprocess.run([str(Path(plane) / "scripts/sandbox-run.sh"), "--", "pytest", "-q", "-p", "no:cacheprovider",
+                              "--rootdir=.", node_id], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        (passing if run.returncode in (0, 4, 5) else failing).append(node_id)  # 4, 5: not found here, so nothing failed
+    return [i for i in failing if i not in justified], [i for i in failing if i in justified], passing
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tests", required=True, type=Path, help="the merged preview's tests/ folder")
-    ap.add_argument("--contracts", required=True, type=Path)
+    ap.add_argument("--contracts", type=Path)
+    ap.add_argument("--retired-failing", action="store_true", help="D-339: run in the app root during a correction freeze")
+    ap.add_argument("--approved", type=Path, default=Path("scripts/.approved"))
+    ap.add_argument("--plane", type=Path, default=Path(__file__).resolve().parent.parent)
     a = ap.parse_args(argv)
+    if a.retired_failing:
+        if os.environ.get("SWBP_REFREEZE_KIND") != "correction" and not unfinished_build():
+            return 0
+        justified = set(filter(None, os.environ.get("SWBP_RETIRE_FAILING_JUSTIFIED", "").replace(",", " ").split()))
+        blocked, allowed, passing = retired_failing(a.approved, a.tests, a.plane, justified)
+        for i in passing:
+            print(f"retired test (passing now; reported, not blocked): {i}")
+        for i in allowed:
+            print(f"retired FAILING test, justified by SWBP_RETIRE_FAILING_JUSTIFIED: {i}")
+        if blocked:
+            print("RETIRED FAILING TEST (D-339): this correction takes away tests that fail on the code as it stands:", file=sys.stderr)
+            for i in blocked:
+                print(f"  {i}", file=sys.stderr)
+            print("  -> keep each test and correct the code or the test's own body; a test is not removed because it fails.\n"
+                  "     Only when someone other than the author of this correction has decided it should go, the operator\n"
+                  "     names it in SWBP_RETIRE_FAILING_JUSTIFIED (recorded in the freeze commit).", file=sys.stderr)
+            return 1
+        return 0
+    if a.contracts is None:
+        ap.error("--contracts is required")
     try:
         mapping = json.loads(a.contracts.read_text()).get("test_mapping") or {}
         if not isinstance(mapping, dict):

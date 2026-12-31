@@ -1,4 +1,5 @@
 """D-338: a pinned test reaches the file it is pinned to, and can fail (scripts/check-pinned-tests.py).
+D-339 (same script): a correction freeze does not take away a test that fails on the code as it stands.
 
 The cases come from the product acceptance stress test (2026-12-30): each "bad" suite was frozen and built
 through the real launcher and reported ready. The "good" ones are ordinary TPM test shapes that must stay
@@ -43,6 +44,9 @@ GOOD = {
     "src layout import": "from pkg.tip import PAGE\n\n\ndef test_it():\n    assert '<title>' in PAGE\n",
     "playwright expect with fixtures": "from playwright.sync_api import Page, expect\n\n\ndef test_it(page: Page):\n    page.goto('x')\n    expect(page.get_by_test_id('total')).to_have_text('1150')\n",
     "assert inside a try that re-raises": "from src.tip import with_tip\n\n\ndef test_it():\n    try:\n        assert with_tip(1000, 15) == 1150\n    except AssertionError:\n        raise\n",
+    "a real check beside a leftover assert True": "from src.tip import with_tip\n\n\ndef test_it():\n    assert with_tip(1000, 15) == 1150\n    assert True\n",
+    "compares two different results": "from src.tip import with_tip\n\n\ndef test_it():\n    assert with_tip(1000, 15) == with_tip(1000, 15.0)\n",
+    "assert on a name": "from src.tip import with_tip\n\n\ndef test_it():\n    ok = with_tip(1000, 15) == 1150\n    assert ok\n",
 }
 
 BAD = {
@@ -52,6 +56,12 @@ BAD = {
     "no assertion at all": ("from src.tip import with_tip\n\n\ndef test_it():\n    if with_tip(999, 15) != 1149:\n        print('off')\n", "R2"),
     "swallowed even with fixtures": ("def test_it(client):\n    try:\n        assert client.get('/').status_code == 200\n    except AssertionError:\n        pass\n", "R2"),
     "exception swallowed": ("from src.tip import with_tip\n\n\ndef test_it():\n    try:\n        with_tip(1000, -5)\n    except Exception:\n        pass\n", "R2"),
+    "assert True": ("from src.tip import with_tip\n\n\ndef test_it():\n    with_tip(1000, 15)\n    assert True\n", "R2"),
+    "literal comparison": ("from src.tip import with_tip\n\n\ndef test_it():\n    with_tip(1000, 15)\n    assert 1150 == 1150\n", "R2"),
+    "a result compared with itself": ("from src.tip import with_tip\n\n\ndef test_it():\n    got = with_tip(1000, 15)\n    assert got == got\n", "R2"),
+    "truthy string": ("from src.tip import with_tip\n\n\ndef test_it():\n    with_tip(1000, 15)\n    assert 'tip added'\n", "R2"),
+    "assertTrue(True) on a case object": ("import unittest\n\nfrom src.tip import with_tip\n\n\ndef test_it():\n    with_tip(1000, 15)\n    unittest.TestCase().assertTrue(True)\n", "R2"),
+    "assert True even with fixtures": ("def test_it(client):\n    client.post('/tip')\n    assert True\n", "R2"),
 }
 
 
@@ -122,3 +132,75 @@ def test_a_misnamed_pinned_test_is_refused_at_freeze(app):
     frozen = app.freeze()
     assert frozen.returncode == 1, frozen.stdout[-3000:]
     assert "test_tip_rounds -> src/tip.py: R1" in frozen.stdout + frozen.stderr
+
+
+# --- D-339: a correction does not take away a test because it fails ---------------------------------
+
+TIP_TESTS = {
+    "test_tip_is_added": "def test_tip_is_added() -> None:\n    assert with_tip(1000, 15) == 1150\n",
+    "test_tip_rounds": "def test_tip_rounds() -> None:\n    assert with_tip(999, 15) == 1149\n",
+    "test_negative_refused": "def test_negative_refused() -> None:\n    with pytest.raises(ValueError):\n        with_tip(1000, -5)\n",
+}
+NAMES = tuple(TIP_TESTS)
+
+
+def stage_tip(app, keep):
+    """Stage the tip module with only the named tests (the rest are taken away)."""
+    head = ("import pytest\n\n" if "test_negative_refused" in keep else "") + "from src.tip import with_tip\n"
+    body = head + "".join("\n\n" + TIP_TESTS[n] for n in keep)
+    app.stage([TIP], {TIP: "Create src/tip.py: with_tip(total, percent) -> int, rounded half up; negative raises ValueError."}, "",
+              pins={f"tests/test_tip.py::{n}": TIP for n in keep}, tests={"test_tip.py": body},
+              criteria="- AC-1: WHEN a tip is given, the app SHALL add it.", prd="# PRD\n\n- AC-1: a tip is added.\n",
+              erd="# ERD\n\nOne module.\n", routes=[], schemas=[], errors=[], entry_points=["src.tip", "src.tip:with_tip"],
+              remove={"test_mapping": [f"tests/test_tip.py::{n}" for n in NAMES if n not in keep]})
+
+
+@pytest.fixture
+def stopped(app):
+    """A build that stopped: the coder never refuses a negative tip, so test_negative_refused fails."""
+    from lifecycle import new_file
+    stage_tip(app, NAMES)
+    assert app.freeze().returncode == 0
+    app.models.coder = {TIP: [new_file(TIP, TIP_CODE)] * 4}
+    app.models.em = [json.dumps({"verdict": "contract_or_test_wrong", "reason": "the negative-tip test is out of scope"})] * 4
+    assert app.build().returncode != 0, "the first build was meant to stop"
+    return app
+
+
+def test_a_correction_may_not_remove_a_failing_test(stopped):
+    stage_tip(stopped, ("test_tip_is_added", "test_tip_rounds"))
+    r = stopped.freeze(SWBP_REFREEZE_KIND="correction")
+    assert r.returncode == 1, r.stdout[-3000:]
+    assert "RETIRED FAILING TEST (D-339)" in r.stderr and "tests/test_tip.py::test_negative_refused" in r.stderr
+
+
+def test_a_stopped_build_is_a_correction_whatever_the_freeze_says(stopped):
+    stage_tip(stopped, ("test_tip_is_added", "test_tip_rounds"))
+    r = stopped.freeze()
+    assert r.returncode == 1 and "D-339" in r.stderr, r.stdout[-3000:]
+
+
+def test_retiring_a_passing_test_is_reported_not_refused(stopped):
+    stage_tip(stopped, ("test_tip_is_added", "test_negative_refused"))
+    r = stopped.freeze(SWBP_REFREEZE_KIND="correction")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert "retired test (passing now; reported, not blocked): tests/test_tip.py::test_tip_rounds" in r.stdout
+
+
+def test_the_operator_can_let_a_named_failing_test_go_and_it_is_recorded(stopped):
+    stage_tip(stopped, ("test_tip_is_added", "test_tip_rounds"))
+    r = stopped.freeze(SWBP_REFREEZE_KIND="correction", SWBP_RETIRE_FAILING_JUSTIFIED="tests/test_tip.py::test_negative_refused")
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    body = subprocess.run(["git", "-C", str(stopped.repo), "log", "-1", "--format=%B"], capture_output=True, text=True).stdout
+    assert "Swbp-Retired-Failing-Justified: tests/test_tip.py::test_negative_refused" in body
+
+
+def test_ordinary_retirement_after_success_is_not_judged(app):
+    from lifecycle import new_file
+    stage_tip(app, NAMES)
+    assert app.freeze().returncode == 0
+    app.models.coder = {TIP: [new_file(TIP, TIP_CODE.replace("    return", "    if percent < 0:\n        raise ValueError\n    return"))]}
+    assert app.build().returncode == 0
+    stage_tip(app, ("test_tip_is_added", "test_negative_refused"))
+    r = app.freeze()
+    assert r.returncode == 0 and "D-339" not in r.stdout + r.stderr, r.stdout[-3000:]
