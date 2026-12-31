@@ -111,6 +111,7 @@ print(reply)
 
 @pytest.mark.parametrize("scenario", ["omit", "scope", "repair"])
 def test_bounded_milestone(tmp_path, monkeypatch, scenario):
+    monkeypatch.setenv("SWBP_HIERARCHY_SCHEDULER", "em")
     monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
     builder = lifecycle.make_builder(tmp_path)
     (builder / "scripts/llm-call.sh").write_text(STUB)
@@ -407,6 +408,7 @@ def test_emptied_region_formats_as_insertion_point(tmp_path, monkeypatch, capsys
 
 @pytest.mark.parametrize("ceiling_hit", [False, True])
 def test_intermediate_group_resets_strikes_with_file_ceiling(tmp_path, monkeypatch, ceiling_hit):
+    monkeypatch.setenv("SWBP_HIERARCHY_SCHEDULER", "em")
     monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
     if ceiling_hit:
         monkeypatch.setenv("SWBP_HIERARCHY_MAX_RETRIES", "2")
@@ -495,3 +497,166 @@ def test_native_js_diagnostic_recovers_remote_declaration_and_cleanup():
     assert "Clear streamState.timer on completion." in brief
     assert "> 696: streamState.end();" in brief
     assert "> 725: clearInterval(tpsTimer);" in brief
+
+
+def test_deterministic_schedule_batches_v173_like_inventories():
+    # Replay the exact multi-region distribution from TestChat v173 (11/9, 3/3, 12/7).
+    specs = [
+        (
+            "src/static/threads.js",
+            "per-chat-thread-state",
+            [
+                ("tc_state", 1),
+                ("unsaved_check", 1),
+                ("reconcile_migrate", 2),
+                ("persist_rewind", 1),
+                ("render_live", 1),
+                ("delete_pair_guard", 1),
+                ("delete_thread_abort", 1),
+                ("create_thread_sync", 2),
+                ("switch_thread_sync", 1),
+            ],
+            9,
+        ),
+        (
+            "src/static/answers.js",
+            "per-chat-answer-guards",
+            [
+                ("choose_guard", 1),
+                ("show_waiting", 1),
+                ("open_menu_guard", 1),
+            ],
+            3,
+        ),
+        (
+            "src/static/app.js",
+            "per-chat-stream-lifecycle",
+            [
+                ("status_and_controls", 3),
+                ("stop_and_send_entry", 2),
+                ("stream_setup", 2),
+                ("fetch_signal", 1),
+                ("stream_finally", 1),
+                ("edit_guards", 2),
+                ("app_exports", 1),
+            ],
+            7,
+        ),
+    ]
+    total_groups = 0
+    for filename, chunk, region_counts, expected_groups in specs:
+        regions = {}
+        changes = []
+        line = 1
+        idx = 1
+        for region_name, count in region_counts:
+            regions[region_name] = [line, line + 9]
+            line += 15
+            for _ in range(count):
+                changes.append(
+                    dict(
+                        id=f"c{idx}",
+                        region=region_name,
+                        ac=[1],
+                        phase=1,
+                        after=[],
+                        instruction=f"Update {region_name} item {idx}.",
+                    )
+                )
+                idx += 1
+        packet = dict(
+            file=filename,
+            chunk=chunk,
+            sha256=h.digest(b"dummy"),
+            regions=regions,
+            ac=[1],
+            changes=changes,
+        )
+        reply = h.deterministic_schedule(packet)
+        compiled = h.compile_groups(packet, reply)
+        assert len(compiled) == expected_groups
+        by_id = {c["id"]: c["region"] for c in changes}
+        for group in reply["groups"]:
+            assert len({by_id[cid] for cid in group}) == 1
+        total_groups += len(compiled)
+    assert total_groups == 19
+
+
+def test_deterministic_schedule_respects_dependencies_phases_and_budget():
+    packet = dict(
+        file=FILE,
+        chunk="constraints",
+        sha256=h.digest(SOURCE.encode()),
+        regions={"first": [1, 1], "second": [2, 2]},
+        ac=[1],
+        changes=[
+            dict(id="c1", region="first", ac=[1], phase=1, after=[], instruction="A" * 1200),
+            dict(id="c2", region="first", ac=[1], phase=1, after=[], instruction="B" * 1300),
+            dict(id="c3", region="first", ac=[1], phase=1, after=["c1"], instruction="C"),
+            dict(id="c4", region="second", ac=[1], phase=2, after=["c3"], instruction="D"),
+        ],
+    )
+    reply = h.deterministic_schedule(packet)
+    # c1 and c2 exceed BODY_LIMIT together; c3 waits for c1; c4 waits for phase 2 & c3.
+    assert reply["groups"] == [["c1"], ["c2", "c3"], ["c4"]]
+    compiled = h.compile_groups(packet, reply)
+    assert len(compiled) == 3
+
+
+def test_deterministic_default_skips_em_in_launcher(tmp_path, monkeypatch):
+    monkeypatch.delenv("SWBP_HIERARCHY_SCHEDULER", raising=False)
+    monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
+    builder = lifecycle.make_builder(tmp_path)
+    (builder / "scripts/llm-call.sh").write_text(STUB)
+    lifecycle.commit_all(builder, "scripted model replies")
+    app = lifecycle.App(tmp_path / "run", builder).create()
+    curl = app.root / "bin/curl"
+    curl.write_text("#!/bin/sh\nexit 0\n")
+    curl.chmod(0o755)
+    (app.repo / "src").mkdir()
+    (app.repo / FILE).write_text(SOURCE)
+    lifecycle.commit_all(app.repo, "baseline")
+    monkeypatch.chdir(app.repo)
+    criteria = "- AC-1: WHEN values are read, the app SHALL return ten and twenty."
+    app.stage(
+        [FILE],
+        {},
+        pins={"tests/test_numbers.py::test_numbers": FILE},
+        tests={
+            "test_numbers.py": "from src.main import FIRST, SECOND\n\n\ndef test_numbers():\n    assert (FIRST, SECOND) == (10, 20)\n"
+        },
+        criteria=criteria,
+        prd="# PRD\n\n" + criteria + "\n",
+        erd="# ERD\n\nTwo integer constants.\n",
+        entry_points=["src.main:FIRST", "src.main:SECOND"],
+        routes=[],
+        schemas=[],
+        errors=[],
+    )
+    packet = dict(
+        file=FILE,
+        chunk="numbers",
+        sha256=h.digest(SOURCE.encode()),
+        regions={"both": [1, 2]},
+        ac=[1],
+        changes=[
+            dict(id="a", region="both", ac=[1], phase=1, after=[], instruction="Set FIRST to 10."),
+            dict(id="b", region="both", ac=[1], phase=1, after=[], instruction="Set SECOND to 20."),
+        ],
+    )
+    delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    delta.write_text(
+        delta.read_text().split("## Coder briefs")[0] + h.render([packet])
+    )
+    # Only 1 coder call is expected (0 EM calls); both same-region changes batch together.
+    replies = [
+        ("coder", lifecycle.edit("FIRST = 1\nSECOND = 2", "FIRST = 10\nSECOND = 20")),
+    ]
+    (app.root / "replies").write_text(json.dumps(replies))
+    assert app.freeze().returncode == 0
+    result = app.build()
+    assert result.returncode == 0, result.stdout[-3500:] + result.stderr[-2000:]
+    assert Path(FILE).read_text() == "FIRST = 10\nSECOND = 20\n"
+    prompt0 = (app.root / "request-0").read_text()
+    assert "Set FIRST to 10." in prompt0 and "Set SECOND to 20." in prompt0
+    assert not (app.root / "request-1").exists()

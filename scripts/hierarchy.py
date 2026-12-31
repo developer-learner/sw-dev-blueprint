@@ -195,6 +195,37 @@ def save(path, data):
     tmp.replace(path)
 
 
+def deterministic_schedule(packet):
+    """Group compatible same-phase, same-region changes in topological order within budget."""
+    validate(packet)
+    items = {c["id"]: c for c in packet["changes"]}
+    remaining = [c["id"] for c in packet["changes"]]
+    done = set()
+    budget = BODY_LIMIT - len(header(packet))
+    groups = []
+    while remaining:
+        ready = [cid for cid in remaining if set(items[cid]["after"]) <= done]
+        require(ready, "cyclic or unsatisfiable dependencies")
+        min_phase = min(items[cid]["phase"] for cid in ready)
+        seed = next(cid for cid in ready if items[cid]["phase"] == min_phase)
+        target_region = items[seed]["region"]
+        group = []
+        used = 0
+        for cid in ready:
+            item = items[cid]
+            if item["phase"] != min_phase or item["region"] != target_region:
+                continue
+            added = len(item["instruction"]) + (1 if group else 0)
+            if used + added <= budget:
+                group.append(cid)
+                used += added
+        groups.append(group)
+        done.update(group)
+        grouped = set(group)
+        remaining = [cid for cid in remaining if cid not in grouped]
+    return {"groups": groups}
+
+
 def schedule(packet, base, timeout):
     request = {**packet, "instruction_budget": BODY_LIMIT - len(header(packet))}
     prompt = base.with_suffix(".prompt")
@@ -230,6 +261,8 @@ def schedule(packet, base, timeout):
 
 
 def prepare(delta, plan, version, timeout):
+    mode = os.environ.get("SWBP_HIERARCHY_SCHEDULER", "deterministic").strip().lower()
+    require(mode in ("deterministic", "em"), f"unknown scheduler mode {mode!r}")
     packets = {}
     for line in delta.splitlines():
         if line.startswith(MARK + " {"):
@@ -264,12 +297,17 @@ def prepare(delta, plan, version, timeout):
         if path.exists():
             continue
         base = archive / task["id"]
-        require(
-            not base.with_suffix(".raw").exists(),
-            f"prior EM call needs review at {base}",
-        )
-        reply = schedule(packet, base, timeout)
+        if mode == "em":
+            require(
+                not base.with_suffix(".raw").exists(),
+                f"prior EM call needs review at {base}",
+            )
+            reply = schedule(packet, base, timeout)
+        else:
+            reply = deterministic_schedule(packet)
         groups = compile_groups(packet, reply)
+        if mode == "deterministic":
+            base.with_suffix(".json").write_text(encode(reply))
         save(
             path,
             dict(
@@ -280,7 +318,7 @@ def prepare(delta, plan, version, timeout):
                 regions=packet["regions"],
             ),
         )
-        print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups")
+        print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups ({mode})")
 
 
 def repair_bounds(before, after, regions):

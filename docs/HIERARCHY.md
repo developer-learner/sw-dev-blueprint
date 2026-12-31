@@ -62,11 +62,13 @@ Example for a file with two constants on separate lines
 
 ## Execution and review
 
-Blueprint validates every packet and asks the EM for ordered ID groups
-per file before coding. Each change must appear once. Only independent
-items in the same region and phase may share a group. Invalid responses
-stop the run before coding. Inspect `.em-archive/hierarchy-<version>/`
-for the prompt, reply, log and model metadata.
+Blueprint validates every packet and deterministically groups compatible
+independent items in the same region and phase in topological order
+before coding (set `SWBP_HIERARCHY_SCHEDULER=em` to opt into experimental
+LLM EM grouping). Each change appears once and is validated by the same
+invariants in both modes. Inspect `.em-archive/hierarchy-<version>/` for
+the generated schedule (and prompt, reply, log, and model metadata in
+`em` mode).
 
 Each coder call gets the current file and its own instructions. Groups
 run serially. Blueprint checks the edited region, shifts remaining line

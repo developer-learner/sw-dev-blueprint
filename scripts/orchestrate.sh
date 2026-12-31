@@ -3282,8 +3282,10 @@ if grep -q '^SWBP-HIERARCHY-V1 ' "$APPROVED/ERD-DELTA.md" 2>/dev/null; then
 fi
 ensure_plan
 if [ -n "$HIERARCHY" ]; then
-  check_budget "bounded EM"
-  em_smoke_probe
+  if [ "${SWBP_HIERARCHY_SCHEDULER:-deterministic}" = "em" ]; then
+    check_budget "bounded EM"
+    em_smoke_probe
+  fi
   python3 "$PLANE_DIR/scripts/validate-plan.py" --validated |
     python3 "$HIERARCHY" prepare "$APPROVED/ERD-DELTA.md" "$FROZEN_V" "$AGENT_TIMEOUT" 9>&- 200>&- \
       || die "hierarchy planning failed — review frozen inventory and .em-archive/hierarchy-$FROZEN_V"
