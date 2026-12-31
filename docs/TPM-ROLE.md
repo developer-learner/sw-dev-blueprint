@@ -50,6 +50,12 @@ authority (including unchanged EM/Coder recovery):
    tests, and prepared handoff (`brief.json` plus Blueprint files) within your
    existing role restrictions, then submit the milestone via
    `python3 -m manager build <app> <folder> [--agreed] [--fast]`.
+   `brief.json` carries `"owner": {"request": ..., "clarifications": [...],
+   "approved_designs": [...]}`: the CEO's own words, copied as they were said
+   and never reworded, later answers that changed the ask, and each approved
+   design by its path under `prototype/` in the folder. Night Manager refuses a
+   handoff without it, and compares your work with those words in one advisory
+   check whose findings go to the CEO; it changes nothing you wrote.
 2. **Retrieve & interpret:** Use `python3 -m manager wait <id>`,
    `status <id>`, or `pending` to retrieve the outcome, evidence, and delivery
    revision, and interpret the result within your role boundaries.
