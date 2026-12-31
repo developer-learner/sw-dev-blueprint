@@ -45,7 +45,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-FREEZE_ONLY = ("tests/", "scripts/.approved/")
+FREEZE_ONLY = ("tests/", "scripts/.approved/", ".swbp-release.json")
 ADAPTATIONS = frozenset({
     ".swbp",
     ".gate-paths",

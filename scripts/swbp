@@ -22,6 +22,10 @@ die() { echo "swbp: $*" >&2; exit 1; }
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
   echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence report" >&2
+  echo "       bump-release [--dry-run] [--to V] [--json]  (deterministic automated release numbering, 0 LLM calls)" >&2
+  echo "       release-check [--require-origin-main] [--deploy-dir DIR] [--json]  (shared fail-closed release eligibility gate)" >&2
+  echo "       approve-release --approved-by NAME --words TEXT [--json] (HMAC-signed commit-bound CEO release authorization)" >&2
+  echo "       deploy [--dry-run] [--skip-push] [--json]               (guarded release publish + production deploy)" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
@@ -42,7 +46,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report|bump-release|release-check|approve-release|deploy) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -66,7 +70,7 @@ top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null || true)"
 # D-258: hold this worktree's writer lock through exec, including cancellation.
 # The durable lock is the refreeze commit, then the runtime checkpoint.
 case "$CMD" in
-  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report)
+  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report|bump-release|deploy)
     exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
     python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
       || die "another milestone command is active in this worktree" ;;
@@ -145,6 +149,9 @@ case "$CMD" in
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   exception) SCRIPT="$ROOT/scripts/role_exceptions.py" ;;
   adherence|report) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
+  bump-release) SCRIPT="$ROOT/scripts/release_version.py" ;;
+  release-check|approve-release) SCRIPT="$ROOT/scripts/release_eligibility.py" ;;
+  deploy) SCRIPT="$ROOT/scripts/release_deploy.py" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
 esac
 [ -f "$SCRIPT" ] || die "$CMD not available at builder ref $SHA"
@@ -163,7 +170,7 @@ if [ "$CMD" = readiness ]; then
   export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
   exec python3 "$SCRIPT" show "$@"
 fi
-if [ "$CMD" = iphone-check ]; then
+if [ "$CMD" = iphone-check ] || [ "$CMD" = release-check ]; then
   cd "$APP"
   export SWBP_PLANE_SHA="$SHA"
   exec python3 "$SCRIPT" "$@"
@@ -239,8 +246,12 @@ case "$CMD" in
     source "$ROOT/scripts/git-provenance.sh"
     GIT_LITERAL_PATHSPECS=1 swbp_commit pipeline "[restore] rejected $1 to pre-task source" "$file"
     exit $? ;;
-  guard|adherence)
+  guard|adherence|deploy)
     exec python3 "$SCRIPT" "$@" ;;
+  bump-release)
+    exec python3 "$SCRIPT" --root "$APP" bump "$@" ;;
+  approve-release)
+    exec python3 "$SCRIPT" approve --root "$APP" "$@" ;;
   exception)
     [ -z "$(git status --porcelain -- .pipeline-exceptions.jsonl)" ] \
       || die "commit or restore .pipeline-exceptions.jsonl first"

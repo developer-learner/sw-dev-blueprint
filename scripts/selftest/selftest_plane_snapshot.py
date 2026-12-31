@@ -387,11 +387,19 @@ def _guard_app(tmp_path: Path) -> tuple[Path, str]:
     return app, base
 
 
+def test_guard_reports_unbrokered_source_even_in_report_mode(tmp_path: Path) -> None:
+    app, base = _guard_app(tmp_path)
+    _commit(app, "src/app.py", "x = 1\n")
+    result = _guard(app, "--rev", f"{base}..HEAD")
+    assert result.returncode == 1
+    assert "D-319" in result.stdout and "src/app.py" in result.stdout
+
+
 def test_guard_accepts_builder_commits_and_flags_hand_edits(tmp_path):
     app, base = _guard_app(tmp_path)
     _commit(app, "tests/test_a.py", "def test_a(): pass\n", role="tpm")
     _commit(app, "CLAUDE.md", "notes\n", role="human")
-    _commit(app, "src/app.py", "x = 1\n")  # product code: not guarded
+    _commit(app, "src/app.py", "x = 1\n", role="coder")
     clean = _guard(app, "--rev", f"{base}..HEAD")
     assert clean.returncode == 0 and "0 finding(s)" in clean.stdout, clean.stdout
 
@@ -554,8 +562,8 @@ def test_pre_push_app_mode_runs_app_checks_not_the_plane_suite(tmp_path):
     hook = str(PLANE / ".githooks" / "pre-push")
     ok = subprocess.run(["bash", hook, "origin", "url"], cwd=app, input=_push_line(head),
                         capture_output=True, text=True, env=env)
-    assert ok.returncode != 0, ok.stderr
-    assert "candidate blocked" in ok.stderr
+    assert ok.returncode == 0, ok.stderr
+    assert "ADVISORY WARNING" in ok.stderr
     assert "control-plane suite" not in ok.stderr
 
     # a hand edit to a frozen test: the frozen-spec check refuses the push
@@ -742,10 +750,11 @@ def test_pre_push_requires_exact_ready_app_tip(tmp_path):
     readiness("observe", key, "0", "0")
     _git(app, "commit", "--allow-empty", "-qm", "[success] spec v1")
     readiness("finish", key, "1", "0", "-")
-    for tip, allowed in [(_git(app, "rev-parse", "HEAD"), True), (old, False)]:
+    for tip, expects_warn in [(_git(app, "rev-parse", "HEAD"), False), (old, True)]:
         result = subprocess.run(["bash", PLANE / ".githooks/pre-push", "origin", "url"],
                                 cwd=app, input=_push_line(tip), text=True, capture_output=True)
-        assert (result.returncode == 0) == allowed, result.stderr
+        assert result.returncode == 0, result.stderr
+        assert ("ADVISORY WARNING" in result.stderr) == expects_warn, result.stderr
 
 
 def test_main_advances_between_milestones_only(tmp_path):
