@@ -95,12 +95,42 @@ cleanup() {
 trap cleanup EXIT
 
 # has_python_source <dir>: true when <dir> holds, at any depth, a .py or .pyi
-# file that mypy would collect. Mirrors mypy's own directory walk: it skips
-# directories and files whose names start with a dot, and directories named
-# __pycache__, site-packages or node_modules; it follows links to files.
+# file that mypy would collect, or when discovery fails (fail-closed fallback
+# so the caller runs mypy instead of silently skipping it). Mirrors mypy's own
+# directory walk: it skips entries whose names start with a dot and directories
+# named __pycache__, site-packages or node_modules, and follows symlinks to
+# files and directories (guarding against directory symlink cycles).
 has_python_source() {
-  [ -n "$(find "$1" \( -type d \( -name '.?*' -o -name __pycache__ -o -name site-packages -o -name node_modules \) ! -path "$1" -prune \) \
-           -o \( -type f -o -type l \) \( -name '*.py' -o -name '*.pyi' \) ! -name '.*' -print 2>/dev/null | head -n 1)" ]
+  local rc=0
+  python3 - "$1" <<'PY' 2>/dev/null || rc=$?
+import os, stat, sys
+
+SKIP = {"__pycache__", "site-packages", "node_modules"}
+
+def walk(path, ancestors):
+    st = os.stat(path)
+    key = (st.st_dev, st.st_ino)
+    if key in ancestors:
+        return False
+    ancestors = ancestors | {key}
+    for name in os.listdir(path):
+        if name in SKIP or name.startswith("."):
+            continue
+        sub = os.path.join(path, name)
+        try:
+            sub_st = os.stat(sub)
+        except OSError:
+            sub_st = None
+        if sub_st is not None and stat.S_ISDIR(sub_st.st_mode):
+            if walk(sub, ancestors):
+                return True
+        elif name.endswith((".py", ".pyi")):
+            return True
+    return False
+
+sys.exit(0 if walk(sys.argv[1], frozenset()) else 3)
+PY
+  [ "$rc" -ne 3 ]
 }
 
 echo "release-gate: push updates $PROTECTED_REF at $PUSH_SHA — verifying that exact commit before publication..." >&2

@@ -53,9 +53,14 @@ def _bin(root, mypy):
     b.mkdir()
     (b / "ruff").write_text("#!/bin/sh\nexit 0\n")
     if mypy == "stub":
+        py = shutil.which("python3") or "python3"
         (b / "mypy").write_text(
             "#!/bin/sh\necho called >> \"$MYPY_LOG\"\n"
-            "if grep -Rq 'str(' src --include='*.py'; then echo 'src/x.py: error: Incompatible return value'; exit 1; fi\n"
+            f"if {py} -c \"import os, sys; sys.exit(0 if any('str(' in open(os.path.join(r, f)).read() "
+            "for r, _, fs in os.walk('src', followlinks=True) for f in fs if f.endswith('.py') "
+            "and os.path.isfile(os.path.join(r, f))) else 1)\"; then\n"
+            "  echo 'src/x.py: error: Incompatible return value'; exit 1\n"
+            "fi\n"
             "echo 'Success: no issues found'\n")
     elif mypy == "real":
         (b / "mypy").symlink_to(REAL_MYPY)
@@ -150,21 +155,167 @@ def test_real_mypy_refuses_a_genuine_type_error_at_any_depth(tmp_path, files):
     assert "Incompatible return value type" in err
 
 
+def _run_tree(tmp_path, tree, mypy, extra_bin=None):
+    fn, block = _static_block()
+    b = _bin(tmp_path, mypy)
+    if extra_bin:
+        for name, content in extra_bin.items():
+            p = b / name
+            p.write_text(content)
+            p.chmod(0o755)
+    log = tmp_path / "mypy.log"
+    system = [d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "mypy").exists()]
+    env = {**os.environ, "PATH": os.pathsep.join([str(b), *system]), "MYPY_LOG": str(log),
+           "MYPY_CACHE_DIR": str(tmp_path / "cache")}
+    script = "\n".join(["set -u", fn, f"TMPTREE={str(tree)!r}", "PUSH_REPO=/nonexistent", "app_ok=1",
+                        block, 'echo "APP_OK=$app_ok"'])
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    calls = len(log.read_text().split()) if log.exists() else 0
+    return r.stdout.strip().endswith("APP_OK=1"), calls, r.stderr
+
+
 def test_a_linked_python_file_counts(tmp_path):
     """mypy follows a link to a .py file, so the hook must count it too."""
     shared = tmp_path / "shared"
     shared.mkdir()
     (shared / "calc.py").write_text(BAD)
-    tree = tmp_path / "tree"
-    (tree / "src").mkdir(parents=True)
-    (tree / "src" / "app.js").write_text(JS)
+    tree = _tree(tmp_path, JS_ONLY)
     (tree / "src" / "calc.py").symlink_to(shared / "calc.py")
-    fn, block = _static_block()
-    b = _bin(tmp_path, "stub")
-    log = tmp_path / "mypy.log"
-    env = {**os.environ, "PATH": os.pathsep.join([str(b), *os.environ["PATH"].split(os.pathsep)]),
-           "MYPY_LOG": str(log)}
-    script = "\n".join(["set -u", fn, f"TMPTREE={str(tree)!r}", "PUSH_REPO=/nonexistent", "app_ok=1",
-                        block, 'echo "APP_OK=$app_ok"'])
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
-    assert log.exists() and r.stdout.strip().endswith("APP_OK=0"), r.stderr
+    ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    assert not ok and calls == 1, err
+
+
+# --- failed Python source discovery falls back to running mypy --------------
+
+def test_failed_discovery_command_falls_back_to_running_mypy(tmp_path):
+    tree = _tree(tmp_path, JS_ONLY)
+    ok, calls, err = _run_tree(
+        tmp_path, tree, "stub",
+        extra_bin={"python3": "#!/bin/sh\nexit 1\n"},
+    )
+    assert ok and calls == 1, err
+    assert "mypy skipped" not in err
+
+
+def test_unreadable_subdir_falls_back_to_running_mypy(tmp_path):
+    tree = _tree(tmp_path, JS_ONLY)
+    locked = tree / "src" / "locked"
+    locked.mkdir()
+    (locked / "calc.py").write_text(BAD)
+    locked.chmod(0o000)
+    try:
+        if os.geteuid() == 0:
+            pytest.skip("root can read chmod 000 directories")
+        ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    finally:
+        locked.chmod(0o755)
+    assert calls == 1, err
+    assert "mypy skipped" not in err
+
+
+# --- symlinked directory behaviour (stub + verified against real mypy) ------
+
+def test_symlinked_directory_with_python_runs_mypy(tmp_path):
+    shared = tmp_path / "shared" / "sub"
+    shared.mkdir(parents=True)
+    (shared / "calc.py").write_text(BAD)
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "linked").symlink_to(tmp_path / "shared")
+    ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    assert calls == 1, err
+    assert "mypy skipped" not in err
+
+
+@needs_mypy
+def test_real_mypy_follows_symlinked_directory_and_refuses_type_error(tmp_path):
+    shared = tmp_path / "shared" / "sub"
+    shared.mkdir(parents=True)
+    (shared / "calc.py").write_text(BAD)
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "linked").symlink_to(tmp_path / "shared")
+    ok, _, err = _run_tree(tmp_path, tree, "real")
+    assert not ok, err
+    assert "Incompatible return value type" in err
+
+
+@pytest.mark.parametrize("link_name", [".hidden", "node_modules", "__pycache__", "site-packages"])
+def test_excluded_symlinked_directory_names_are_skipped(tmp_path, link_name):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "calc.py").write_text(BAD)
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / link_name).symlink_to(shared)
+    ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    assert ok and calls == 0, err
+    assert "mypy skipped" in err
+
+
+@needs_mypy
+@pytest.mark.parametrize("link_name", [".hidden", "node_modules"])
+def test_real_mypy_matches_skipping_excluded_symlinked_directory_names(tmp_path, link_name):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "calc.py").write_text(BAD)
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / link_name).symlink_to(shared)
+    ok, _, err = _run_tree(tmp_path, tree, "real")
+    assert ok, err
+    assert "There are no .py[i] files" not in err
+
+
+@needs_mypy
+@pytest.mark.parametrize("target_name", ["node_modules", ".secret"])
+def test_real_mypy_follows_normal_symlink_pointing_to_excluded_target_name(tmp_path, target_name):
+    shared = tmp_path / target_name
+    shared.mkdir()
+    (shared / "calc.py").write_text(BAD)
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "linked").symlink_to(shared)
+    ok, _, err = _run_tree(tmp_path, tree, "real")
+    assert not ok, err
+    assert "Incompatible return value type" in err
+
+
+def test_symlinked_directory_cycle_without_python_skips_mypy_cleanly(tmp_path):
+    tree = _tree(tmp_path, JS_ONLY)
+    a = tree / "src" / "a"
+    a.mkdir()
+    (a / "loop").symlink_to(a)
+    ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    assert ok and calls == 0, err
+    assert "mypy skipped" in err
+
+
+@needs_mypy
+def test_real_mypy_symlinked_directory_cycle_without_python_passes(tmp_path):
+    tree = _tree(tmp_path, JS_ONLY)
+    a = tree / "src" / "a"
+    a.mkdir()
+    (a / "loop").symlink_to(a)
+    ok, _, err = _run_tree(tmp_path, tree, "real")
+    assert ok, err
+    assert "There are no .py[i] files" not in err
+
+
+def test_broken_non_python_symlink_is_skipped_and_broken_py_symlink_runs_mypy(tmp_path):
+    tree1 = _tree(tmp_path / "c1", JS_ONLY)
+    (tree1 / "src" / "broken_dir").symlink_to(tmp_path / "missing_dir")
+    ok1, calls1, err1 = _run_tree(tmp_path / "c1", tree1, "stub")
+    assert ok1 and calls1 == 0, err1
+
+    tree2 = _tree(tmp_path / "c2", JS_ONLY)
+    (tree2 / "src" / "broken.py").symlink_to(tmp_path / "missing.py")
+    ok2, calls2, err2 = _run_tree(tmp_path / "c2", tree2, "stub")
+    assert calls2 == 1, err2
+    assert "mypy skipped" not in err2
+
+
+def test_symlink_named_py_pointing_to_empty_directory_is_skipped(tmp_path):
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "calc.py").symlink_to(empty_dir)
+    ok, calls, err = _run_tree(tmp_path, tree, "stub")
+    assert ok and calls == 0, err
+
