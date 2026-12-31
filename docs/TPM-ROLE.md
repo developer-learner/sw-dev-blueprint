@@ -658,10 +658,11 @@ spec question for the CEO, not something a weaker tier should resolve.
   ask for artifacts (test reports, `git log`, gate output), not summaries.
   Confidence carries no signal about truth.
 - **Reports reconcile against the tree.** Scope any review with
-  `git log <last-reviewed-ref>..HEAD`; the review marker is
-  `docs/.pm-last-review`, advanced only for commits actually verified. A
-  report that disagrees with the repository is a defect regardless of how
-  good the underlying work was.
+  `git log <base>..HEAD`, where the base is the commit the reviewed work
+  started from, and ask why that base: the range must cover all of the work
+  under review, never a later start that leaves some out (D-337). A report
+  that disagrees with the repository is a defect regardless of how good the
+  underlying work was.
 - **The mechanical layer carries the routine checks now** — lane gates,
   hash-pinned artifacts, schema validation, sandbox mounts. Do not re-derive
   what a gate already proves; spend your judgment where no gate exists: is

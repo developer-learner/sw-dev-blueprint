@@ -21,6 +21,16 @@
 
 ## Decisions
 
+## D-337 — 2026-12-31 — Reports are scoped by an explicit range that covers all of the reported work
+
+**Decision:** CLAUDE.md's Reporting section and Operating Rule 1, and TPM-ROLE's "Reports reconcile against the tree", no longer scope a report from `docs/.pm-last-review`. A report states an explicit Git range, `<base>..HEAD`, and why that base. By default the base is the commit the work started from (the pre-work base commit through HEAD, such as the merge base with main or the last `[success]` before the milestone). The range must cover every commit of the reported work: a later or narrower range that leaves relevant work out is not allowed. Every claim is still reconciled against the repository. The marker file stays, untouched, as a historical record.
+
+**Alternatives considered:** (a) Keeping the marker as the scope: it was last advanced on 2026-08-01 and was 655 commits behind on 2026-12-30, so every report read from it covered months of unrelated history. (b) Letting the reporter pick any range: rejected by the CEO, because a convenient range can hide work.
+
+**Reason:** CEO decision 2026-12-31 after audit C8. Supersedes D-19's use of the marker for scoping; D-19's rule that no agent writes the marker, and that the PM's source-side reconciliation stays, still holds.
+
+**Do not suggest:** scoping a report from a range chosen to exclude part of the work; writing, advancing or deleting `docs/.pm-last-review`; dropping the reconciliation against repository evidence.
+
 ## D-336 — 2026-12-30 — Retire the D-80 debt warning, correct stale role text, and reuse fixed git reads inside a finish step
 
 **Decision:**
