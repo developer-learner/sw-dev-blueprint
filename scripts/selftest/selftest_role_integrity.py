@@ -1307,6 +1307,16 @@ def test_a_report_against_a_mere_suspicion_is_not_called_false(past):
     assert row["false"] == [] and row["unclear"] and published(past).returncode == 0
 
 
+def test_a_milestone_without_a_closing_report_is_shown_as_not_checked(past):
+    """No closing report kept: the release says so rather than passing in silence."""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    told(past, LATE)
+    done = published(past)
+    assert done.returncode == 0 and "NOT CHECKED: no closing report was kept" in done.stdout
+
+
 @pytest.mark.parametrize("mine", [True, False])
 def test_the_report_the_build_saved_counts_for_its_own_milestone_only(settled, mine):
     sha = git(settled.root, "log", "-1", "--format=%H", "--grep=^.success. spec v2").strip()
