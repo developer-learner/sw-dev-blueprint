@@ -415,3 +415,16 @@ def test_an_owned_view_is_replaced_and_its_neighbours_kept(app, tmp_path):
     assert (state / "other" / "keep.txt").read_text() == "keep\n"
     assert (state / "phase").read_text() == "task\n"
     assert sorted(p.name for p in state.iterdir()) == ["other", "phase", "schedule-view"]
+
+
+def test_details_refuses_a_link_to_a_real_view(app, tmp_path):
+    """Even a link to a folder this tool wrote is refused: the link is not the
+    folder it owns, and clearing through it would empty the target."""
+    real = tmp_path / "real" / "schedule-view"
+    write_plan(app, plan())
+    assert vp(app, "--schedule", "--details", str(real)).returncode == 0
+    (tmp_path / "state").mkdir()
+    link = tmp_path / "state" / "schedule-view"
+    link.symlink_to(real, target_is_directory=True)
+    _refused(app, link, tmp_path)
+    assert link.is_symlink() and (real / "T1.brief").is_file()
