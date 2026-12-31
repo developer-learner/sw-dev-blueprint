@@ -152,12 +152,38 @@ class Audit:
                     self.add("approved" if yes else "confirmed", "D-319", "roles",
                              f"code written outside the coder, by {commit['role']}: {', '.join(mine)}",
                              commit["sha"], "direct", tuple(mine))
+        # Verify any automated-versioning commits inside this milestone: only strictly
+        # verified configured-field bumps are exempt from coder ownership.
+        auto_out = self.git(
+            "log", "--no-merges",
+            "--format=%h%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
+            "%(trailers:key=Swbp-Operation,valueonly,separator=%x2c)",
+            *metrics.with_freeze(self.root, self.own, self.start), "--", *self.lanes,
+        )
+        auto_verified: list[dict[str, str]] = []
+        for line in auto_out.splitlines():
+            if not line.strip():
+                continue
+            sha, role_, op_ = line.split("\x1f")
+            if op_.strip().lower() == "automated-versioning" or self.git("log", "-1", "--format=%s", sha).startswith("[release-version]"):
+                import release_version
+                ok, reason = release_version.verify_commit(self.root, sha)
+                if ok:
+                    auto_verified.append({"sha": sha, "detail": reason})
+                else:
+                    files = self.git("show", "--name-only", "--format=", sha, "--", *self.lanes).split()
+                    if files:
+                        self.add("confirmed", "D-319", "roles",
+                                 f"automated-versioning violation ({reason}): {', '.join(files)}",
+                                 sha, "direct", tuple(files))
+        if auto_verified:
+            self.facts["automated_versioning"] = auto_verified
         out = self.git("log", "--no-merges", "--format=%h%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f%s",
-                       *self.revs, "--", "tests", APPROVED)
+                       *self.revs, "--", "tests", APPROVED, ".swbp-release.json")
         for line in out.splitlines():
             sha, role, subject = line.split("\x1f")
             if role.strip().lower() not in ("tpm", "pipeline") and not subject.startswith("[refreeze"):
-                files = self.git("show", "--name-only", "--format=", sha, "--", "tests", APPROVED).split()
+                files = self.git("show", "--name-only", "--format=", sha, "--", "tests", APPROVED, ".swbp-release.json").split()
                 yes = all(self.allowed("method", f) for f in files)
                 self.add("approved" if yes else "confirmed", "D-40", "frozen",
                          f"frozen tests or spec changed outside a freeze: {subject[:80]}", sha, "frozen", tuple(files))
@@ -703,6 +729,50 @@ def release(root: Path, spec: str) -> int:
         stops += [f"{where}: {point}" for point in open_points]
         if not open_points:
             print(f"adherence: {where}" + (", accepted by the CEO" if said["rules"] == "broken" else ""))
+    # Verify any commits in `spec` outside audited milestones that touch build lanes
+    # (for example, post-milestone automated-versioning bumps or unauthorized direct edits).
+    covered_commits: set[str] = set()
+    for _, _, audit in audits:
+        covered_commits.update(
+            audit.git("rev-list", *metrics.with_freeze(root, audit.own, audit.start)).split()
+        )
+    lanes_at_tip = metrics.build_paths(root, tip)
+    if lanes_at_tip:
+        standalone_out = authorship.git(
+            root, "log", "--no-merges",
+            "--format=%H%x1f%s%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
+            "%(trailers:key=Swbp-Operation,valueonly,separator=%x2c)",
+            spec, "--", *lanes_at_tip,
+        )
+        squashed_specs = alone | beside_
+        for line in standalone_out.splitlines():
+            if not line.strip():
+                continue
+            sha, subject, role_, op_ = line.split("\x1f")
+            if sha in covered_commits:
+                continue
+            role_l = role_.strip().lower()
+            op_l = op_.strip().lower()
+            if op_l == "automated-versioning" or subject.startswith("[release-version]"):
+                import release_version
+                ok, reason = release_version.verify_commit(root, sha)
+                if not ok:
+                    files = authorship.git(root, "show", "--name-only", "--format=", sha, "--", *lanes_at_tip).split()
+                    stops.append(f"post-milestone automated-versioning violation ({reason}): {', '.join(files)} (D-319, {sha[:9]})")
+                continue
+            if role_l in ("coder", "pipeline"):
+                continue
+            # Squash-merged milestones are already audited above via their recorded verdicts.
+            if squashed_specs:
+                all_changed = set(authorship.git(root, "show", "--name-only", "--format=", sha).split())
+                if role_exceptions.LEDGER.as_posix() in all_changed or role_exceptions.VERDICTS.as_posix() in all_changed:
+                    continue
+            files = authorship.git(root, "show", "--name-only", "--format=", sha, "--", *lanes_at_tip).split()
+            if files and not role_exceptions.yes_to(told, "direct-change", files):
+                stops.append(
+                    f"post-milestone direct source edit outside coder, by {role_.strip() or 'not recorded'}: "
+                    f"{', '.join(files)} (D-319, {sha[:9]})"
+                )
     if any("closing report" in text_ for text_ in stops):
         print("adherence: if none fits this milestone, scripts/swbp report --app <app> [-- vN] writes and records it. If one was not true, "
               "tell the CEO what was wrong and record what is true: scripts/swbp report --app <app> -- <file> [vN]. No approval stands in for it")

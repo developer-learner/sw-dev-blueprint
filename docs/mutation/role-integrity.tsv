@@ -70,7 +70,7 @@ scripts/role_exceptions.py	    for at in [rev, *git(root, "log", "--full-history
 scripts/completion-ledger.py	{"tasks": records, "closing_report": "required"}	{"tasks": records}	a new milestone does not say that it needs a report
 scripts/orchestrate.sh	      git add .pipeline-reports.json	      :	the build leaves its report out of the commit
 scripts/role_exceptions.py	    return sorted(min(apart, key=len))	    return sorted(set.intersection(*map(set, apart)))	a spec put together from whole files of both sides passes
-scripts/role_exceptions.py	"tests", VERSION.parent.as_posix()).split("\0") if n] for side in parents]	"tests", VERSION.parent.as_posix()).split("\0") if n and "DELTA" not in n] for side in parents]	the scope file of another freeze passes in a merge
+scripts/role_exceptions.py	"tests", VERSION.parent.as_posix(), ".swbp-release.json").split("\0") if n] for side in parents]	"tests", VERSION.parent.as_posix(), ".swbp-release.json").split("\0") if n and "DELTA" not in n] for side in parents]	the scope file of another freeze passes in a merge
 scripts/adherence_audit.py	        if stated and stopped is not None and stated[0] != len(stopped):	        if False:	a report may state that no run stopped when one did
 scripts/adherence_audit.py	            judge(stated[1] and stated[0] < len(stopped),	            judge(True,	a number the record may lack is called false
 scripts/adherence_audit.py	    for line_first in (["--first-parent"], ["--topo-order"]):	    for line_first in (["--topo-order"],):	a merged branch takes the place of this branch's own milestone

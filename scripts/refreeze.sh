@@ -1211,6 +1211,9 @@ fi
   if [ -d "$APPROVED/prototype" ]; then
     find "$APPROVED/prototype" -type f | sort | while read -r f; do sha256sum "$f"; done
   fi
+  if [ -f ".swbp-release.json" ]; then
+    sha256sum ".swbp-release.json"
+  fi
 } > "$APPROVED/frozen-manifest"
 echo "$NEW" > "$APPROVED/VERSION"
 
