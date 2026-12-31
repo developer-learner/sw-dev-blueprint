@@ -291,18 +291,26 @@ def finding(text: str, known: str = "") -> str:
 # Unambiguous implementation syntax prohibited even once in hierarchical
 # instructions or shared contracts (unless already present in `known`).
 _HIER_DIFF = re.compile(r"(?m)^\s*(?:diff --git |@@ -\d|<<<<<<< SEARCH|>>>>>>> REPLACE)")
-_HIER_DECL = re.compile(r"\b(?:var|let|const)\s+[\w$\[{][^=\n]*=(?![=>])")
+_HIER_DECL = re.compile(
+    r"\b(?:var|let|const)\s+"
+    r"(?:[\w$]+|\{[^}\n]+\}|\[[^\]\n]+\])"
+    r"(?:\s*:\s*[\w$<>\[\], .|?]+)?\s*=(?![=>])"
+)
 _HIER_CONTROL = re.compile(
     r"\bif\s*\([^\n;]+?\)\s*(?:\{|return\b|throw\b)"
+    r"|\b(?:for|while)\s*\([^\n{}]+\)\s*\{"
     r"|\b(?:if|elif|while)\s+[^:\n]+:\s*(?:return|raise|break|continue)\b"
 )
 _HIER_FUNC_BODY = re.compile(
     r"\bdef\s+\w+\([^)]*\)(?:\s*->[^:\n]+)?:\s*(?:return|raise|\w+\s*=)"
     r"|\bfunction\s*[\w$]*\s*\([^)]*\)\s*\{\s*[^}\s]"
-    r"|=>\s*\{\s*(?:return|throw|const|let|var)\b"
+    r"|=>\s*\{[^{}\n]*(?:;|\b(?:return|throw|const|let|var)\b)"
 )
 _HIER_SEMI_ASSIGN = re.compile(
     r"\b[\w$]+(?:\.[\w$]+|\[[^\]\n]+\])+\s*=(?![=>])\s*[^;\n]+;"
+)
+_HIER_PROP_ASSIGN = re.compile(
+    r"\b[\w$]+(?:\.[\w$]+|\[[^\]\n]+\])+\s*=(?![=>])\s*\S+"
 )
 _HIER_REPLACE = re.compile(
     r"\b(?:replace|change)\s+`([^`]+)`\s+(?:with|to)\s+`([^`]+)`",
@@ -313,6 +321,7 @@ _HIER_ADVISORY = re.compile(
     r"|\b(?:first|step 1)\b.{0,280}\bthen\b.{0,280}\b(?:then|finally)\b",
     re.I | re.S,
 )
+_HIER_AGG_ASSIGN_LIMIT = 6
 
 
 def _known_lines(known: str) -> set[str]:
@@ -400,7 +409,8 @@ def hierarchical_findings(
                 ("warn", "advisory", f"{name}: check for step-by-step implementation directions")
             )
     if len(change_texts) > 1 and not any_change_code_reject:
-        combined_why = finding("\n".join(change_texts), known)
+        combined = "\n".join(change_texts)
+        combined_why = finding(combined, known)
         if combined_why:
             results.append(
                 (
@@ -409,6 +419,22 @@ def hierarchical_findings(
                     f"combined instructions across {len(change_texts)} changes: {combined_why}",
                 )
             )
+        else:
+            have = _known_lines(known)
+            prop_assigns = [
+                m.group(0)
+                for m in _HIER_PROP_ASSIGN.finditer(combined)
+                if not _in_known(m.group(0), have)
+            ]
+            if len(prop_assigns) >= _HIER_AGG_ASSIGN_LIMIT:
+                results.append(
+                    (
+                        "reject",
+                        "aggregate",
+                        f"combined instructions across {len(change_texts)} changes: "
+                        f"{len(prop_assigns)} distributed property assignments",
+                    )
+                )
     return results
 
 

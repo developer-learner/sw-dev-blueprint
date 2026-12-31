@@ -58,19 +58,29 @@ def _summarize_contract_entry(entry):
         return entry.strip()
     if not isinstance(entry, dict):
         return ""
+    preferred = (
+        "method",
+        "path",
+        "status",
+        "code",
+        "testid",
+        "description",
+        "fields",
+        "shape",
+        "notes",
+    )
+    keys = [k for k in preferred if k in entry] + sorted(
+        k for k in entry if k not in preferred and k not in ("id", "file")
+    )
     parts = []
-    for field in ("method", "path", "testid", "description", "fields", "notes", "shape"):
+    for field in keys:
         val = entry.get(field)
-        if not val:
+        if val is None or val == "" or val == [] or val == {}:
             continue
         if isinstance(val, (dict, list)):
             parts.append(f"{field}={json.dumps(val, sort_keys=True, separators=(',', ':'))}")
         else:
             parts.append(f"{field}={str(val).strip()}")
-    if not parts:
-        rest = {k: v for k, v in entry.items() if k not in ("id", "file") and v}
-        if rest:
-            parts.append(json.dumps(rest, sort_keys=True, separators=(",", ":")))
     return "; ".join(parts)
 
 
@@ -98,20 +108,23 @@ def parse_frozen_contracts(raw):
                     out[item["id"].strip()] = summary
     modules = doc.get("modules") or {}
     boundaries = doc.get("module_boundaries") or {}
-    if isinstance(modules, dict):
-        for mod_file, mod_def in modules.items():
-            if not isinstance(mod_def, dict):
-                continue
-            exports = mod_def.get("exports") or []
-            if not exports:
-                continue
-            pieces = [f"exports: {', '.join(str(e) for e in exports)}"]
-            bnd = boundaries.get(mod_file) if isinstance(boundaries, dict) else None
+    if isinstance(modules, dict) or isinstance(boundaries, dict):
+        mod_map = modules if isinstance(modules, dict) else {}
+        bnd_map = boundaries if isinstance(boundaries, dict) else {}
+        for mod_file in sorted(set(mod_map) | set(bnd_map)):
+            pieces = []
+            mod_def = mod_map.get(mod_file)
+            if isinstance(mod_def, dict):
+                exports = mod_def.get("exports") or []
+                if exports:
+                    pieces.append(f"exports: {', '.join(str(e) for e in exports)}")
+            bnd = bnd_map.get(mod_file)
             if isinstance(bnd, dict):
-                for key in ("compatibility", "failure"):
+                for key in ("responsibility", "owns", "compatibility", "failure"):
                     if bnd.get(key):
                         pieces.append(f"{key}: {str(bnd[key]).strip()}")
-            out[f"module:{mod_file}"] = " | ".join(pieces)
+            if pieces:
+                out[f"module:{mod_file}"] = " | ".join(pieces)
     return out
 
 
@@ -139,6 +152,11 @@ def resolve(packet, contracts, frozen=None):
     """Bind referenced contracts (local or frozen) and target module exports into packet."""
     require("shared" not in packet, "define shared contracts at milestone level")
     frozen = frozen or {}
+    overlap = sorted(set(contracts) & set(frozen))
+    require(
+        not overlap,
+        f"shared contract overrides frozen contract: {', '.join(overlap)}",
+    )
     names = set()
     for item in packet["changes"]:
         uses = item.get("uses", [])
@@ -172,10 +190,23 @@ def shared_text(packet, changes):
     return "".join(f"Contract {k}: {shared[k]}\n" for k in names)
 
 
+def contract_budget():
+    return int(os.environ.get("SWBP_CONTRACT_CHARS") or CONTRACT_BUDGET)
+
+
+def fits_group_budget(packet, changes):
+    contracts_block = shared_text(packet, changes)
+    if len(contracts_block) > contract_budget():
+        return False
+    return (
+        len(header(packet) + contracts_block + "\n".join(x["instruction"] for x in changes))
+        <= BODY_LIMIT
+    )
+
+
 def group_text(packet, changes):
     contracts_block = shared_text(packet, changes)
-    budget = int(os.environ.get("SWBP_CONTRACT_CHARS") or CONTRACT_BUDGET)
-    require(len(contracts_block) <= budget, "shared contracts exceed contract budget")
+    require(len(contracts_block) <= contract_budget(), "shared contracts exceed contract budget")
     return (
         header(packet)
         + contracts_block
@@ -244,7 +275,7 @@ def validate(packet):
     )
     for key, value in packet.get("shared", {}).items():
         require(
-            re.fullmatch(r"[A-Za-z0-9_.:/ -]+", key)
+            re.fullmatch(r"[A-Za-z0-9_.:/{} -]+", key)
             and isinstance(value, str)
             and value.strip()
             and "\0" not in value,
@@ -372,6 +403,11 @@ def render(packets, frozen=None):
         contracts, packets = packets["contracts"], packets["packets"]
     if frozen is None:
         frozen = load_frozen_contracts()
+    overlap = sorted(set(contracts) & set(frozen))
+    require(
+        not overlap,
+        f"shared contract overrides frozen contract: {', '.join(overlap)}",
+    )
     used_local = set()
     require(
         isinstance(packets, list)
@@ -423,10 +459,7 @@ def deterministic_schedule(packet):
             item = items[cid]
             if item["phase"] != min_phase or item["region"] != target_region:
                 continue
-            if (
-                len(group_text(packet, [items[k] for k in group] + [item]))
-                <= BODY_LIMIT
-            ):
+            if fits_group_budget(packet, [items[k] for k in group] + [item]):
                 group.append(cid)
         groups.append(group)
         done.update(group)

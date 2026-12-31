@@ -302,3 +302,151 @@ def test_closing_audit_confirms_hard_code_and_ignores_advisory(tmp_path):
     assert hier_rows[0]["kind"] == "confirmed"
     assert "local variable declaration" in hier_rows[0]["text"]
 
+
+def test_local_contract_cannot_override_frozen_contract(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("src").mkdir()
+    Path("src/a.js").write_text("// begin\n// end\n")
+    frozen = {"schema:ThreadState": 'fields={"active":"boolean"}'}
+    p = packet()
+    p["changes"][0]["uses"] = ["schema:ThreadState"]
+    p["changes"][1]["uses"] = []
+    with pytest.raises(ValueError, match="overrides frozen contract"):
+        h.resolve(p, {"schema:ThreadState": "local override"}, frozen=frozen)
+    with pytest.raises(ValueError, match="overrides frozen contract"):
+        h.render(
+            dict(packets=[p], contracts={"schema:ThreadState": "local override"}),
+            frozen=frozen,
+        )
+
+
+def test_contract_fingerprint_reflects_all_meaningful_fields():
+    err_404 = {
+        "errors": [
+            {
+                "id": "error:NotFound",
+                "status": 404,
+                "code": "NOT_FOUND",
+                "message": "Missing",
+            }
+        ]
+    }
+    err_500 = {
+        "errors": [
+            {
+                "id": "error:NotFound",
+                "status": 500,
+                "code": "NOT_FOUND",
+                "message": "Missing",
+            }
+        ]
+    }
+    c404 = h.parse_frozen_contracts(err_404)
+    c500 = h.parse_frozen_contracts(err_500)
+    assert c404["error:NotFound"] != c500["error:NotFound"]
+    p = packet()
+    p["changes"][0]["uses"] = ["error:NotFound"]
+    p["changes"][1]["uses"] = []
+    assert h.label(h.resolve(p, {}, frozen=c404)) != h.label(
+        h.resolve(p, {}, frozen=c500)
+    )
+
+
+def test_prose_false_positive_not_flagged_as_declaration():
+    p = packet()
+    p["changes"][0]["uses"] = []
+    p["changes"][1]["uses"] = []
+    p["changes"][0]["instruction"] = "Please let users choose mode=compact."
+    p["changes"][1]["instruction"] = "Let the panel keep focus when layout=split."
+    assert list(h.authorship_details(p)) == []
+
+
+def test_scheduler_splits_when_combined_contracts_exceed_contract_budget():
+    p = packet()
+    p["changes"][0]["uses"] = ["c1"]
+    p["changes"][1]["uses"] = ["c2"]
+    resolved = h.resolve(p, {"c1": "X" * 800, "c2": "Y" * 800})
+    sched = h.deterministic_schedule(resolved)
+    assert sched == {"groups": [["display"], ["cancel"]]}
+    groups = h.compile_groups(resolved, sched)
+    assert len(groups) == 2
+
+
+def test_parameterized_route_ids_with_braces_validate():
+    frozen = h.parse_frozen_contracts(
+        {
+            "routes": [
+                {
+                    "id": "route:DELETE /api/threads/{thread_id}",
+                    "method": "DELETE",
+                    "path": "/api/threads/{thread_id}",
+                    "status": 204,
+                }
+            ]
+        }
+    )
+    p = packet()
+    p["changes"][0]["uses"] = ["route:DELETE /api/threads/{thread_id}"]
+    p["changes"][1]["uses"] = []
+    resolved = h.resolve(p, {}, frozen=frozen)
+    h.validate(resolved)
+    assert "route:DELETE /api/threads/{thread_id}" in resolved["shared"]
+
+
+def test_module_boundaries_extracted_without_module_exports():
+    frozen = h.parse_frozen_contracts(
+        {
+            "module_boundaries": {
+                "src/a.js": {
+                    "responsibility": "Own thread view rendering",
+                    "owns": "DOM updates inside thread pane",
+                    "compatibility": "No breaking global state changes",
+                    "failure": "Show inline error banner",
+                }
+            }
+        }
+    )
+    assert "module:src/a.js" in frozen
+    assert "responsibility: Own thread view rendering" in frozen["module:src/a.js"]
+    assert "owns: DOM updates inside thread pane" in frozen["module:src/a.js"]
+    p = packet()
+    p["changes"][0]["uses"] = []
+    p["changes"][1]["uses"] = []
+    resolved = h.resolve(p, {}, frozen=frozen)
+    assert "module:src/a.js" in resolved["shared"]
+
+
+def test_loop_bodies_arrow_bodies_and_distributed_scalar_assignments_detected():
+    p_code = packet()
+    p_code["changes"][0]["uses"] = []
+    p_code["changes"][1]["uses"] = []
+    p_code["changes"][0]["instruction"] = "Run `for (item of items) { render(item); }`."
+    p_code["changes"][1]["instruction"] = "Wire `onClick = () => { stop(); return; }`."
+    details = list(h.authorship_details(p_code))
+    assert [(sev, cat) for sev, cat, _ in details] == [
+        ("reject", "code"),
+        ("reject", "code"),
+    ]
+
+    p_dist = dict(
+        file="src/a.js",
+        sha256=h.digest(b"a\nb\n"),
+        chunk="chat",
+        ac=[1],
+        regions={"status": [1, 2]},
+        changes=[
+            dict(
+                id=f"s{i}",
+                region="status",
+                phase=1,
+                after=[],
+                ac=[1],
+                instruction=f"Ensure state.flag{i} = false when idle.",
+            )
+            for i in range(6)
+        ],
+    )
+    dist_details = list(h.authorship_details(p_dist))
+    assert any(sev == "reject" and cat == "aggregate" for sev, cat, _ in dist_details)
+
+
