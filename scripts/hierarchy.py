@@ -13,6 +13,7 @@ import sys
 from source_paths import read_source
 
 MARK = "SWBP-HIERARCHY-V1"
+CONTRACT_MARK = "SWBP-SHARED-V1"
 # Reserve space for line numbers recalculated after earlier edits.
 BODY_LIMIT = 2499 - 60
 REPAIR_BRIEF_LIMIT = 4000
@@ -51,14 +52,119 @@ def header(packet):
     return f"Edit only {packet['file']}. Keep edits inside the assigned region. Preserve surrounding code.\n"
 
 
+def resolve(packet, contracts):
+    """Bind only referenced contracts into the task fingerprint and saved state."""
+    require("shared" not in packet, "define shared contracts at milestone level")
+    names = set()
+    for item in packet["changes"]:
+        uses = item.get("uses", [])
+        require(
+            isinstance(uses, list)
+            and all(isinstance(k, str) and k in contracts for k in uses),
+            f"{item['id']}: unknown contract reference",
+        )
+        names.update(uses)
+    if not names:
+        return packet
+    return {**packet, "shared": {k: contracts[k] for k in sorted(names)}}
+
+
+def shared_text(packet, changes):
+    names = sorted({k for x in changes for k in x.get("uses", [])})
+    return "".join(f"Contract {k}: {packet['shared'][k]}\n" for k in names)
+
+
+def group_text(packet, changes):
+    return (
+        header(packet)
+        + shared_text(packet, changes)
+        + "\n".join(x["instruction"] for x in changes)
+    )
+
+
+def inventories(delta):
+    lines = delta.splitlines()
+    definitions = [
+        parse(line[len(CONTRACT_MARK) + 1 :])
+        for line in lines
+        if line.startswith(CONTRACT_MARK + " ")
+    ]
+    require(len(definitions) <= 1, "multiple shared contract registries")
+    contracts = definitions[0] if definitions else {}
+    require(isinstance(contracts, dict), "expected shared contract object")
+    for line in lines:
+        if line.startswith(MARK + " {"):
+            yield resolve(parse(line[len(MARK) + 1 :]), contracts)
+
+
+# Signatures and data shapes are legitimate contracts. Match executable
+# constructs rather than rejecting every backtick, parenthesis or equals sign.
+IMPLEMENTATION = re.compile(
+    r"(?m)^\s*(?:diff --git |@@ -\d|<<<<<<< SEARCH|>>>>>>> REPLACE)"
+    r"|\b(?:var|let|const)\s+[\w$]+\s*=(?!=|>)"
+    r"|\bif\s*\([^\n;]+?\)\s*(?:\{|return\b|throw\b)"
+    r"|\b(?:if|elif|while)\s+[^:\n]+:\s*(?:return|raise|break|continue)\b"
+    r"|\bdef\s+\w+\([^)]*\)(?:\s*->[^:\n]+)?:\s*(?:return|raise|\w+\s*=)"
+    r"|\bfunction\s*[\w$]*\s*\([^)]*\)\s*\{\s*[^}\s]"
+    r"|=>\s*\{\s*(?:return|throw|const|let|var)\b"
+    r"|\b[\w$]+(?:\.[\w$]+|\[[^\]\n]+\])+\s*=(?![=>])\s*[^;\n]+;"
+    r"|\b[\w$]+\.(?:textContent|innerHTML|disabled|className|onclick)\s*=(?![=>])"
+)
+PRESCRIPTIVE = re.compile(
+    r"\b(?:if|for|while)\s*\(|\b\w+(?:\.\w+)+\([^\n)]*\)\s*;"
+    r"|\b(?:first|step 1)\b.{0,280}\bthen\b.{0,280}\b(?:then|finally)\b",
+    re.I | re.S,
+)
+
+
+def authorship_findings(packet):
+    from finished_code import finding
+
+    entries = [(f"change {x['id']}", x["instruction"]) for x in packet["changes"]]
+    entries.extend((f"contract {k}", v) for k, v in packet.get("shared", {}).items())
+    for name, text in entries:
+        why = finding(text)
+        if why or IMPLEMENTATION.search(text):
+            yield "reject", f"{name}: {why or 'inline implementation statement'}"
+        elif PRESCRIPTIVE.search(text):
+            yield "warn", f"{name}: check for step-by-step implementation directions"
+
+
+def check_authorship(packet):
+    errors = []
+    for kind, why in authorship_findings(packet):
+        if kind == "warn":
+            print(f"TPM review {packet['file']}: {why}", file=sys.stderr)
+        else:
+            errors.append(why)
+    if errors:
+        from role_exceptions import approved_files
+
+        if packet["file"] not in approved_files(Path("."), "supplied-code"):
+            raise ValueError(
+                f"{packet['file']}: "
+                + "; ".join(errors)
+                + ". Give behavior, constraints and interfaces. Leave statements to the coder."
+            )
+
+
 def validate(packet):
     require(
-        set(packet) == {"file", "chunk", "sha256", "regions", "ac", "changes"},
+        set(packet) - {"shared"}
+        == {"file", "chunk", "sha256", "regions", "ac", "changes"},
         "wrong inventory fields",
     )
     require(
         isinstance(packet["chunk"], str) and packet["chunk"].strip(), "missing chunk"
     )
+    for key, value in packet.get("shared", {}).items():
+        require(
+            re.fullmatch(r"[A-Za-z0-9_.-]+", key)
+            and isinstance(value, str)
+            and value.strip()
+            and "\0" not in value,
+            "invalid shared contract",
+        )
     regions = packet["regions"]
     require(isinstance(regions, dict) and regions, "missing regions")
     end = 0
@@ -74,7 +180,8 @@ def validate(packet):
     coverage = set()
     for x in items:
         require(
-            set(x) == {"id", "region", "phase", "ac", "after", "instruction"},
+            set(x) - {"uses"}
+            == {"id", "region", "phase", "ac", "after", "instruction"},
             "wrong change fields",
         )
         key = x["id"]
@@ -100,7 +207,7 @@ def validate(packet):
             isinstance(instruction, str)
             and instruction.strip()
             and "\0" not in instruction
-            and len(header(packet) + instruction) <= BODY_LIMIT,
+            and len(group_text(packet, [x])) <= BODY_LIMIT,
             f"invalid or oversized instruction for {key}",
         )
     require(
@@ -150,7 +257,7 @@ def compile_groups(packet, reply):
             ),
             "incompatible group or missing prerequisite",
         )
-        brief = header(packet) + "\n".join(x["instruction"] for x in changes)
+        brief = group_text(packet, changes)
         require(len(brief) <= BODY_LIMIT, "group exceeds brief budget")
         result.append((first["region"], brief))
         seen.update(ids)
@@ -170,6 +277,15 @@ def check_source(packet):
 
 
 def render(packets):
+    contracts = {}
+    if isinstance(packets, dict):
+        require(
+            set(packets) == {"contracts", "packets"}
+            and isinstance(packets["contracts"], dict),
+            "expected contracts and packets",
+        )
+        contracts, packets = packets["contracts"], packets["packets"]
+    used = set()
     require(
         isinstance(packets, list)
         and packets
@@ -181,10 +297,15 @@ def render(packets):
         if "sha256" not in p:
             read_source(p["file"])
             p["sha256"] = digest(Path(p["file"]).read_bytes())
+        p = resolve(p, contracts)
+        used.update(p.get("shared", {}))
         validate(p)
         check_source(p)
         lines.extend([f"### T{i} — {p['file']} (replaces)", label(p), ""])
     lines.extend(["## Hierarchical inventories", ""])
+    require(used == contracts.keys(), "unused shared contract")
+    if contracts:
+        lines.append(f"{CONTRACT_MARK} {encode(contracts)}")
     lines.extend(f"{MARK} {encode(p)}" for p in packets)
     return "\n".join(lines)
 
@@ -201,7 +322,6 @@ def deterministic_schedule(packet):
     items = {c["id"]: c for c in packet["changes"]}
     remaining = [c["id"] for c in packet["changes"]]
     done = set()
-    budget = BODY_LIMIT - len(header(packet))
     groups = []
     while remaining:
         ready = [cid for cid in remaining if set(items[cid]["after"]) <= done]
@@ -210,15 +330,15 @@ def deterministic_schedule(packet):
         seed = next(cid for cid in ready if items[cid]["phase"] == min_phase)
         target_region = items[seed]["region"]
         group = []
-        used = 0
         for cid in ready:
             item = items[cid]
             if item["phase"] != min_phase or item["region"] != target_region:
                 continue
-            added = len(item["instruction"]) + (1 if group else 0)
-            if used + added <= budget:
+            if (
+                len(group_text(packet, [items[k] for k in group] + [item]))
+                <= BODY_LIMIT
+            ):
                 group.append(cid)
-                used += added
         groups.append(group)
         done.update(group)
         grouped = set(group)
@@ -261,15 +381,16 @@ def schedule(packet, base, timeout):
 
 
 def prepare(delta, plan, version, timeout):
-    mode = (os.environ.get("SWBP_HIERARCHY_SCHEDULER") or "").strip().lower() or "deterministic"
+    mode = (
+        os.environ.get("SWBP_HIERARCHY_SCHEDULER") or ""
+    ).strip().lower() or "deterministic"
     require(mode in ("deterministic", "em"), f"unknown scheduler mode {mode!r}")
     packets = {}
-    for line in delta.splitlines():
-        if line.startswith(MARK + " {"):
-            packet = parse(line[len(MARK) + 1 :])
-            validate(packet)
-            require(packet["file"] not in packets, "duplicate file inventory")
-            packets[packet["file"]] = packet
+    for packet in inventories(delta):
+        validate(packet)
+        check_authorship(packet)
+        require(packet["file"] not in packets, "duplicate file inventory")
+        packets[packet["file"]] = packet
     require(
         packets and set(packets) == {t["file"] for t in plan["tasks"]},
         "inventory must cover each planned file once",
@@ -412,19 +533,21 @@ def format_span(lo, hi):
 def repair_brief(packet, assigned, source_text, failure=""):
     """Build a targeted repair brief with failing lines, regions, TPM instructions, and errors."""
     file = packet["file"]
-    spans = ", ".join(f"{name}: {format_span(lo, hi)}" for name, (lo, hi) in assigned.items())
+    spans = ", ".join(
+        f"{name}: {format_span(lo, hi)}" for name, (lo, hi) in assigned.items()
+    )
     parts = [
         f"All groups for {file} have applied. Fix only the reported acceptance failure. "
         f"Edit only these current line ranges (inclusive): {spans}. "
         "Preserve everything else."
     ]
+    matched_regions = []
     failure = (failure or "").strip()
     if failure:
         err_text = failure if len(failure) <= 700 else failure[:697] + "..."
         parts.append(f"Reported validation error:\n{err_text}")
         src_lines = source_text.splitlines()
         hit_lines = failure_lines(failure, file, len(src_lines))
-        matched_regions = []
         snippets = []
         for line_no in hit_lines:
             owner = next(
@@ -483,6 +606,16 @@ def repair_brief(packet, assigned, source_text, failure=""):
                     "Original TPM instructions for affected regions:\n"
                     + "\n".join(inst_blocks),
                 )
+    relevant_changes = [
+        x for x in packet["changes"] if x["region"] in (matched_regions or assigned)
+    ]
+    contracts = shared_text(packet, relevant_changes)
+    if contracts:
+        require(
+            len(parts[0]) + len(contracts) + 4 <= REPAIR_BRIEF_LIMIT,
+            "repair contracts exceed context budget",
+        )
+        parts.insert(1, contracts.rstrip())
     message = "\n\n".join(parts)
     if len(message) > REPAIR_BRIEF_LIMIT:
         message = message[: REPAIR_BRIEF_LIMIT - 3] + "..."
@@ -525,7 +658,9 @@ def step(action, path, file, failure_path=None):
             )
             return
         start, end = state["regions"][region]
-        span_text = format_span(start, end) if end < start else f"lines {start} through {end}"
+        span_text = (
+            format_span(start, end) if end < start else f"lines {start} through {end}"
+        )
         print(f"{brief}\nAssigned region: {span_text}.")
         return
     before = subprocess.check_output(["git", "show", f"HEAD:{file}"])

@@ -3962,6 +3962,23 @@ def cmd_check_finished_code(incoming):
         if not (staged / name).is_file():
             continue
         text = (staged / name).read_text()
+        if name == "ERD-DELTA.md" and "SWBP-HIERARCHY-V1 " in text:
+            import hierarchy
+            try:
+                labels = _parse_brief_blocks(text)
+                packets = list(hierarchy.inventories(text))
+                if not packets:
+                    raise ValueError("missing hierarchical inventory")
+                for packet in packets:
+                    hierarchy.validate(packet)
+                    if labels.get(packet["file"], ("", ""))[1] != hierarchy.label(packet):
+                        raise ValueError(f"{packet['file']}: regenerate the hierarchical brief from the inventory")
+                    try:
+                        hierarchy.check_authorship(packet)
+                    except ValueError as exc:
+                        errors.append(f"hierarchical handoff: {exc}")
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append(f"hierarchical handoff: {exc}")
         for file, (task_id, brief) in sorted(_parse_brief_blocks(text).items()):
             errors.append(finished_brief_error(f"{name}, brief {task_id} for {file}", file, brief))
             text = text.replace(brief, "", 1)

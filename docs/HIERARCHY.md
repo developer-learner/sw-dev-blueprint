@@ -42,31 +42,59 @@ approved handoff. Night Manager keeps its existing job and release flow.
    order. Keep separate regions when edits touch unrelated code. Never
    widen a region or omit a dependency just to allow grouping.
 
-Example for a file with two constants on separate lines
+### Sharing a contract across changes
+
+For a shared interface, pass an object with `contracts` and `packets`
+to the same render command. The original array form still works when
+nothing is shared. Define each signature, data shape or invariant once.
+List its ID in `uses` for each producer and consumer, including those in
+other files. Keep test pins and the normal application contracts in
+`contracts.json`. This registry belongs to the ERD delta.
+
+The example shares one contract between two changes.
 
 ```json
-[
-  {
+{
+  "contracts": {
+    "item-count": "Item limits are inclusive whole numbers. Both exports use the same unit."
+  },
+  "packets": [{
     "chunk": "limits",
     "file": "src/limits.py",
     "ac": [1, 2],
     "regions": {"defaults": [1, 2]},
     "changes": [
-      {"id":"minimum","region":"defaults","phase":1,"after":[],"ac":[1],
+      {"id":"minimum","region":"defaults","phase":1,"after":[],"ac":[1],"uses":["item-count"],
        "instruction":"Change the exported MIN_ITEMS default to 2. Keep its integer type."},
-      {"id":"maximum","region":"defaults","phase":1,"after":[],"ac":[2],
+      {"id":"maximum","region":"defaults","phase":1,"after":[],"ac":[2],"uses":["item-count"],
        "instruction":"Change the exported MAX_ITEMS default to 20. Keep its integer type."}
     ]
-  }
-]
+  }]
+}
 ```
 
-4. From the app root, set `BP` to this builder checkout. Run
+Blueprint freezes the definitions once and includes referenced text in
+each consuming task's fingerprint. It sends each contract once per group
+and counts it against the brief budget. Repairs receive contracts for the
+affected regions, or the whole file when the diagnostic has no location.
+A missing reference or oversized individual brief requires TPM correction.
+
+The freeze gate and runtime check inspect decoded instructions and contract
+text. Clear supplied code, such as an inline guard, variable declaration
+with initializer, or patch, stops the build unless covered by an existing
+file-specific supplied-code approval. Ambiguous instructions produce a
+review warning. The closing audit checks the frozen inventory against
+the committed task fingerprint. Treat findings as review signals. A clean
+scan cannot establish independent authorship of every design choice.
+
+### Stage and run
+
+1. From the app root, set `BP` to this builder checkout. Run
    `python3 "$BP/scripts/hierarchy.py" render /path/to/inventory.json`.
    Copy the complete output once into the staged ERD delta in place of
    the ordinary verbatim briefs section. Rendering pins the current file
    bytes. Supply `sha256` in a packet to require a known baseline.
-5. Review and freeze with the builder revision containing this workflow.
+2. Review and freeze with the builder revision containing this workflow.
    Use normal orchestration on that revision. A flat milestone needs no
    generated section. Never switch modes in the middle of an active job.
 

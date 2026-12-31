@@ -50,7 +50,9 @@ obligations**; give each obligation its own ID and reuse a region ID
 for related obligations in that region. Never supply implementation
 statements, local variable declarations, patches, or line-by-line
 pseudocode; supply only architecture, shared data contracts, interface
-signatures, and required behavioural invariants. Leave grouping to
+signatures, and required behavioural invariants. Define shared interfaces
+once in the hierarchy input and reference them by ID in each relevant
+change's `uses` list. Blueprint supplies them to the coder. Leave grouping to
 Blueprint's deterministic scheduler (the default; set
 `SWBP_HIERARCHY_SCHEDULER=em` only to opt into experimental EM
 grouping). Blueprint assembles each coder brief from your instructions.

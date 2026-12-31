@@ -210,6 +210,7 @@ class Audit:
                        "-E", r"--grep=^\[task ", *self.revs)
         attempts: dict[str, int] = {}
         d260_attempts: dict[str, int] = {}
+        reviewed_packets = set()
         briefs: dict[str, tuple[str, str, str]] = {}
         for line in log.splitlines():
             sha, subject, prompt_sha, reply_sha = line.split("\x1f")
@@ -234,6 +235,20 @@ class Audit:
             except (ValueError, KeyError, StopIteration, TypeError):
                 pass
             if brief.startswith("SWBP-HIERARCHY-V1 "):
+                if brief not in reviewed_packets:
+                    import hierarchy
+                    reviewed_packets.add(brief)
+                    delta = self.git("show", f"{sha}:scripts/.approved/ERD-DELTA.md")
+                    try:
+                        packet = next(p for p in hierarchy.inventories(delta)
+                                      if p["file"] == code[0] and hierarchy.label(p) == brief)
+                        hierarchy.validate(packet)
+                        for severity, reason in hierarchy.authorship_findings(packet):
+                            kind = "approved" if self.allowed("supplied-code", code[0]) else "suspected"
+                            self.add(kind, "D-319", "coder", f"{code[0]} hierarchical {reason} (preflight: {severity})",
+                                     sha[:9], "supplied", (code[0],))
+                    except (ValueError, TypeError, KeyError, StopIteration):
+                        self.add("insufficient", "D-319", "coder", f"missing or mismatched inventory for {code[0]}", sha[:9])
                 prompt_text = kept["prompt"]
                 # First-pass hierarchical group commits are sequential steps, not
                 # failed attempts; count missing prompts (fail-closed), retries,

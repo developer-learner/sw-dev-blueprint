@@ -645,8 +645,14 @@ def test_deterministic_default_skips_em_in_launcher(tmp_path, monkeypatch):
         ],
     )
     delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    for change in packet["changes"]:
+        change["uses"] = ["units"]
     delta.write_text(
-        delta.read_text().split("## Coder briefs")[0] + h.render([packet])
+        delta.read_text().split("## Coder briefs")[0]
+        + h.render({
+            "contracts": {"units": "Both values are counts in whole units."},
+            "packets": [packet],
+        })
     )
     # Only 1 coder call is expected (0 EM calls); both same-region changes batch together.
     replies = [
@@ -658,6 +664,7 @@ def test_deterministic_default_skips_em_in_launcher(tmp_path, monkeypatch):
     assert result.returncode == 0, result.stdout[-3500:] + result.stderr[-2000:]
     assert Path(FILE).read_text() == "FIRST = 10\nSECOND = 20\n"
     prompt0 = (app.root / "request-0").read_text()
+    assert prompt0.count("Both values are counts in whole units.") == 1
     assert "Set FIRST to 10." in prompt0 and "Set SECOND to 20." in prompt0
     assert not (app.root / "request-1").exists()
 
