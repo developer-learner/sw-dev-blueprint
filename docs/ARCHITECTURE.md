@@ -231,7 +231,7 @@ DELETE /api/v1/[resource]/:id       delete
 
 ### Gates, lanes & governance
 
-- **D-19**: `docs/.pm-last-review` — PM-owned ref marker
+- **D-19**: `docs/.pm-last-review` — PM-owned ref marker (historical; reports are scoped by an explicit full range since D-340)
 - **D-85**: A red CI stops the line — pre-flight consumes the external verdict, INCONCLUSIVE when it cannot, `SWBP_SKIP_CI_CHECK=1` to override
 - **D-298**: ...and it is asked on the Mac, by `vm-sync`, before a run starts and before each build; the VM cannot ask
 - **D-25**: INV-3 — decision-traceability gate (retired 2026-07-22, see D-25 amendment; keeping this section current is now a PM-review discipline)

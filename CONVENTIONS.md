@@ -2,8 +2,9 @@
 
 > The code-style contract for this project — it applies to every code change.
 > Conductors and human devs read this file directly. The coder seat is a bare
-> HTTP completion with no file access (D-53), so these rules are ALSO mirrored
-> into `.opencode/prompts/coder.md`; keep the two in sync.
+> HTTP completion with no file access (D-53): it gets a short per-language
+> summary of these rules with each task (`coder_conventions` in
+> `scripts/orchestrate.sh`, D-236). Change that summary when a rule here changes.
 
 ---
 

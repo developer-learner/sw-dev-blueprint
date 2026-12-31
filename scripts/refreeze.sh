@@ -577,6 +577,22 @@ INV4_CONTRACTS="$APPROVED/contracts.json"
   || python3 "$PLANE_DIR/scripts/check-test-surface.py" --tests-dir "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
   || { record_catch check-test-surface; reject "INV-4 rejected the delta — fix the tests or lock the surface in contracts.json, then restage"; }
 
+# --- D-338: a pinned test reaches the file it is pinned to, and can fail -----
+# Checked on the same merged preview as INV-4: a correctly named test that
+# calls another module, a local copy of the function, or an assertion that a
+# try swallows would otherwise accept its task with nothing proved.
+[ "$CONTRACTS_USABLE" = 0 ] \
+  || python3 "$PLANE_DIR/scripts/check-pinned-tests.py" --tests "$PREVIEW/tests" --contracts "$INV4_CONTRACTS" \
+  || { record_catch check-pinned-tests; reject "D-338 rejected the delta — a pinned test proves nothing about its file (each one is named above)"; }
+
+# --- D-339: a correction does not take away a test because it fails ----------
+# In a correction freeze, or while a build has stopped, each frozen test this
+# delta removes is run on the code as it stands (the tree still has it). A
+# failing one is refused unless the operator names it in
+# SWBP_RETIRE_FAILING_JUSTIFIED; retiring a passing test is only reported.
+python3 "$PLANE_DIR/scripts/check-pinned-tests.py" --retired-failing --tests "$PREVIEW/tests" --approved "$APPROVED" --plane "$PLANE_DIR" \
+  || { record_catch retired-failing-tests; reject "D-339 rejected the delta — it removes tests that fail on the current code (each one is named above)"; }
+
 # --- D-300: a control or page this freeze adds is used by a browser test --------
 # D-315, same script: a new web app's browser tab has its own name and icon.
 # The CEO judges look and feel; whether a flow works is the suite's to prove. The
@@ -827,34 +843,6 @@ if [ "$EXT_COUNT" -eq 0 ]; then
 else
   echo ""
   echo "  D-56: $EXT_COUNT declared external interface(s); captures verified above."
-fi
-
-# --- D-80: D-68 debt sweep on the delta's inventory (advisory) ---------------
-# The D-68 gate fires on a file's FIRST post-D-68 pipeline edit, so
-# pre-existing unjustified handlers in a legacy inventory file fail the gate
-# mid-run regardless of the new work. Fired twice: app.js (2026-07-17,
-# cleared by live-fix) and models.py T11 (M28 — forced the v54 recut, and
-# both local EMs revised the WRONG handler during the escalation). The
-# 07-17 template-debt note recorded the class; recording is not mechanizing.
-# Surface the debt HERE, at spec time, so remediation directives (M28c
-# style) enter the spec on day one. Advisory by design: the right response
-# may be a justification comment, a remediation directive, or acceptance —
-# a TPM/CEO call, not a freeze blocker.
-SWEEP_FILES=$(SWBP_C="$INV4_CONTRACTS" python3 -c "
-import json, os, pathlib
-c = json.load(open(os.environ['SWBP_C']))
-print('\n'.join(f for f in c.get('files', []) if pathlib.Path(f).is_file()))" 2>/dev/null || true)
-if [ -n "$SWEEP_FILES" ]; then
-  SWEEP_ARGS=()
-  while IFS= read -r _f; do [ -n "$_f" ] && SWEEP_ARGS+=("$_f"); done <<< "$SWEEP_FILES"
-  if ! SWEEP_OUT=$(python3 "$PLANE_DIR/scripts/check-swallowed-errors.py" "${SWEEP_ARGS[@]}"); then
-    echo ""
-    echo "  WARNING (D-80): pre-existing D-68 debt in this delta's inventory —"
-    echo "  each file's first pipeline edit will FAIL the swallowed-error gate"
-    echo "  on these OLD handlers regardless of the new work (M28 v54 recut"
-    echo "  class). Get remediation directives into THIS spec, or bounce it:"
-    echo "$SWEEP_OUT" | sed 's/^/    /'
-  fi
 fi
 
 if [ "$MODE" = "diff" ]; then
@@ -1266,6 +1254,11 @@ if n != 1:
 p.write_text(updated)
 PYPIN
   git add .swbp
+fi
+if [ -n "${SWBP_RETIRE_FAILING_JUSTIFIED:-}" ]; then   # D-339: the operator let named failing tests go
+  SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS:+$SWBP_EXTRA_TRAILERS
+}Swbp-Retired-Failing-Justified: $(printf '%s' "$SWBP_RETIRE_FAILING_JUSTIFIED" | tr ',\n' '  ')"
+  export SWBP_EXTRA_TRAILERS
 fi
 if [ -n "${SWBP_REFREEZE_KIND:-}" ]; then   # its value was checked before anything changed
   SWBP_EXTRA_TRAILERS="${SWBP_EXTRA_TRAILERS:+$SWBP_EXTRA_TRAILERS

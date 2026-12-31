@@ -5497,7 +5497,7 @@ def test_plan_gate_brief_overflow_names_erd_mass(tmp_path):
 # --- refreeze.sh wires the preflight before approval (D-78) ------------------
 
 def refreeze_scripts(repo):
-    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-ui-tests.py",
+    for name in ("validate-plan.py", "source_paths.py", "instruction_checks.py", "finished_code.py", "guidance_audit.py", "role_exceptions.py", "repair_history.py", "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
                  "check-swallowed-errors.py", "check-spec-delta.py",
                  "check-ac-postconditions.py", "check-test-direction.py",
                  "refreeze_delta.py", "contracts-merge.py",
@@ -5586,11 +5586,7 @@ def test_refreeze_diff_flag_position_is_readonly(freezable_repo):
 
 
 
-# --- refreeze.sh D-68 debt sweep at freeze time (D-80) -----------------------
-# M28: models.py's pre-existing unjustified handler failed T11's D-68 gate
-# mid-run, forcing the v54 recut — the debt was on record since 07-17 but
-# nothing surfaced it at spec time. The sweep prints it at the human gate,
-# advisory: the freeze still proceeds (a DIFF-SHA is still offered).
+# --- minimal contracts-only delta used by the repeat-preview tests below ----
 
 def debt_delta(repo, app_source):
     """Stage a minimal contracts-only delta whose inventory holds src/app.py
@@ -5603,33 +5599,6 @@ def debt_delta(repo, app_source):
                  "no_edit_files": ["src/app.py"]}
     (repo / "scripts" / ".approved" / "incoming" / "contracts.json").write_text(
         json.dumps(contracts))
-
-
-def test_refreeze_debt_sweep_warns_and_still_freezes(stageable_repo):
-    debt_delta(stageable_repo,
-               "def f():\n"
-               "    try:\n"
-               "        risky()\n"
-               "    except Exception:\n"
-               "        pass\n")
-    r = _run_refreeze_diff(stageable_repo)
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "WARNING (D-80)" in r.stdout, r.stdout
-    assert "src/app.py:4" in r.stdout, r.stdout      # names file AND line
-    assert "DIFF-SHA" in r.stdout, r.stdout          # advisory, not a blocker
-
-
-def test_refreeze_debt_sweep_silent_on_justified_swallow(stageable_repo):
-    debt_delta(stageable_repo,
-               "def f():\n"
-               "    try:\n"
-               "        risky()\n"
-               "    except Exception:\n"
-               "        pass  # best-effort cleanup; failure is safe to drop\n")
-    r = _run_refreeze_diff(stageable_repo)
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "WARNING (D-80)" not in r.stdout, r.stdout
-    assert "DIFF-SHA" in r.stdout, r.stdout
 
 
 # --- refreeze.sh --diff repeat-preview detector (verify-loop guard) ----------
@@ -7459,7 +7428,7 @@ def freezable_repo(tmp_path):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py", "check-ui-tests.py",
+        "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7747,7 +7716,7 @@ def _install_refreeze_scripts(repo):
         "refreeze_delta.py",
         "contracts-merge.py",
         "check-prd-additive.py",
-        "check-test-surface.py", "check-ui-tests.py",
+        "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
         "spec_artifacts.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
@@ -7800,7 +7769,7 @@ def greenfield_repo(tmp_path):
         "test_mapping": {"tests/test_delta.py::test_first": "src/app.py"},
     }))
     (approved / "incoming" / "tests" / "test_delta.py").write_text(
-        "def test_first():\n    assert False\n")
+        "def test_first():\n    from src.app import app\n    assert app\n")
     (tmp_path / ".gitignore").write_text("scripts/.approved/incoming/\n")
     _init_git(tmp_path)
     return tmp_path

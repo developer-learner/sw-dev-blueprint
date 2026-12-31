@@ -198,19 +198,16 @@ verdict green = done (D-112).
 
 ## Reporting
 
-When summarizing work since the last PM review (status reports, commit scoping, progress updates):
+When summarizing work (status reports, commit scoping, progress updates), report against an explicit Git range that covers ALL of the work being reported (D-340):
 
-1. Read `docs/.pm-last-review` to get the last reviewed ref:
+1. Choose the base: the commit the work started from. By default the range is that pre-work base commit through HEAD; the base is, for example, `git merge-base origin/main HEAD` for a branch, or the last `[success]` commit before a milestone.
    ```
-   LAST=$(cat docs/.pm-last-review 2>/dev/null || git rev-list --max-parents=0 HEAD)
+   git log "$BASE"..HEAD --oneline
    ```
-2. Derive the commit list from the tree, not memory:
-   ```
-   git log "$LAST"..HEAD --oneline
-   ```
-3. State the scope explicitly in the report: "N new commits since reviewed ref `$LAST`".
-4. Never write or advance `docs/.pm-last-review` — PM-owned.
-5. If the file is missing (fresh checkout), the `git rev-list` fallback uses the initial commit — the scope becomes the entire history, which is correct for a first report.
+2. State the range and why that base is the right one: "N commits in `$BASE..HEAD`, base = the commit this work started from because ...".
+3. The range must include every commit of the reported work. If any of it lies before `$BASE`, move the base earlier. Never pick a later base, or a narrower range, that leaves relevant work out.
+4. Reconcile every claim against the repository: `git log`, the files, the test and gate output. A report that disagrees with them is a defect.
+5. `docs/.pm-last-review` is a historical record (D-19): do not use it to scope a report, and never write or advance it.
 
 ---
 
@@ -218,9 +215,9 @@ When summarizing work since the last PM review (status reports, commit scoping, 
 
 > A rule that cannot be enforced mechanically is a suggestion, not a rule. Document the enforcement mechanism alongside every rule — and where there is none, say so explicitly.
 
-Seven rules for agents working in this repo, derived from failures in prior sessions. Rules 2–7 are advisory — they rely on PM review for enforcement. Rule 1 has a mechanical backstop (see footnote).
+Seven rules for agents working in this repo, derived from failures in prior sessions. All seven are advisory — they rely on PM review for enforcement.
 
-1. **Report against the tree, never memory.** Derive your commit list from `LAST=$(cat docs/.pm-last-review); git log "$LAST"..HEAD --oneline`. State the range. A report that disagrees with `git log` is a defect regardless of the underlying work. *(Mechanical backstop: `docs/.pm-last-review` + PM source-side reconciliation.)*
+1. **Report against the tree, never memory.** Derive your commit list from `git log "$BASE"..HEAD --oneline`, where `$BASE` is the commit the reported work started from (see Reporting). State the range and why it covers all of the work; never choose a range that leaves relevant work out. A report that disagrees with `git log` is a defect regardless of the underlying work. *(No mechanical backstop: PM source-side reconciliation.)*
 
 2. **One commit, one concern.** Any change to a gate, invariant (INV-1/INV-2), permission, or model choice gets its own isolated commit whose message names it as such. Never bundle a constraint change with unrelated edits.
 
