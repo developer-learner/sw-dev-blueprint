@@ -517,15 +517,12 @@ def test_assessment_em_validity_vs_resolution_and_unknown_metrics(tmp_path):
     assert data["escaped_task_defects"]["legacy_regressions"] is None
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))
-
-
 def _metrics_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location("metrics_report_d337", METRICS)
     mod = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(SCRIPTS))
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
     spec.loader.exec_module(mod)
     return mod
 
@@ -555,9 +552,13 @@ def test_closing_report_says_none_unknown_or_names_each_commit():
          "exceptions": [], "duration": {"minutes_from_first_freeze": None, "minutes_building": None},
          "model_usage": []}
     assert "not known: no earlier finished milestone" in m.closing_report(a, [])
-    assert "Code changed by hand after the last finished milestone (D-337)\n  none\n" in m.closing_report(a, [], [])
+    assert m.REPAIRS_HEADING + "\n  none\n" in m.closing_report(a, [], [])
     many = [{"sha": f"a{i}", "subject": f"fix {i}", "role": "untagged"} for i in range(12)]
     text = m.closing_report(a, [], many)
-    assert "12 commits changed the build lane outside the pipeline" in text
+    assert "12 commits changed the build lane between milestones, outside the pipeline" in text
     assert "    a0 fix 0" in text and "    a9 fix 9" in text and "a10 fix 10" not in text
     assert "and 2 more" in text
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

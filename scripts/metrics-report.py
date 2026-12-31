@@ -1188,12 +1188,15 @@ def departure(row: dict) -> str:
             + (f" Your words: \"{row['approved']}\"" if row["approved"] else ""))
 
 
+REPAIRS_HEADING = "Commits to the build lane between milestones (D-337)"
+
+
 def closing_report(a: dict, late: list[dict], repairs: list[dict] | None = None) -> str:
     """The milestone for the CEO, from its assessment (D-322). `late` holds the
     exceptions as recorded now, since a breach may be found afterwards.
     `repairs` holds the hand commits to the build lane between the previous
     success and this milestone's first freeze (D-211, shown here by D-337);
-    None when there is no previous success or no freeze to measure from.
+    None when there is no previous success; empty when there is one but no freeze.
     Files, attempts and tasks are named as such; what is unknown says so."""
     def many(n: int, one: str) -> str:
         return f"{n} {one}{'' if n == 1 else 's'}"
@@ -1242,15 +1245,17 @@ def closing_report(a: dict, late: list[dict], repairs: list[dict] | None = None)
     out.append("  older tests: " + (f"not run properly: {full['legacy_run_problem']}" if full["legacy_run_problem"]
                                     else "not run in this build" if full["legacy_regressions"] is None
                                     else f"{len(full['legacy_regressions'])} newly failing"))
-    out += ["", "Code changed by hand after the last finished milestone (D-337)"]
+    # Worded to match none of the adherence audit's TOLD patterns; the audit also leaves
+    # this section out of what it reads, since commit titles are free text (D-337).
+    out += ["", REPAIRS_HEADING]
     if repairs is None:
         out.append("  not known: no earlier finished milestone to count from")
     elif not repairs:
         out.append("  none")
     else:
-        out.append(f"  {many(len(repairs), 'commit')} changed the build lane outside the pipeline. "
-                   "Fixes among them are faults the earlier milestone shipped green; "
-                   "features built directly are listed too")
+        out.append(f"  {many(len(repairs), 'commit')} changed the build lane between milestones, outside the pipeline. "
+                   "Repairs among them are faults the earlier milestone shipped green; "
+                   "new features made the same way are listed too")
         out += [f"    {row['sha']} {row['subject'][:100]}" for row in repairs[:10]]
         if len(repairs) > 10:
             out.append(f"    and {len(repairs) - 10} more")
@@ -1294,8 +1299,10 @@ def post_success_repairs(root: Path, milestone: str) -> list[dict] | None:
     if not milestone:
         return None
     prev, start = milestone_window(root, milestone)
-    if not prev or not start:
+    if not prev:
         return None
+    if not start:    # as intervention_counts: an earlier success but no freeze counts zero
+        return []
     return hand_commit_details(root, f"{start}^", *own_revs(root, milestone)[1:])
 
 

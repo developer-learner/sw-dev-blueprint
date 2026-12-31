@@ -35,7 +35,10 @@ which had about 8; the count that would show green milestones shipping faults re
 zero. D-211 counted these commits since October but only into metrics.tsv, which nobody
 was asked to read.
 **Limits:** a feature the CEO builds directly (D-132) is listed beside the fixes; the
-titles let a reader tell them apart, and the report does not guess.
+titles let a reader tell them apart, and the report does not guess. Repairs to a
+milestone show in the next milestone's closing report, never at its own close-out. The
+section is worded to match none of the adherence audit's patterns, and the audit leaves it
+out of what it reads (D-333), so a commit title can never count as telling the CEO something.
 **Do not suggest:** a label that someone must remember to write, or a second count.
 
 ## D-335 — 2026-12-30 — Recalibrate D-60 coder sizing for Qwen4-35B-A3B and Muse Glimmer 1.5 30B

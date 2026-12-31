@@ -85,7 +85,8 @@ to it — the project holds no pipeline code (D-186).
      A report found not true stops the release until you have been given a true one (D-333).
    - **Read the hand-repair lines (D-82, D-337).** The closing report lists
      every commit that changed the app's code outside the pipeline between
-     the previous finished milestone and this one, with its title. Fixes
+     the previous finished milestone and this one's first freeze, with its
+     title. Repairs to the milestone just finished show in the next report. Fixes
      among them are what the earlier milestone shipped green; zero is the
      norm (testchat held it from M7 to M27). A spike (M28: eleven) means the
      spec under-pinned what users do: name that to the TPM at the next

@@ -646,6 +646,18 @@ def test_an_approved_exception_is_told_apart_and_must_still_be_reported(past):
     assert any("does not mention" in text for text in past.audit("All green.")["confirmed"])
 
 
+def test_the_list_of_commits_between_milestones_tells_nothing(past):
+    """D-337: the closing report's commit list holds free-text titles. Neither its
+    heading nor a title can stand in for saying that code was written outside the coder."""
+    past.freeze(2, "Cancel.")
+    past.commit("quick fix", "human", {"src/b.js": BODY})
+    past.finish(2)
+    section = (f"{adherence_audit.metrics.REPAIRS_HEADING}\n  1 commit changed the build lane between milestones, outside the pipeline.\n"
+               "    abc1234 fixed by hand, handed over and copied in, retry after a crash, breach found afterwards\n")
+    found = past.audit("All green.\n\n" + section + "\nDepartures from the method\n  none")
+    assert any("does not mention" in text for text in found["confirmed"])
+
+
 def test_what_was_not_kept_is_not_called_clean(past):
     past.freeze(2, "Cancel.")
     past.commit("[task T1] attempt 1", "coder", {"src/a.js": BODY}, Model="local")
