@@ -28,7 +28,7 @@ def make_pack_repo(tmp_path: Path, with_delta: bool = True) -> Path:
     (repo / "docs").mkdir()
     for name in (
         "tpm-pack.sh",
-        "spec_artifacts.py",
+        "spec_artifacts.py", "prototype_fidelity.py",
         "standing-summary.py",
         "contracts-delta.py",
         "context-budget.py",
@@ -299,7 +299,7 @@ def _build_repo(tmp_path):
     (repo / "docs").mkdir(parents=True)
     for name in (
         "tpm-pack.sh",
-        "spec_artifacts.py",
+        "spec_artifacts.py", "prototype_fidelity.py",
         "standing-summary.py",
         "context-budget.py",
     ):

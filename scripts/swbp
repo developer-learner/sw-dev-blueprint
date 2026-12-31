@@ -25,6 +25,7 @@ usage() {
   echo "       bump-release [--dry-run] [--to V] [--json]  (deterministic automated release numbering, 0 LLM calls)" >&2
   echo "       release-check [--require-origin-main] [--deploy-dir DIR] [--json]  (shared fail-closed release eligibility gate)" >&2
   echo "       approve-release --approved-by NAME --words TEXT [--json] (HMAC-signed commit-bound CEO release authorization)" >&2
+  echo "       approve-design -- --approved-by NAME --words TEXT [--from DIR] prototype/<file>...  (the CEO signs a design's exact contents for exact or rule reuse, D-342)" >&2
   echo "       deploy [--dry-run] [--skip-push] [--json]               (guarded release publish + production deploy)" >&2
   echo "       guard [--range A..B] [--enforce]   (D-186 app guard, report-first)" >&2
   echo "       iphone-check                     (browser tests as an iPhone in Safari's engine, on the Mac)" >&2
@@ -46,7 +47,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report|bump-release|release-check|approve-release|deploy) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report|bump-release|release-check|approve-release|approve-design|deploy) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -151,6 +152,7 @@ case "$CMD" in
   adherence|report) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
   bump-release) SCRIPT="$ROOT/scripts/release_version.py" ;;
   release-check|approve-release) SCRIPT="$ROOT/scripts/release_eligibility.py" ;;
+  approve-design) SCRIPT="$ROOT/scripts/prototype_fidelity.py" ;;
   deploy) SCRIPT="$ROOT/scripts/release_deploy.py" ;;
   *)      SCRIPT="$ROOT/scripts/$CMD.sh" ;;
 esac
@@ -252,6 +254,15 @@ case "$CMD" in
     exec python3 "$SCRIPT" --root "$APP" bump "$@" ;;
   approve-release)
     exec python3 "$SCRIPT" approve --root "$APP" "$@" ;;
+  approve-design)
+    [ -z "$(git status --porcelain -- .design-approvals.json)" ] \
+      || die "commit or restore .design-approvals.json first"
+    python3 "$SCRIPT" approve --root "$APP" "$@" || exit $?
+    # shellcheck disable=SC1091
+    source "$ROOT/scripts/git-provenance.sh"
+    git add -- .design-approvals.json
+    swbp_commit human "[design approval] the CEO approved a design's exact contents (D-342)" .design-approvals.json
+    exit $? ;;
   exception)
     [ -z "$(git status --porcelain -- .pipeline-exceptions.jsonl)" ] \
       || die "commit or restore .pipeline-exceptions.jsonl first"
