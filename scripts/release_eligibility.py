@@ -12,7 +12,8 @@ Checks (fail-closed whenever evidence is missing, stale, or unverifiable):
 3. Valid readiness seal (`readiness.py show --json`) for the EXACT candidate commit,
    including all required application-specific host checks.
 4. Role-integrity & approval checks (`check-app-guard.py --enforce`, which also runs
-   `adherence_audit.py --release` and verifies any automated-versioning commits).
+   `adherence_audit.py --release` and verifies any automated-versioning commits), and the CEO's
+   signed approval of every prototype file that a build copied exactly or by named rules (D-342).
 5. Release-version consistency across configured targets (when `.swbp-release.json` exists).
 6. CEO release authorization bound to the exact candidate commit (when required).
 7. Confirmed GitHub `origin/main` alignment with the exact candidate commit (for deployment).
@@ -226,6 +227,20 @@ def _is_tree_identical_merge_of(root: Path, merge_sha: str, target_sha: str) -> 
     return m_tree.stdout.strip() == t_tree.stdout.strip()
 
 
+def _check_design_approvals(root: Path) -> tuple[bool, str]:
+    """D-342: each exact or rule prototype reference in the frozen contracts names a file whose exact
+    contents the CEO approved, signed with the CEO approval key. No such reference: nothing to check."""
+    import prototype_fidelity as pf
+    approved = root / "scripts/.approved"
+    items = pf.compared(pf.refs_of(approved / "contracts.json", strict=False), None, approved)
+    if not items:
+        return True, ""
+    probs, _ = pf.approval_problems(items, root, require_signature=True)
+    if probs:
+        return False, "; ".join(probs)
+    return True, f"the CEO approved the contents of {len(items)} compared prototype file(s)"
+
+
 def verify_ceo_approval(
     root: Path,
     candidate: str,
@@ -433,6 +448,10 @@ def evaluate(
     else:
         ok, detail = _check_guard_and_adherence(root, effective_rev_spec, enforce_guard=enforce_guard)
         record("role_integrity", ok, detail)
+
+    ok, detail = _check_design_approvals(root)
+    if detail:
+        record("design_approvals", ok, detail)
 
     ok, detail, release_ver = _check_version_consistency(root)
     record("version_consistency", ok, detail)

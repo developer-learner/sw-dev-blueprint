@@ -153,6 +153,20 @@ This is what moved up the ladder and why the role exists at frontier tier:
   that say what to match ("the Day screen as in prototype/index.html") and
   keep the tests the acceptance authority: the prototype shows the target,
   the tests decide pass or fail.
+  Say how each file uses it, and name only approved files and selectors; never
+  paste or write the code yourself:
+  - no entry: the coder creates the file from the brief;
+  - `"prototype/x"` or `{"from": "prototype/x", "use": "adapt"}`: the coder is
+    shown it and matches its look, not compared;
+  - `{"from": "prototype/x.css", "use": "adapt", "rules": [".sel"]}`: only those
+    rules are shown, and each must keep the approved declarations (checked);
+  - `{"from": "prototype/x", "use": "exact"}`: approved artwork or a piece the
+    CEO approved as it is; the built file must equal it byte for byte (checked).
+  A source file's references must fit the coder budget whole; the freeze refuses
+  more, so name rules instead of a whole style sheet.
+  An exact or rule reference also needs the CEO's signed approval of the file's
+  exact contents (`swbp approve-design`, D-342). Ask the CEO for it. Listing the
+  file in the brief or the contracts approves nothing.
 - **Basic behavior before composition (D-255).** Pin newly staged test
   functions directly in `test_mapping` in their first freeze. A second freeze
   to collect static names is unnecessary. Check the actual task assignments.

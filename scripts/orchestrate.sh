@@ -1598,7 +1598,7 @@ coder_prompt() {
   [ -f "$1" ] && build_context "existing:$1"
   interface_context "$1" "$2"
   shape_context "$1" "$2"
-  prototype_context "$1"
+  prototype_context "$1" || return 1
   if [ -f scripts/.approved/ERD-DELTA.md ]; then
     python3 "$PLANE_DIR/scripts/repair_history.py" render "$1" "$FROZEN_V" || return 1
   fi
@@ -1724,30 +1724,14 @@ shape_context() {
 # M2 passed 141 tests yet looked different from the prototype, which the
 # coder had never seen.
 prototype_context() {
-  local file="$1" approved="${APPROVED:-scripts/.approved}"
+  local file="$1" approved="${APPROVED:-scripts/.approved}" rc=0
+  local contracts="${SWBP_ACTIVE_CONTRACTS:-$approved/contracts.json}"
   [ -f "$approved/contracts.json" ] || return 0
-  python3 - "$file" "$approved" "${SWBP_PROTOTYPE_CHARS:-16000}" "${SWBP_ACTIVE_CONTRACTS:-$approved/contracts.json}" <<'PYPROTO'
-import json, sys
-from pathlib import Path
-file, approved, budget = sys.argv[1], Path(sys.argv[2]), int(sys.argv[3])
-try:
-    refs = json.loads(Path(sys.argv[4]).read_text()).get("prototype_refs") or {}
-except (OSError, json.JSONDecodeError):
-    sys.exit(0)
-for ref in refs.get(file, []):
-    path = approved / ref
-    if not (ref.startswith("prototype/") and ".." not in ref and path.is_file()):
-        continue
-    text = path.read_text(errors="replace")
-    if budget <= 0:
-        print(f"\n(prototype {ref} omitted: SWBP_PROTOTYPE_CHARS budget used up)")
-        continue
-    cut = text[:budget]
-    budget -= len(cut)
-    note = "" if len(cut) == len(text) else f"\n... (truncated at the prompt budget; {len(text) - len(cut)} more chars)"
-    print(f"\n### prototype ({ref}) — the CEO-approved reference for {file}: "
-          f"match its look, structure and behavior; it is NOT the file you write\n```\n{cut}{note}\n```")
-PYPROTO
+  # Every reference names a prototype/ path: without one, skip the interpreter (ordinary work).
+  grep -q 'prototype/' "$contracts" 2>/dev/null || return 0
+  python3 "$PLANE_DIR/scripts/prototype_fidelity.py" context "$file" "$approved" \
+    "$contracts" --budget "${SWBP_PROTOTYPE_CHARS:-16000}" || rc=$?
+  [ "$rc" = 0 ] || { echo "prototype references for $file do not fit the coder prompt (D-235)" >&2; return 1; }
 }
 # END prototype context
 
@@ -2006,6 +1990,19 @@ js_pending_files() {
     no_edit=$(task_no_edit "$task" "$file")
     [ "${no_edit%% *}" = 1 ] || echo "$file"
   done < <(python3 -c 'import json; [print(t["id"], t["file"]) for t in json.load(open("tasks/plan.json"))["tasks"]]')
+}
+# prototype_gate <file> — D-235: a file with an exact prototype reference must equal
+# it byte for byte; named adapt rules must keep the approved declarations. A file
+# with no reference, or a plain adapt reference, is not compared (no-op).
+prototype_gate() {
+  local out rc=0 contracts="${SWBP_ACTIVE_CONTRACTS:-scripts/.approved/contracts.json}"
+  grep -q 'prototype/' "$contracts" 2>/dev/null || return 0
+  out=$(python3 "$PLANE_DIR/scripts/prototype_fidelity.py" check "$1" scripts/.approved "$contracts" 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    1) pass=0; task_catch="prototype-fidelity"; evidence="prototype fidelity (D-342): $(printf '%s' "$out" | head -c 900)" ;;
+    *) die "the prototype fidelity check tooling error: $(printf '%s' "$out" | tr '\n' ' ' | head -c 300)" ;;
+  esac
 }
 # Restored tasks skip the task loop. Recheck the frozen interfaces together
 # before the verdict, including modules whose dependencies changed later.
@@ -4001,6 +3998,8 @@ while :; do
     # D-238: the module's frozen interface, before its tests (cheap, and a
     # missing export names the seam instead of failing every caller's test).
     [ "$pass" = "1" ] && module_gate "$file"
+    # D-235: an exact reference, or named adapt rules, compared deterministically.
+    [ "$pass" = "1" ] && prototype_gate "$file"
     if [ "$pass" != "1" ] && [ "$no_edit" = "1" ]; then
       die "No-edit task $id requires TPM review: $evidence"
     fi
@@ -4260,6 +4259,11 @@ fi
 # --- batch halt if anything escalated (batching goal: one operator round-trip) ---
 finalize_batch
 verify_frozen_modules
+if grep -q 'prototype/' "${SWBP_ACTIVE_CONTRACTS:-scripts/.approved/contracts.json}" 2>/dev/null; then
+  python3 "$PLANE_DIR/scripts/prototype_fidelity.py" check-all scripts/.approved \
+    "${SWBP_ACTIVE_CONTRACTS:-scripts/.approved/contracts.json}" \
+    || die "Built files differ from their CEO-approved prototype (D-342)"
+fi
 if [ -n "$RED_VERDICT_HEAD" ]; then
   if [ "$RED_VERDICT_HEAD" = "$(git rev-parse HEAD)" ]; then
     # Every recheck passes alone and nothing was rebuilt: the first verdict

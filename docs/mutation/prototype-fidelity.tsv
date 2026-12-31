@@ -1,0 +1,21 @@
+# D-342: planted faults in the prototype fidelity checks (D-235 extended). Each must turn a test red.
+# Suite: python3 -m pytest -q -x -p no:cacheprovider scripts/selftest/selftest_prototype.py scripts/selftest/selftest_gates.py::test_refreeze_applies_the_prototype_reference_rules
+scripts/prototype_fidelity.py	            if built != want:	            if False:	a redrawn copy of approved artwork is accepted
+scripts/prototype_fidelity.py	            if a != b:	            if False:	a changed approved CSS rule is accepted
+scripts/prototype_fidelity.py	        if size > budget:	        if False:	a reference too big for the coder prompt is frozen and later cut
+scripts/prototype_fidelity.py	    if budget < size:	    if False:	the coder prompt silently drops what does not fit
+scripts/prototype_fidelity.py	                    if r is None:	                    if False:	a named rule that the prototype lacks is frozen
+scripts/prototype_fidelity.py	            if isinstance(raw, dict) and set(raw) - KEYS:	            if False:	a reference can carry code written by the TPM
+scripts/prototype_fidelity.py	    hits = [b for ctx, sel, b in css_rules(css) if ctx == "" and sel == want]	    hits = [b for ctx, sel, b in css_rules(css) if sel == want]	a rule moved into a media query counts as kept
+scripts/prototype_fidelity.py	        if e["use"] == "adapt" and not e["rules"]:	        if False:	a reference that only asks for the look fails the build
+scripts/prototype_fidelity.py	        if strict:   # the freeze reads only a usable contracts file	        if True:	an app without contracts fails the prototype check
+scripts/orchestrate.sh	  prototype_context "$1" || return 1	  prototype_context "$1"	a prompt is built without the prototype that did not fit
+scripts/orchestrate.sh	    1) pass=0; task_catch="prototype-fidelity"	    1) task_catch="prototype-fidelity"	an attempt that redraws approved art passes
+scripts/refreeze.sh	    --budget "${SWBP_PROTOTYPE_CHARS:-16000}" || rejected	    --budget "${SWBP_PROTOTYPE_CHARS:-16000}" || true	a freeze with bad prototype references is kept
+scripts/prototype_fidelity.py	        if any(d.get("sha256") == sha for d in mine):	        if mine:	an approved file changed afterwards still counts as approved
+scripts/prototype_fidelity.py	        if env.get("checksum") != checksum or not hmac.compare_digest(str(env.get("hmac", "")), mac):	        if False:	an approval the CEO key did not sign is accepted
+scripts/prototype_fidelity.py	    elif designs and require_signature:	    elif False:	a signature that cannot be checked is taken as checked
+scripts/prototype_fidelity.py	        errs += probs	        pass	the freeze accepts a compared file nobody approved
+scripts/release_eligibility.py	        return False, "; ".join(probs)	        return True, "; ".join(probs)	a release goes out with an unapproved compared file
+scripts/prototype_fidelity.py	        if seen.get(ref) != sha:	        if False:	a VM freeze uses a file other than the one verified on the Mac
+scripts/prototype_fidelity.py	            errs += mac_verified(items)	            pass	a standalone VM freeze takes an unverifiable approval as verified

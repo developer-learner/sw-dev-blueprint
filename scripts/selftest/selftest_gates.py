@@ -2831,7 +2831,7 @@ def run_tpm_pack(tmp_path, with_delta=True, with_summary_generator=True):
     (repo / "scripts" / ".approved").mkdir(parents=True)
     (repo / "scripts" / "schemas").mkdir(parents=True)
     (repo / "docs").mkdir(parents=True)
-    for name in ("tpm-pack.sh", "spec_artifacts.py", "context-budget.py"):
+    for name in ("tpm-pack.sh", "spec_artifacts.py", "prototype_fidelity.py", "context-budget.py"):
         shutil.copy(SCRIPTS / name, repo / "scripts" / name)
     if with_summary_generator:
         shutil.copy(SCRIPTS / "standing-summary.py",
@@ -3960,7 +3960,7 @@ def stageable_repo(tmp_path):
         "git-provenance.sh",
         "refreeze.sh", "test-verdict.py",
         "phase-gate.sh",
-        "spec_artifacts.py",
+        "spec_artifacts.py", "prototype_fidelity.py",
         "check-spec-delta.py",
     ):
         target = tmp_path / "scripts" / name
@@ -7343,7 +7343,7 @@ def freezable_repo(tmp_path):
         "contracts-merge.py",
         "check-prd-additive.py",
         "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
-        "spec_artifacts.py",
+        "spec_artifacts.py", "prototype_fidelity.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
@@ -7631,7 +7631,7 @@ def _install_refreeze_scripts(repo):
         "contracts-merge.py",
         "check-prd-additive.py",
         "check-test-surface.py", "check-pinned-tests.py", "check-ui-tests.py",
-        "spec_artifacts.py",
+        "spec_artifacts.py", "prototype_fidelity.py",
         "check-spec-delta.py",
         "check-ac-postconditions.py",
         "check-test-direction.py",
@@ -13072,6 +13072,7 @@ check_budget() { :; }
 mark() { :; }
 clear_dependent_failures() { :; }
 module_gate() { echo module; }
+prototype_gate() { :; }
 ''' + REPORT_PASSED + r'''
 run_tests() {
   echo mapped
@@ -13390,6 +13391,7 @@ check_budget() { :; }
 mark() { :; }
 clear_dependent_failures() { :; }
 module_gate() { :; }
+prototype_gate() { :; }
 run_coder() { echo CODER; exit 6; }
 MAX_TASK_STRIKES=3
 prefetch_launch() { exit 6; }
@@ -13573,3 +13575,39 @@ def test_launcher_publishes_new_hooks_only_after_freeze(freezable_repo, monkeypa
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert pin.read_text() == f"ref={new}\ntrack=main\n"
     assert new in (app / ".git/swbp-hooks/pre-commit").read_text()
+
+
+@pytest.mark.parametrize("refs,approve,refused", [
+    ({"src/app.py": [{"from": "prototype/art.py", "use": "exact"}]}, True, None),
+    ({"src/app.py": [{"from": "prototype/art.py", "use": "exact"}]}, False, "has not approved its contents"),
+    ({"src/app.py": [{"from": "prototype/art.py", "use": "copy"}]}, True, "use must be adapt or exact"),
+    ({"src/app.py": [{"from": "prototype/art.py", "use": "exact", "code": "X = 1"}]}, True, "only from, use and rules"),
+])
+def test_refreeze_applies_the_prototype_reference_rules(freezable_repo, refs, approve, refused):
+    """D-342: the freeze refuses a reference that is not a file, a use and optional rules, and an exact
+    reference whose contents the CEO has not approved with the CEO approval key."""
+    repo = freezable_repo
+    incoming = repo / "scripts/.approved/incoming"
+    (incoming / "prototype").mkdir()
+    (incoming / "prototype" / "art.py").write_text("ART = 1\n")
+    contracts = json.loads((repo / "scripts/.approved/contracts.json").read_text())
+    contracts.update(erd_version=2, prototype_refs=refs)
+    (incoming / "contracts.json").write_text(json.dumps(contracts))
+    env = os.environ | {"SWBP_CEO_APPROVAL_KEY": "ceo-key"}
+    if approve:
+        subprocess.run([sys.executable, "scripts/prototype_fidelity.py", "approve", "prototype/art.py", "--from",
+                        "scripts/.approved/incoming", "--approved-by", "Yusuf", "--words", "yes"],
+                       cwd=repo, env=env, check=True, capture_output=True)
+    r = subprocess.run(["bash", "scripts/refreeze.sh", "--diff", "scripts/.approved/incoming"],
+                       cwd=repo, capture_output=True, text=True, env=env)
+    combined = r.stdout + r.stderr
+    # The fixture's carried src/app.py is one unrelated rejection (D-107) either way.
+    if refused:
+        assert "REFREEZE FAIL (D-235)" in combined and refused in combined, combined
+        assert "REFREEZE FAIL: 2 check(s) rejected this staging" in combined, combined
+    else:
+        assert "REFREEZE FAIL (D-235)" not in combined, combined
+        assert "src/app.py = prototype/art.py (exact)" in combined, combined
+        assert "REFREEZE FAIL: 1 check(s) rejected this staging" in combined, combined
+        assert "REFREEZE FAIL (D-235)" not in combined, combined
+        assert "src/app.py = prototype/art.py (exact)" in combined, combined
