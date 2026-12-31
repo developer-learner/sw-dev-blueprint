@@ -363,6 +363,9 @@ def test_informative_failures_keep_the_retry(tmp_path):
         ("test-verdict", "mapped tests failing: tests/u.py::t_a — tests/u.py::"
                          "t_a: TimeoutError: Timeout 30000ms exceeded; page errors: "
                          "ReferenceError: moveDayToPast is not defined"),
+        ("test-verdict", "mapped tests failing: COLLECTION_ERROR (see .cache/test-report.json)"
+                         " — collection: tests/test_describe.py: ImportError: cannot import"
+                         " name 'describe' from 'src.split' (/work/src/split.py)"),
         ("lint-changed", "lint failed (D-74): src/a.py:3:1 F401 unused import"),
         ("apply-edit-blocks", "SEARCH block 2 not found in src/a.py"),
     ]
