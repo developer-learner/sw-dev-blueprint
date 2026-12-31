@@ -1,2 +1,3 @@
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_catch_and_report.py
 scripts/orchestrate.sh	  pass=0; evidence="smoke_check failed: $1${detail:+ — $detail}"; task_catch="smoke-check"	  :	smoke failure ignored
 scripts/orchestrate.sh	  out=$("$PLANE_DIR/scripts/sandbox-run.sh" -- sh -c "$1" 2>&1) || rc=$?	  :	smoke never run

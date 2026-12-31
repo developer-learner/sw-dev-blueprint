@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_acceptance_boundaries.py
 scripts/test-verdict.py	if type(r.get("exitcode")) is not int or r["exitcode"] != runner:	if False:	exitcode cross-check off
 scripts/test-verdict.py	if type(summary.get("total")) is not int or summary["total"] != len(tests):	if False:	summary/record consistency off
 scripts/test-verdict.py	if not failed_collectors and (missing or unexpected):	if False:	frozen coverage check off

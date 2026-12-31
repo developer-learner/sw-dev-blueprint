@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x -n 6 scripts/selftest/selftest_build_correctness.py scripts/selftest/selftest_gates.py::test_construct_one_file_prefers_latest_tpm_verbatim_brief
 scripts/validate-plan.py	            family_map.setdefault(family, owner)	            pass	stated owner ignored
 scripts/validate-plan.py	            family_map.setdefault(family, owner)	            family_map[family] = owner	ERD row overrides a contract pin
 scripts/validate-plan.py	                if len(away) == len(t["tests"]) and not spec_pinned.intersection(away):	                if False:	task stripped of its only signal

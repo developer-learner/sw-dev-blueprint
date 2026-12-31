@@ -523,6 +523,14 @@ class History:
         self.write(".gate-paths", "build=src/\n")
         self.commit("[success] spec v1", "pipeline", {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}}})})
 
+    @classmethod
+    def copy_of(cls, template, root):
+        """A private copy of a history built once (C11b): same commits, same files."""
+        shutil.copytree(template, root, symlinks=True)
+        past = cls.__new__(cls)
+        past.root, past.day = root, "2026-12-29"
+        return past
+
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1259,14 +1267,22 @@ def reported(past, text, commit=True):
     return row
 
 
-@pytest.fixture
-def settled(past):
+@pytest.fixture(scope="session")
+def settled_template(tmp_path_factory):
+    """The settled history, built once per test worker (C11b). Every test still
+    gets its own copy, so no test sees another's changes."""
+    past = History(tmp_path_factory.mktemp("settled") / "past")
     past.freeze(2, "Cancel.")
     past.build("src/a.js", BODY, HANDED)
     past.finish(2)
     told(past, LATE)
     assert published(past).returncode == 0 and "NOT CHECKED: no closing report was kept" in published(past).stdout
-    return past
+    return past.root
+
+
+@pytest.fixture
+def settled(tmp_path, settled_template):
+    return History.copy_of(settled_template, tmp_path / "past")
 
 
 @pytest.mark.parametrize("false", ["Every file was built by the coder. Nothing was handed over.", "All green.",
@@ -1305,6 +1321,16 @@ def test_a_report_against_a_mere_suspicion_is_not_called_false(past):
     past.finish(2)
     row = reported(past, "Every file was built by the coder.")
     assert row["false"] == [] and row["unclear"] and published(past).returncode == 0
+
+
+def test_a_milestone_without_a_closing_report_is_shown_as_not_checked(past):
+    """No closing report kept: the release says so rather than passing in silence."""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    told(past, LATE)
+    done = published(past)
+    assert done.returncode == 0 and "NOT CHECKED: no closing report was kept" in done.stdout
 
 
 @pytest.mark.parametrize("mine", [True, False])
