@@ -94,6 +94,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# has_python_source <dir>: true when <dir> holds, at any depth, a .py or .pyi
+# file that mypy would collect. Mirrors mypy's own directory walk: it skips
+# directories and files whose names start with a dot, and directories named
+# __pycache__, site-packages or node_modules; it follows links to files.
+has_python_source() {
+  [ -n "$(find "$1" \( -type d \( -name '.?*' -o -name __pycache__ -o -name site-packages -o -name node_modules \) ! -path "$1" -prune \) \
+           -o \( -type f -o -type l \) \( -name '*.py' -o -name '*.pyi' \) ! -name '.*' -print 2>/dev/null | head -n 1)" ]
+}
+
 echo "release-gate: push updates $PROTECTED_REF at $PUSH_SHA — verifying that exact commit before publication..." >&2
 materialize() {  # a repository with nothing but the pushed commit; the objects are borrowed, never written
   local common
@@ -151,10 +160,15 @@ if [ -f "$TMPTREE/.swbp" ]; then
   [ -d "$PUSH_REPO/.venv/bin" ] && PATH="$PUSH_REPO/.venv/bin:$PATH"
   if [ -d "$TMPTREE/src" ]; then
     for tool in "ruff check src/" "mypy --explicit-package-bases src/"; do
-      if command -v "${tool%% *}" >/dev/null 2>&1; then
-        ( cd "$TMPTREE" && eval "$tool" ) >&2 || app_ok=0
-      else
+      if ! command -v "${tool%% *}" >/dev/null 2>&1; then
         echo "release-gate: note — ${tool%% *} not installed; CI still enforces it." >&2
+      elif [ "${tool%% *}" = mypy ] && ! has_python_source "$TMPTREE/src"; then
+        # D-344: mypy exits 2 ("There are no .py[i] files") on a source
+        # directory with nothing for it to check, which refused every push of
+        # a JavaScript-only app wherever mypy happened to be installed.
+        echo "release-gate: note — mypy skipped: src/ holds no Python files it would check." >&2
+      else
+        ( cd "$TMPTREE" && eval "$tool" ) >&2 || app_ok=0
       fi
     done
   fi
