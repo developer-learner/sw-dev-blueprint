@@ -313,6 +313,159 @@ def test_repair_brief_fallback_and_cap():
     assert capped.endswith("...")
 
 
+def test_non_repair_rejects_newline_gluing(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    lifecycle.git(repo, "init", "-q")
+    lifecycle.git(repo, "config", "user.name", "test")
+    lifecycle.git(repo, "config", "user.email", "test@example.com")
+    (repo / "src").mkdir()
+    initial = "L1\nL2\nL3\n"
+    (repo / FILE).write_text(initial)
+    lifecycle.commit_all(repo, "baseline")
+    monkeypatch.chdir(repo)
+
+    packet = dict(
+        file=FILE,
+        chunk="lines",
+        sha256=h.digest(initial.encode()),
+        regions={"mid": [2, 2], "tail": [3, 3]},
+        ac=[1],
+        changes=[
+            dict(id="a", region="mid", ac=[1], phase=1, after=[], instruction="Edit L2."),
+            dict(id="b", region="tail", ac=[1], phase=2, after=["a"], instruction="Edit L3."),
+        ],
+    )
+    state_path = tmp_path / "T1"
+    h.save(
+        state_path,
+        dict(
+            packet=packet,
+            reply={"groups": [["a"], ["b"]]},
+            index=0,
+            sha=packet["sha256"],
+            regions=dict(packet["regions"]),
+        ),
+    )
+
+    # Missing trailing newline glues L2_edited onto protected L3.
+    (repo / FILE).write_bytes(b"L1\nL2_editedL3\n")
+    with pytest.raises(ValueError, match="missing trailing newline before line 3"):
+        h.step("check", state_path, FILE)
+
+    # Emptying the region cleanly (no glued suffix) is allowed and formats as an insertion point.
+    (repo / FILE).write_bytes(b"L1\nL3\n")
+    h.step("check", state_path, FILE)
+    next_state = h.parse(state_path.with_suffix(".next").read_text())
+    assert next_state["regions"]["mid"] == [2, 1]
+    assert next_state["regions"]["tail"] == [2, 2]
+
+
+def test_emptied_region_formats_as_insertion_point(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    content = "L1\nL3\n"
+    (repo / FILE).write_text(content)
+    monkeypatch.chdir(repo)
+
+    packet = dict(
+        file=FILE,
+        chunk="lines",
+        sha256=h.digest(content.encode()),
+        regions={"mid": [2, 2]},
+        ac=[1],
+        changes=[
+            dict(id="a", region="mid", ac=[1], phase=1, after=[], instruction="Insert replacement."),
+        ],
+    )
+    state_path = tmp_path / "T1"
+    h.save(
+        state_path,
+        dict(
+            packet=packet,
+            reply={"groups": [["a"]]},
+            index=0,
+            sha=packet["sha256"],
+            regions={"mid": [2, 1]},
+        ),
+    )
+    h.step("brief", state_path, FILE)
+    out = capsys.readouterr().out
+    assert "Assigned region: insert before line 2." in out
+    assert "lines 2 through 1" not in out
+
+    rep = h.repair_brief(
+        packet,
+        {"mid": [2, 1], "tail": [2, 2]},
+        content,
+        "src/main.py:2: 'missingSym' is not defined",
+    )
+    assert "mid: insert before line 2, tail: 2-2" in rep
+    assert "2-1" not in rep
+
+
+@pytest.mark.parametrize("ceiling_hit", [False, True])
+def test_intermediate_group_resets_strikes_with_file_ceiling(tmp_path, monkeypatch, ceiling_hit):
+    monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
+    if ceiling_hit:
+        monkeypatch.setenv("SWBP_HIERARCHY_MAX_RETRIES", "2")
+    builder = lifecycle.make_builder(tmp_path)
+    (builder / "scripts/llm-call.sh").write_text(STUB)
+    lifecycle.commit_all(builder, "scripted model replies")
+    app = lifecycle.App(tmp_path / "run", builder).create()
+    curl = app.root / "bin/curl"
+    curl.write_text("#!/bin/sh\nexit 0\n")
+    curl.chmod(0o755)
+    (app.repo / "src").mkdir()
+    (app.repo / FILE).write_text(SOURCE)
+    lifecycle.commit_all(app.repo, "baseline")
+    monkeypatch.chdir(app.repo)
+    criteria = "- AC-1: WHEN values are read, the app SHALL return ten and twenty."
+    app.stage(
+        [FILE],
+        {},
+        pins={"tests/test_numbers.py::test_numbers": FILE},
+        tests={
+            "test_numbers.py": "from src.main import FIRST, SECOND\n\n\ndef test_numbers():\n    assert (FIRST, SECOND) == (10, 20)\n"
+        },
+        criteria=criteria,
+        prd="# PRD\n\n" + criteria + "\n",
+        erd="# ERD\n\nTwo integer constants.\n",
+        entry_points=["src.main:FIRST", "src.main:SECOND"],
+        routes=[],
+        schemas=[],
+        errors=[],
+    )
+    delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    delta.write_text(
+        delta.read_text().split("## Coder briefs")[0] + h.render([inventory()])
+    )
+    # Group 1 fails scope once, succeeds on retry (with wrong FIRST=11);
+    # Group 2 succeeds (triggering acceptance failure).
+    # Without ceiling_hit: strike reset lets acceptance enter targeted repair and pass.
+    # With ceiling_hit (SWBP_HIERARCHY_MAX_RETRIES=2): acceptance failure hits ceiling and escalates.
+    replies = [
+        ("em", '{"groups":[["a"],["b"]]}'),
+        ("coder", lifecycle.edit("SECOND = 2", "SECOND = 99")),
+        ("coder", lifecycle.edit("FIRST = 1", "# First value\nFIRST = 11")),
+        ("coder", lifecycle.edit("SECOND = 2", "SECOND = 20")),
+        ("coder", lifecycle.edit("FIRST = 11", "FIRST = 10")),
+    ]
+    (app.root / "replies").write_text(json.dumps(replies))
+    assert app.freeze().returncode == 0
+    result = app.build()
+    if ceiling_hit:
+        assert result.returncode != 0
+        assert "reached hierarchical file retry ceiling (2/2)" in result.stdout
+        assert not (app.root / "request-4").exists()
+    else:
+        assert result.returncode == 0, result.stdout[-3500:] + result.stderr[-2000:]
+        assert Path(FILE).read_text() == "# First value\nFIRST = 10\nSECOND = 20\n"
+        assert (app.root / "request-4").exists()
+
+
+
 def test_native_js_diagnostic_recovers_remote_declaration_and_cleanup():
     failure = (
         "JavaScript check (D-290): src/static/app.js:696: uses streamState, "

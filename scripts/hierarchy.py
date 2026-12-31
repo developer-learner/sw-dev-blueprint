@@ -367,10 +367,14 @@ def failure_identifiers(failure):
     return found
 
 
+def format_span(lo, hi):
+    return f"insert before line {lo}" if hi < lo else f"{lo}-{hi}"
+
+
 def repair_brief(packet, assigned, source_text, failure=""):
     """Build a targeted repair brief with failing lines, regions, TPM instructions, and errors."""
     file = packet["file"]
-    spans = ", ".join(f"{name}: {lo}-{hi}" for name, (lo, hi) in assigned.items())
+    spans = ", ".join(f"{name}: {format_span(lo, hi)}" for name, (lo, hi) in assigned.items())
     parts = [
         f"All groups for {file} have applied. Fix only the reported acceptance failure. "
         f"Edit only these current line ranges (inclusive): {spans}. "
@@ -430,8 +434,9 @@ def repair_brief(packet, assigned, source_text, failure=""):
                     if relevant:
                         reg_insts = relevant
                 if reg_insts:
+                    span_label = f"lines {lo}-{hi}" if lo <= hi else format_span(lo, hi)
                     inst_blocks.append(
-                        f"[{reg} (lines {lo}-{hi})]\n"
+                        f"[{reg} ({span_label})]\n"
                         + "\n".join(f"- {ins}" for ins in reg_insts)
                     )
             if inst_blocks:
@@ -482,7 +487,8 @@ def step(action, path, file, failure_path=None):
             )
             return
         start, end = state["regions"][region]
-        print(f"{brief}\nAssigned region: lines {start} through {end}.")
+        span_text = format_span(start, end) if end < start else f"lines {start} through {end}"
+        print(f"{brief}\nAssigned region: {span_text}.")
         return
     before = subprocess.check_output(["git", "show", f"HEAD:{file}"])
     require(digest(before) == state["sha"], "committed source changed since last group")
@@ -497,6 +503,11 @@ def step(action, path, file, failure_path=None):
             and current.startswith(prefix)
             and current.endswith(suffix),
             f"edit outside {region}",
+        )
+        middle = current[len(prefix) : len(current) - len(suffix)]
+        require(
+            not suffix or not middle or middle.endswith(b"\n"),
+            f"edit outside {region}: missing trailing newline before line {end + 1}",
         )
         require(current != before, "missing edit")
         shift = len(current.splitlines()) - len(lines)

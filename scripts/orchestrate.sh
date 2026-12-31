@@ -4005,6 +4005,7 @@ while :; do
         # A commit preserves each call's provenance. Only the final group
         # reaches acceptance, the completion ledger and downstream tasks.
         rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
+        set_counter "$id" strikes 0
         under_test=""
         mark "task $id group committed"
         continue
@@ -4177,6 +4178,15 @@ while :; do
     fi
   fi
   strikes=$(counter "$id" strikes)
+  if [ -n "${HIERARCHY:-}" ]; then
+    file_retry_ceiling="${SWBP_HIERARCHY_MAX_RETRIES:-6}"
+    file_retries=$(counter "$id" brief_attempts)
+    if [ "$file_retries" -ge "$file_retry_ceiling" ] && [ "$strikes" -lt "$MAX_TASK_STRIKES" ]; then
+      echo "task $id reached hierarchical file retry ceiling ($file_retries/$file_retry_ceiling) — escalating"
+      strikes=$MAX_TASK_STRIKES
+      set_counter "$id" strikes "$strikes"
+    fi
+  fi
   if [ "$task_catch" = test-verdict ] && [ "$MAX_TASK_STRIKES" -gt 1 ]; then
     if [ "$strikes" -ge "$MAX_TASK_STRIKES" ]; then
       repair_history exhausted "$evidence" || continue
