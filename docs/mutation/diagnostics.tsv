@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x -n 6 scripts/selftest/selftest_external_staging.py scripts/selftest/selftest_diagnostics_telemetry.py scripts/selftest/selftest_phase2_instruction_quality.py
 scripts/refreeze.sh	  trap 'rm -rf "$EXT_STAGE_TMP"' EXIT	  trap - EXIT	a refused import leaves its copy
 scripts/refreeze.sh	trap 'rm -rf "$PREVIEW" ${EXT_STAGE_TMP:+"$EXT_STAGE_TMP"}' EXIT	trap 'rm -rf "$PREVIEW"' EXIT	a rejected staging leaves its copy
 scripts/refreeze.sh	  rm -rf "$PREVIEW" ${EXT_STAGE_TMP:+"$EXT_STAGE_TMP"}	  rm -rf "$PREVIEW"	a failed freeze leaves its copy

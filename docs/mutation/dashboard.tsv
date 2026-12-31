@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_dashboard.py
 scripts/dashboard.py	    elif escalation_outstanding(st):	    elif st.escalation:	any leftover escalation asks for the TPM
 scripts/dashboard.py	    elif escalation_outstanding(st):	    elif False:	a genuine escalation is hidden
 scripts/dashboard.py	        return version > st.version	        return True	an answered escalation stays

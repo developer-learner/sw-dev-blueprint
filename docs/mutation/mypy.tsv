@@ -1,2 +1,3 @@
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_mypy_cache.py scripts/selftest/selftest_gates.py::test_run_tests_a_type_check_that_never_ran_is_not_a_type_error
 scripts/orchestrate.sh	  if [ "$MYPY_RC" -ne 0 ]; then	  if false; then	type errors ignored
 scripts/orchestrate.sh	for lane in os.environ["SWBP_BUILD_DIRS"].split()	for lane in ("src",)	code outside src/ reuses an old result
