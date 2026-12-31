@@ -21,7 +21,7 @@
 
 ## Decisions
 
-## D-337 — 2026-12-31 — Reports are scoped by an explicit range that covers all of the reported work
+## D-340 — 2026-12-31 — Reports are scoped by an explicit range that covers all of the reported work
 
 **Decision:** CLAUDE.md's Reporting section and Operating Rule 1, and TPM-ROLE's "Reports reconcile against the tree", no longer scope a report from `docs/.pm-last-review`. A report states an explicit Git range, `<base>..HEAD`, and why that base. By default the base is the commit the work started from (the pre-work base commit through HEAD, such as the merge base with main or the last `[success]` before the milestone). The range must cover every commit of the reported work: a later or narrower range that leaves relevant work out is not allowed. Every claim is still reconciled against the repository. The marker file stays, untouched, as a historical record.
 
@@ -30,6 +30,26 @@
 **Reason:** CEO decision 2026-12-31 after audit C8. Supersedes D-19's use of the marker for scoping; D-19's rule that no agent writes the marker, and that the PM's source-side reconciliation stays, still holds.
 
 **Do not suggest:** scoping a report from a range chosen to exclude part of the work; writing, advancing or deleting `docs/.pm-last-review`; dropping the reconciliation against repository evidence.
+
+## D-337 — 2026-12-30 — The closing report names the hand repairs since the last milestone
+
+**Decision:** the closing report (D-322) lists the commits that `post_success_fixes`
+already counts (D-211): hand commits to the build lane between the previous `[success]`
+and this milestone's first freeze, with their titles, ten at most. "None" and "not known"
+are told apart. The CEO playbook's `git log --grep=live-fix` step is removed, and the
+`## Results` line written at success no longer says "validated": it says the CEO has not
+yet checked the product.
+**Reason:** the reliability review of 2026-12-30. The grep found 0 in Testchat since
+Dec 20, where about 14 fix commits landed outside the pipeline, and 4 in Everything,
+which had about 8; the count that would show green milestones shipping faults read as
+zero. D-211 counted these commits since October but only into metrics.tsv, which nobody
+was asked to read.
+**Limits:** a feature the CEO builds directly (D-132) is listed beside the fixes; the
+titles let a reader tell them apart, and the report does not guess. Repairs to a
+milestone show in the next milestone's closing report, never at its own close-out. The
+section is worded to match none of the adherence audit's patterns, and the audit leaves it
+out of what it reads (D-333), so a commit title can never count as telling the CEO something.
+**Do not suggest:** a label that someone must remember to write, or a second count.
 
 ## D-336 — 2026-12-30 — Retire the D-80 debt warning, correct stale role text, and reuse fixed git reads inside a finish step
 

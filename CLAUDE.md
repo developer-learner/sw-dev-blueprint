@@ -198,7 +198,7 @@ verdict green = done (D-112).
 
 ## Reporting
 
-When summarizing work (status reports, commit scoping, progress updates), report against an explicit Git range that covers ALL of the work being reported (D-337):
+When summarizing work (status reports, commit scoping, progress updates), report against an explicit Git range that covers ALL of the work being reported (D-340):
 
 1. Choose the base: the commit the work started from. By default the range is that pre-work base commit through HEAD; the base is, for example, `git merge-base origin/main HEAD` for a branch, or the last `[success]` commit before a milestone.
    ```

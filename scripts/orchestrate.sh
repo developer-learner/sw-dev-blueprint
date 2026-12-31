@@ -4625,7 +4625,7 @@ if [ "$TESTS_RC" -eq 0 ]; then
 
 ## Results
 
-  $_verdict_note. Feature built and validated.${LOAD_ONLY_NOTE}${FLAKE_NOTE}${LEGACY_NOTE:-}
+  $_verdict_note. Feature built; the CEO has not yet checked the product (D-44).${LOAD_ONLY_NOTE}${FLAKE_NOTE}${LEGACY_NOTE:-}
 EOF
   # D-126 ordering + M2b criterion 4: persist -> commit -> teardown, so a
   # failed [success] commit surfaces (nonzero exit, checkpoint kept) instead of
