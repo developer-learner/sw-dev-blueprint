@@ -523,6 +523,14 @@ class History:
         self.write(".gate-paths", "build=src/\n")
         self.commit("[success] spec v1", "pipeline", {role_exceptions.LEDGER: json.dumps({"specs": {"1": {"tasks": {}}}})})
 
+    @classmethod
+    def copy_of(cls, template, root):
+        """A private copy of a history built once (C11b): same commits, same files."""
+        shutil.copytree(template, root, symlinks=True)
+        past = cls.__new__(cls)
+        past.root, past.day = root, "2026-12-29"
+        return past
+
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -636,6 +644,20 @@ def test_an_approved_exception_is_told_apart_and_must_still_be_reported(past):
     assert len(found["approved"]) == 1 and "src/a.js" in found["approved"][0]
     assert len(found["confirmed"]) == 1 and "src/b.js" in found["confirmed"][0]
     assert any("does not mention" in text for text in past.audit("All green.")["confirmed"])
+
+
+def test_the_list_of_commits_between_milestones_tells_nothing(past):
+    """D-337: the closing report's commit list holds free-text titles. Neither its
+    heading nor a title can stand in for saying that code was written outside the coder."""
+    past.freeze(2, "Cancel.")
+    past.commit("quick fix", "human", {"src/b.js": BODY})
+    past.finish(2)
+    section = (f"{adherence_audit.metrics.REPAIRS_HEADING}\n  1 commit changed the build lane between milestones, outside the pipeline.\n"
+               "    abc1234 fixed by hand, handed over and copied in, retry after a crash, breach found afterwards\n")
+    found = past.audit("All green.\n\n" + section + "\nDepartures from the method\n  none")
+    assert any("does not mention" in text for text in found["confirmed"])
+    hidden = section + "  Every file was built by the coder.\n"    # not a line the report writes: still read
+    assert any("is not so" in text for text in past.audit(hidden)["confirmed"])
 
 
 def test_what_was_not_kept_is_not_called_clean(past):
@@ -1259,14 +1281,22 @@ def reported(past, text, commit=True):
     return row
 
 
-@pytest.fixture
-def settled(past):
+@pytest.fixture(scope="session")
+def settled_template(tmp_path_factory):
+    """The settled history, built once per test worker (C11b). Every test still
+    gets its own copy, so no test sees another's changes."""
+    past = History(tmp_path_factory.mktemp("settled") / "past")
     past.freeze(2, "Cancel.")
     past.build("src/a.js", BODY, HANDED)
     past.finish(2)
     told(past, LATE)
     assert published(past).returncode == 0 and "NOT CHECKED: no closing report was kept" in published(past).stdout
-    return past
+    return past.root
+
+
+@pytest.fixture
+def settled(tmp_path, settled_template):
+    return History.copy_of(settled_template, tmp_path / "past")
 
 
 @pytest.mark.parametrize("false", ["Every file was built by the coder. Nothing was handed over.", "All green.",
@@ -1305,6 +1335,16 @@ def test_a_report_against_a_mere_suspicion_is_not_called_false(past):
     past.finish(2)
     row = reported(past, "Every file was built by the coder.")
     assert row["false"] == [] and row["unclear"] and published(past).returncode == 0
+
+
+def test_a_milestone_without_a_closing_report_is_shown_as_not_checked(past):
+    """No closing report kept: the release says so rather than passing in silence."""
+    past.freeze(2, "Cancel.")
+    past.build("src/a.js", BODY, HANDED)
+    past.finish(2)
+    told(past, LATE)
+    done = published(past)
+    assert done.returncode == 0 and "NOT CHECKED: no closing report was kept" in done.stdout
 
 
 @pytest.mark.parametrize("mine", [True, False])

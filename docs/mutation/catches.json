@@ -1,0 +1,595 @@
+{
+ "format": 1,
+ "source": "mutation campaign on tree 9dbd64d (results to 2026-12-30T17:23Z), first failing test per caught fault",
+ "note": "Tests that caught each fault in an earlier run. mutation-pass.sh --catches tries them first; see scripts/mutation_catches.py.",
+ "catches": [
+  {
+   "key": "13c05586a5d27da5051bea2dba40d534e2d85240be4a2db9411a78bbe207cf11",
+   "list": "build-correctness.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_brief_repair_leaves_stale_and_committed_plans_alone"
+   ]
+  },
+  {
+   "key": "1ccc7a9cda5348ffe55e6a3849799d39f19f58b017ca0501bce6f71417900758",
+   "list": "build-correctness.tsv",
+   "file": "scripts/refreeze_delta.py",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_the_pin_gate_offers_the_last_owner_and_still_rejects"
+   ]
+  },
+  {
+   "key": "0508bed922db826f86b229f85c622d1c824d97a82f4be52ca55185943889a7de",
+   "list": "build-correctness.tsv",
+   "file": "scripts/validate-plan.py",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_a_contract_pin_beats_a_delta_row_and_a_split_row_owns_nothing"
+   ]
+  },
+  {
+   "key": "665f4f719964541ca024b79044ec73309b33c443f28d88f8b8ec0ed5d1f7af50",
+   "list": "build-correctness.tsv",
+   "file": "scripts/validate-plan.py",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_brief_repair_leaves_stale_and_committed_plans_alone"
+   ]
+  },
+  {
+   "key": "94ee6e1516f9e0b59ee8496fb9106bab720809df94c0267c8f8da5adcbde8caf",
+   "list": "build-correctness.tsv",
+   "file": "scripts/validate-plan.py",
+   "tests": [
+    "scripts/selftest/selftest_gates.py::test_construct_one_file_prefers_latest_tpm_verbatim_brief"
+   ]
+  },
+  {
+   "key": "abab49198f5393b002622a7e422063e6add21c35c45046eb2d1fcfefa3633aa5",
+   "list": "build-correctness.tsv",
+   "file": "scripts/validate-plan.py",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_a_task_keeps_its_only_acceptance_signal"
+   ]
+  },
+  {
+   "key": "de5e1d90ec390f7e9c3443ec6c7c42a5660bd8d78abcbf1251aabeb87c1c9ea0",
+   "list": "build-correctness.tsv",
+   "file": "scripts/validate-plan.py",
+   "tests": [
+    "scripts/selftest/selftest_build_correctness.py::test_a_one_file_repair_follows_a_new_dependency"
+   ]
+  },
+  {
+   "key": "c854cf361d48a590447d29a89eda4266fcc82acb8cc236cc9f68579146cf77cc",
+   "list": "build-guards.tsv",
+   "file": "scripts/authorship.py",
+   "tests": [
+    "scripts/selftest/selftest_authorship.py::test_code_given_only_on_the_retry_counts_as_given"
+   ]
+  },
+  {
+   "key": "fc675237935f0f576d9913ab3fa589065ee855aceedffdab6bd76748c593a13b",
+   "list": "build-guards.tsv",
+   "file": "scripts/milestone_plane.py",
+   "tests": [
+    "scripts/selftest/selftest_build_guards.py::test_cancelling_keeps_unsaved_work_and_a_new_start_rebuilds_everything"
+   ]
+  },
+  {
+   "key": "7af45af2440fb6b015230a446f48890d8470d1db9e7641cf1c3d161e3fb7e122",
+   "list": "build-guards.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_accepted_files_are_rechecked_together_before_the_coder"
+   ]
+  },
+  {
+   "key": "b5de4ba87545dc93ec44c451e143d44e461fb2a6a002dd0bf162b21a3203a4d8",
+   "list": "build-guards.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_js_check.py::test_a_script_is_checked_before_the_file_it_needs_is_written"
+   ]
+  },
+  {
+   "key": "b62f2f2d5affae378c86d7a6a207b9a6f966e461348dd9d5a388a823f5556d14",
+   "list": "build-guards.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_js_check.py::test_a_script_is_checked_before_the_file_it_needs_is_written"
+   ]
+  },
+  {
+   "key": "fd7fbec0687dc1db17c8e1fecf4021e9007f3794d5483eada1366c45a97304cc",
+   "list": "build-guards.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_broken_accepted_file_is_found_and_rebuilt_before_the_coder_goes_on"
+   ]
+  },
+  {
+   "key": "b05a20e0169238841faf127b047eaf9c801220f3ac940dce56e3fb3fa91c41f0",
+   "list": "build-guards.tsv",
+   "file": "scripts/pytest_plugins/swbp_js_check.cjs",
+   "tests": [
+    "scripts/selftest/selftest_js_check.py::test_a_broken_file_is_named_with_the_line[import { save } from './store.js';\\nsave(;-app.js: does not parse: Unexpected token (2:5)]",
+    "scripts/selftest/selftest_js_check.py::test_a_broken_file_is_named_with_the_line[import { all } from './store.js';\\nimport { all } from './store.js';-'all' has already been declared]",
+    "scripts/selftest/selftest_js_check.py::test_a_broken_file_is_named_with_the_line[import { load } from './store.js';\\nload();-app.js:1: imports load from ./store.js, which does not export it]",
+    "scripts/selftest/selftest_js_check.py::test_a_broken_file_is_named_with_the_line[import { save } from './stores.js';\\nsave();-app.js:1: imports ./stores.js, which does not exist]",
+    "scripts/selftest/selftest_js_check.py::test_a_broken_file_is_named_with_the_line[import { gone } from '/static/store.js';-does not export it]"
+   ]
+  },
+  {
+   "key": "4214b1788dfad047ab14e10e0628b3b865450fd70e451b4b6af1a4b843c33489",
+   "list": "build-guards.tsv",
+   "file": "scripts/readiness.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_scoped_verdict_that_ran_everything_is_ready"
+   ]
+  },
+  {
+   "key": "de54cda0a7dcfbfc57c701784d835918bea2fb6e3629043324b4e1d2f38128da",
+   "list": "build-guards.tsv",
+   "file": "scripts/vm-sync",
+   "tests": [
+    "scripts/selftest/selftest_vm_sync.py::test_a_run_does_not_start_on_a_red_ci"
+   ]
+  },
+  {
+   "key": "e07abb0186bfa13066c20d8302ade9d29780c81e69d35eb6ec4fd7053fff171c",
+   "list": "build-guards.tsv",
+   "file": "scripts/vm-sync",
+   "tests": [
+    "scripts/selftest/selftest_vm_sync.py::test_discard_removes_the_vm_clone_and_blocks_landing"
+   ]
+  },
+  {
+   "key": "3c5a6ddedbe57b2f993a808027a39826987d2568cdbe1e1e8aa11c8d87113418",
+   "list": "build-guards.tsv",
+   "file": "scripts/vm_land.py",
+   "tests": [
+    "scripts/selftest/selftest_vm_sync.py::test_uncommitted_host_edit_to_a_touched_file_is_rejected"
+   ]
+  },
+  {
+   "key": "f7af4589de4481741315dc217dd7bef4a35c1a55836f7a7a8468238604f1aadc",
+   "list": "build-guards.tsv",
+   "file": "scripts/vm_land.py",
+   "tests": [
+    "scripts/selftest/selftest_vm_sync.py::test_host_branch_moved_since_snapshot_is_rejected"
+   ]
+  },
+  {
+   "key": "0852b5539c7492bb660414ab5e35b6e0eff5c57a8b90ad0a5ffb42e5904f40cc",
+   "list": "coder-reply-format.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_catch_and_report.py::test_report_mixed_with_a_change_is_refused_not_applied"
+   ]
+  },
+  {
+   "key": "0966be9839a8bf0ca5a218bc4afbd0bf5148f4f832b0d2eb0aa430cec262762e",
+   "list": "dashboard.tsv",
+   "file": "scripts/dashboard.py",
+   "tests": [
+    "scripts/selftest/selftest_dashboard.py::test_a_new_spec_answers_the_old_escalation"
+   ]
+  },
+  {
+   "key": "44a697759b1a2257784cb99d55c1f5008538f5670a70773d750f40de424a13af",
+   "list": "dashboard.tsv",
+   "file": "scripts/dashboard.py",
+   "tests": [
+    "scripts/selftest/selftest_dashboard.py::test_a_failure_right_after_a_freeze_is_shown"
+   ]
+  },
+  {
+   "key": "4865f6fe5ad04174df5db0380d43d8e65c0217ab65c294fe78bbf2caa08f75db",
+   "list": "dashboard.tsv",
+   "file": "scripts/dashboard.py",
+   "tests": [
+    "scripts/selftest/selftest_dashboard.py::test_a_run_that_landed_the_success_is_built_whatever_its_exit_code"
+   ]
+  },
+  {
+   "key": "6072a7c0018c22d80bffb0220090d266d131ab7563c3514326508187dfcb577a",
+   "list": "dashboard.tsv",
+   "file": "scripts/dashboard.py",
+   "tests": [
+    "scripts/selftest/selftest_dashboard.py::test_a_build_with_no_record_of_its_end_is_unknown[True]"
+   ]
+  },
+  {
+   "key": "58195186f5b3f82167d3009f7f9a176e6b76ba3933663005172f7e855cdf8146",
+   "list": "diagnostics.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_diagnostics_telemetry.py::test_the_exit_row_is_classified_from_the_reason[em--llm-call FAIL: cannot reach http://x (refused)-EM call failed (see x)-model]",
+    "scripts/selftest/selftest_diagnostics_telemetry.py::test_the_exit_row_is_classified_from_the_reason[em--llm-call FAIL: cannot reach http://x (refused)-no plan to go on with-model]"
+   ]
+  },
+  {
+   "key": "8c4b5e34bea8690ab03872eb75fc817b3f1f1231b17416ad7609d564a3dfb69d",
+   "list": "diagnostics.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_phase2_instruction_quality.py::test_an_oversized_em_request_warns_and_stops_only_when_asked[1-70000-0-True]"
+   ]
+  },
+  {
+   "key": "9008a5decb9ccd06a317d5855cd45d86116f1a3228220b37d7bff9f8cc5caf21",
+   "list": "diagnostics.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_diagnostics_telemetry.py::test_the_exit_row_is_classified_from_the_reason[--llm-call FAIL: cannot reach http://x (refused)-working tree is dirty-unknown]"
+   ]
+  },
+  {
+   "key": "a91698b1feb2b296ba5819c75013bafc5c3794fe26cac58ad6e4b3d2f7f43bd0",
+   "list": "diagnostics.tsv",
+   "file": "scripts/refreeze.sh",
+   "tests": [
+    "scripts/selftest/selftest_external_staging.py::test_a_rejected_external_staging_does_not_spoil_the_next_one"
+   ]
+  },
+  {
+   "key": "b27e28990d6c83494032c9a6d10d2c26d38584fd45d7b4f3e73c7f69cde050a2",
+   "list": "diagnostics.tsv",
+   "file": "scripts/refreeze.sh",
+   "tests": [
+    "scripts/selftest/selftest_external_staging.py::test_external_staging_rejects_a_symlink"
+   ]
+  },
+  {
+   "key": "39ab4e95592200ef5f1dbf985856b8858d720eb5547da7a5da82d6c6aa5d30ed",
+   "list": "efficiency.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_verdict_that_ran_no_tests_accepts_no_waiting_file"
+   ]
+  },
+  {
+   "key": "0e1ce26dc815385d6a7d0e0ebd3357bbf74cc5dea54adf793b44e99d667d585a",
+   "list": "efficiency.tsv",
+   "file": "scripts/pytest_plugins/swbp_hung_test.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_hang_outside_a_test_is_reported"
+   ]
+  },
+  {
+   "key": "955a00a6dc22374fc96d479ef8a730fe46fa5e7acea5afc13fe12c16a0dd127d",
+   "list": "efficiency.tsv",
+   "file": "scripts/pytest_plugins/swbp_hung_test.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_hung_test_ends_the_run_and_is_named[sleep]"
+   ]
+  },
+  {
+   "key": "3c9f5c0d55eab706eb0c92afe0404b611960a0afd7664bba3b21fc53569babf4",
+   "list": "efficiency.tsv",
+   "file": "scripts/readiness.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_changed_builder_still_needs_one"
+   ]
+  },
+  {
+   "key": "73913218ff262194b95f46b8c6ee67196344ac94fb7332243317bb369bc918f7",
+   "list": "efficiency.tsv",
+   "file": "scripts/readiness.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_document_the_code_may_read_still_needs_one[open(\"docs/guide.md\")]"
+   ]
+  },
+  {
+   "key": "7464a9311f8197c8a46d335c3a1f45a641b2b6bce879bcf4b2dd59b466ddf137",
+   "list": "efficiency.tsv",
+   "file": "scripts/readiness.py",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_a_hidden_way_to_read_a_document_still_needs_one[others7]"
+   ]
+  },
+  {
+   "key": "6f357171682f95bd77dddc772e7fcb8a2d7b080a5ec620f2072ac5174b4fdbe5",
+   "list": "efficiency.tsv",
+   "file": "scripts/sandbox-run.sh",
+   "tests": [
+    "scripts/selftest/selftest_efficiency.py::test_the_sandbox_passes_a_checked_limit[45-45]"
+   ]
+  },
+  {
+   "key": "007a12373f45da9c330e5a3f313dd9c5f10f04c309f2eb0dc8fa8ac6e0875a1c",
+   "list": "instruction-checks.tsv",
+   "file": "scripts/instruction_checks.py",
+   "tests": [
+    "scripts/selftest/selftest_instruction_checks.py::test_a_wrong_column_is_rejected"
+   ]
+  },
+  {
+   "key": "d733fab209144146ce6949fc8772d118f406a1c22f1f951b705bd73147fdfb92",
+   "list": "instruction-checks.tsv",
+   "file": "scripts/instruction_checks.py",
+   "tests": [
+    "scripts/selftest/selftest_instruction_checks.py::test_text_the_parser_would_cut_is_named[### T4 \\u2013 src/static/index.html (en dash)-not a readable brief heading]",
+    "scripts/selftest/selftest_instruction_checks.py::test_text_the_parser_would_cut_is_named[### Notes for the coder-not a brief heading]",
+    "scripts/selftest/selftest_instruction_checks.py::test_text_the_parser_would_cut_is_named[### T4 \\u2014 src/static/sync-ui.js (again)-second brief]",
+    "scripts/selftest/selftest_instruction_checks.py::test_text_the_parser_would_cut_is_named[### T4 \\u2014 src/static/typo.js (edit)-not in this milestone's files]"
+   ]
+  },
+  {
+   "key": "66e4178847957184bb00dcc41aedda859d944fb9226ac16d866e31fcf7f3b7a5",
+   "list": "instruction-checks.tsv",
+   "file": "scripts/refreeze.sh",
+   "tests": [
+    "scripts/selftest/selftest_gates.py::test_refreeze_auto_halts_on_preflight_fail"
+   ]
+  },
+  {
+   "key": "b49cf692f648b34f228d21ddaeca132629485838d3a858729d79c849dfe2e8a8",
+   "list": "mypy.tsv",
+   "file": "scripts/orchestrate.sh",
+   "tests": [
+    "scripts/selftest/selftest_gates.py::test_run_tests_a_type_check_that_never_ran_is_not_a_type_error[2-0-False]"
+   ]
+  },
+  {
+   "key": "725e20de951cca4dc220533c42059b14efbb06cbadb1efcd3544c99a14fef0d7",
+   "list": "release-gate.tsv",
+   "file": ".githooks/pre-push",
+   "tests": [
+    "scripts/selftest/selftest_release_gate.py::test_the_suite_cannot_change_the_repository_being_pushed[linked-a repository of its own]"
+   ]
+  },
+  {
+   "key": "8f95306c46de535e972109faa28c5ba91c3bf437084817f3e699d097dcbe33e7",
+   "list": "release-gate.tsv",
+   "file": ".githooks/pre-push",
+   "tests": [
+    "scripts/selftest/selftest_release_gate.py::test_a_shallow_repository_can_still_be_checked"
+   ]
+  },
+  {
+   "key": "16deb5e6b5916f15b601105b080c30170da70257f39f3197d654efc559e358fb",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_two_freezes_cannot_be_joined_line_by_line[None-wrong0]"
+   ]
+  },
+  {
+   "key": "284a5a0fa0e8b1cdc83631ae5daf8f421c5e8409908b2a18bdc0a7b958714575",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_the_other_milestone_brings_its_own_report[The coder wrote it.-0]"
+   ]
+  },
+  {
+   "key": "34b3f9b10f97329c981577014736efe552c9e7e8de38bf4987f00ff8686b8d5c",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_an_audit_that_did_not_finish_is_not_compliance[lost history]"
+   ]
+  },
+  {
+   "key": "3e70b28384398dfa3ce523fa6c7369f5850bd31ca1e4dba2881ecf68ea192f54",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_squashed_release_keeps_what_was_wrong_in_the_report"
+   ]
+  },
+  {
+   "key": "7237006bbb919f24d36b0022426ea2091fa29a7f1aa0a7e212e1d868efa639e6",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_work_from_before_a_rule_is_not_called_a_violation_of_it"
+   ]
+  },
+  {
+   "key": "786008cc3ab78348998aee6d2eba07f14f45f15ee8ba1bb85011a87725df1293",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_squashed_work_under_a_published_number_needs_its_own_verdict_and_report[bring0-nobody judged it]"
+   ]
+  },
+  {
+   "key": "90cec9c6c7c84f5b91e425fc51a0249b1815a11c827adde36a979603fd15208e",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_recorded_finding_counts_even_when_nothing_here_repeats_it"
+   ]
+  },
+  {
+   "key": "9ebff5fdfb8a4c683c0e74973ab56433b1e0f8fefd31b1c52db4726809396e2f",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_the_report_the_build_saved_counts_for_its_own_milestone_only[False]"
+   ]
+  },
+  {
+   "key": "a875d2d94bb6d61b73ae9089164d85968d627a1819e7d124587205f5a2ccbdf9",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_words_that_hide_a_stopped_run_are_false[0 failed runs.]"
+   ]
+  },
+  {
+   "key": "abeae786946559a8c25257223690ab4e3e3ce96d5b9d4dc40a21b2cb8111cf5e",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_supplied_code_is_confirmed_and_so_is_hiding_it[Handed over: nothing. Every file was built by the coder.-kinds2]"
+   ]
+  },
+  {
+   "key": "b01269bb00299c19edd52280068fecb6b2636b738752c56dd3031a73c60ed6fd",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_later_push_judges_a_squashed_milestone_by_its_changed_records"
+   ]
+  },
+  {
+   "key": "ccff2426eda685e7e662a8cec2936ad154c76d0a6ecc2ad32587dfb69cb7b62f",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_an_audit_that_did_not_finish_is_not_compliance[no freeze]"
+   ]
+  },
+  {
+   "key": "e8a6a15fb1b08211f5ad1289a5f7b366c9c751ec25d3c61ed9306c73d79321cd",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_spec_put_together_from_whole_files_of_both_sides_is_refused[DELTA-v2.json]"
+   ]
+  },
+  {
+   "key": "eb2a9d08179fe1604a7a6af04c791ce0def04e251722798c73f01902a7a5c7f0",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_an_approval_taken_out_after_publication_stops_the_later_push[False]"
+   ]
+  },
+  {
+   "key": "fa5373058895dbe29a80c2269f50d481d3eeecde99ee539989e24b80fd9166ea",
+   "list": "role-integrity.tsv",
+   "file": "scripts/adherence_audit.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_no_approval_of_any_kind_stands_in_for_an_audit"
+   ]
+  },
+  {
+   "key": "06299a9f2e56a372dde8b5e4e8a25353dea9c585b10cac6eb50d36e5ef92a48b",
+   "list": "role-integrity.tsv",
+   "file": "scripts/completion-ledger.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_an_old_row_without_evidence_never_becomes_a_test_that_passed"
+   ]
+  },
+  {
+   "key": "773662217be0d75f0e427fe09af4b9e1d4c8b5cf28b47fd5c5a99ebd9871d0e9",
+   "list": "role-integrity.tsv",
+   "file": "scripts/finished_code.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_the_form_of_an_entry_point_excuses_nothing_in_another_entry"
+   ]
+  },
+  {
+   "key": "b557fc57e2cc1c316ec4e552cc41291c79aec5c1b78d79b3968f7e00f17ef535",
+   "list": "role-integrity.tsv",
+   "file": "scripts/finished_code.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_anything_else_beside_the_entry_points_is_still_judged[entries0]"
+   ]
+  },
+  {
+   "key": "f45a0059817e11a2287adb51bb5721dc6234e02a7481093664a50e112b45ea49",
+   "list": "role-integrity.tsv",
+   "file": "scripts/metrics-report.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_spec_accepted_twice_is_still_one_milestone"
+   ]
+  },
+  {
+   "key": "640d57fb68d9bb1f41baac7cbc0af6b923d3ffaa1d2760a673e22160aec08934",
+   "list": "role-integrity.tsv",
+   "file": "scripts/refreeze.sh",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_freeze_refuses_finished_code_until_the_ceo_agrees"
+   ]
+  },
+  {
+   "key": "174f49187b7a0c965ac889616a1352da1ca15a02447f8198982bca314ad214d9",
+   "list": "role-integrity.tsv",
+   "file": "scripts/role_exceptions.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a new line]",
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a new line without a conflict]",
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a line lost that both kept]"
+   ]
+  },
+  {
+   "key": "3dc4a0ad85c072ce89ba93297970612586021053e31692fd80ea2fb47231f89c",
+   "list": "role-integrity.tsv",
+   "file": "scripts/role_exceptions.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_squashed_works_yes_does_not_clear_the_published_one"
+   ]
+  },
+  {
+   "key": "70a9b944c798426fba1797b1094e189c56478648da1820fdb8f267ec1d1aeaf4",
+   "list": "role-integrity.tsv",
+   "file": "scripts/role_exceptions.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_yes_given_after_the_breach_was_disclosed_settles_it"
+   ]
+  },
+  {
+   "key": "e54ffb79d897da2e12594a75f3de19ac703208adc8f5fdd67e65efb6debf33db",
+   "list": "role-integrity.tsv",
+   "file": "scripts/role_exceptions.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_a_file_written_outside_the_coder_stops_the_build_until_the_ceo_agrees"
+   ]
+  },
+  {
+   "key": "f5dc4c1cc8476328793806ed8de2a64e6b81cf1e373644b7f7410414edbbfd05",
+   "list": "role-integrity.tsv",
+   "file": "scripts/role_exceptions.py",
+   "tests": [
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a new line]",
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a new line without a conflict]",
+    "scripts/selftest/selftest_role_integrity.py::test_only_what_a_merge_itself_does_is_held_against_it[a line lost that both kept]"
+   ]
+  },
+  {
+   "key": "12d1eabde0eff260cf120a4202b94832bb8d6c39c0569668929cb4bf51fd5cb4",
+   "list": "test-verdict.tsv",
+   "file": "scripts/test-verdict.py",
+   "tests": [
+    "scripts/selftest/selftest_acceptance_boundaries.py::test_acceptance_rejects_inconsistent_or_incomplete_evidence[exitcode]"
+   ]
+  },
+  {
+   "key": "1e2c9f89ab8190a4a57c4abd7cc00600436ed87ca150417bb25c8db2cfacdf43",
+   "list": "ui-tests.tsv",
+   "file": "scripts/check-ui-tests.py",
+   "tests": [
+    "scripts/selftest/selftest_ui_tests.py::test_an_app_that_already_had_a_page_is_exempt[old3-tests3-PAGE = '<title>x</title>']"
+   ]
+  },
+  {
+   "key": "7eda12a35c88de24f08c3811166b5abb72ca3bcbda4f95c6b8016e7d4cf4452e",
+   "list": "ui-tests.tsv",
+   "file": "scripts/check-ui-tests.py",
+   "tests": [
+    "scripts/selftest/selftest_ui_tests.py::test_a_first_page_without_any_browser_test_is_refused"
+   ]
+  },
+  {
+   "key": "98a6d72f3c6715b2a4a52ddc9d5d8ef6efb45d8367c896d2c0e58a0fd48469a3",
+   "list": "ui-tests.tsv",
+   "file": "scripts/check-ui-tests.py",
+   "tests": [
+    "scripts/selftest/selftest_ui_tests.py::test_a_new_control_needs_a_browser_test"
+   ]
+  },
+  {
+   "key": "c0355cc0142037965b98c14ca3eab70776b49c3f59a0fd89a3df688bc08efc1b",
+   "list": "ui-tests.tsv",
+   "file": "scripts/check-ui-tests.py",
+   "tests": [
+    "scripts/selftest/selftest_ui_tests.py::test_only_a_waiver_with_a_reason_counts_and_it_is_printed"
+   ]
+  }
+ ]
+}
