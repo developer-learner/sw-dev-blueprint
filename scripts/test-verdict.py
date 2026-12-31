@@ -265,6 +265,17 @@ def page_errors(test: dict, limit: int = 3) -> str:
     return "; ".join(unique[:limit])
 
 
+def collection_detail(collector: dict) -> str:
+    """D-344: what a failed collector says, led by the test file it could not
+    collect. pytest's own `E` lines carry the cause (the ImportError, the
+    SyntaxError and its place), so they come first; the long report around them
+    (paths, hints, frames inside pytest) is the fallback when there are none."""
+    longrepr = str(collector.get("longrepr", ""))
+    lines = [line[1:].strip() for line in longrepr.splitlines() if line.startswith("E ")]
+    where = collector.get("nodeid")
+    return (f"{where}: " if isinstance(where, str) and where else "") + clip(" ".join(lines) or longrepr)
+
+
 def emit(rc: int, label: str, detail: str = "") -> int:
     print(re.sub(r"[\r\n]", " ", label))
     print(clip(detail, evidence_chars()))
@@ -422,8 +433,14 @@ def verdict(r: dict, runner: int, expected: set[str]) -> int:
                        f"D-229); later mapped tests did not run")
     if failed_collectors:
         failed.append("COLLECTION_ERROR (see .cache/test-report.json)")
-        details.append("collection: " + clip(failed_collectors[0].get("longrepr", "")))
-    if runner not in (0, 1, 2):
+        details.append("collection: " + collection_detail(failed_collectors[0]))
+    # D-344: pytest exits 4 when a test named on its command line cannot be
+    # collected, as when its module's import fails. A task's own run names its
+    # tests, so its collection error arrives as exit 4, not the 2 of a run over
+    # tests/. The failed collector is the evidence either way. Exit 4 with no
+    # failed collector (an unknown option, a path that does not exist) is a
+    # usage error and stays RUNNER_ERROR, as do 3 and 5 and everything else.
+    if runner not in (0, 1, 2) and not (runner == 4 and failed_collectors):
         return emit(3, "RUNNER_ERROR", f"pytest/sandbox exited {runner}")
     if failed:
         return emit(1, "|".join(failed), " || ".join(details[:5]))
