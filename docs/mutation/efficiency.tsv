@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x -n 6 scripts/selftest/selftest_efficiency.py
 scripts/pytest_plugins/swbp_hung_test.py	dump_traceback_later(self.limit, exit=True,	dump_traceback_later(self.limit, exit=False,	hung run not stopped
 scripts/pytest_plugins/swbp_hung_test.py	        self.watch("(after the last test)")	        faulthandler.cancel_dump_traceback_later()	hang after the last test not caught
 scripts/pytest_plugins/swbp_hung_test.py	        self.watch("(collecting tests)")	        pass	hang while collecting not caught

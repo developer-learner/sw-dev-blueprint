@@ -1,3 +1,4 @@
+# Suite: python3 -m pytest -q -x scripts/selftest/selftest_instruction_checks.py scripts/selftest/selftest_gates.py::test_refreeze_auto_halts_on_preflight_fail
 scripts/instruction_checks.py	            if start is None or number < start:	            if False:	outside-section message lost
 scripts/instruction_checks.py	            if block in seen:	            if False:	duplicate briefs pass
 scripts/instruction_checks.py	            if inventory and block not in inventory:	            if False:	brief for an unknown file passes
