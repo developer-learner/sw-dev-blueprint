@@ -97,7 +97,9 @@ def pytest_runtest_logreport(report):
 
 def pytest_sessionfinish(session, exitstatus):
     path = os.environ.get("SWBP_CATCH_OUTCOMES")
-    if path and not os.environ.get("PYTEST_XDIST_WORKER"):     # under -n, the controller holds every report
+    # An xdist worker has `workerinput`; only the controller, which holds every report, writes.
+    # (Not PYTEST_XDIST_WORKER: that is inherited when this run is itself started inside an xdist worker.)
+    if path and not hasattr(session.config, "workerinput"):
         Path(path).write_text(json.dumps(_OUTCOMES, indent=1), encoding="utf-8")
 
 
