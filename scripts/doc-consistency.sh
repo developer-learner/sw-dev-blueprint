@@ -59,8 +59,10 @@ DOCS=(
 # C9: the hook used to scan on every commit, so each pipeline task commit (code
 # only) re-printed the same warning: 19 times in one 17-task Testchat run. A
 # commit that stages none of DOCS and not this script (its TOKENS) cannot
-# change the verdict. Unknown staging (git failed) still scans.
-if [ "$STAGED" = 1 ] && staged=$(git -C "$ROOT" diff --cached --name-only 2>/dev/null); then
+# change the verdict. Unknown staging (git failed) still scans. --no-renames:
+# with rename detection a doc moved out of DOCS is listed only by its new name,
+# yet removing it changes the verdict, so both names must be listed.
+if [ "$STAGED" = 1 ] && staged=$(git -C "$ROOT" diff --cached --name-only --no-renames 2>/dev/null); then
   wanted=()
   for doc in "${DOCS[@]}" scripts/doc-consistency.sh; do wanted+=(-e "$doc"); done
   printf '%s\n' "$staged" | grep -qxF "${wanted[@]}" || exit 0

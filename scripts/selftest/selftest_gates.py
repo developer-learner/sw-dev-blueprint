@@ -11162,6 +11162,23 @@ def test_doc_consistency_staged_scans_when_a_scanned_doc_or_the_script_changes(t
     assert "DOC-CONSISTENCY WARNING" in r.stdout and "BLUEPRINT.md" in r.stdout
 
 
+@pytest.mark.parametrize("renames", [None, "true", "false"])
+def test_doc_consistency_staged_scans_when_a_scanned_doc_is_renamed_away(tmp_path, renames):
+    """Git's rename detection lists a moved file by its new name only. A scanned
+    doc renamed to a name outside DOCS still leaves DOCS, which changes the
+    verdict, so the scan must run whatever diff.renames says."""
+    repo = _staged_repo(tmp_path)
+    (repo / "INTRO.md").write_text("see the frozen suite green rule\n")
+    subprocess.run(["git", "add", "INTRO.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "intro"], cwd=repo, check=True)
+    if renames:
+        subprocess.run(["git", "config", "diff.renames", renames], cwd=repo, check=True)
+    subprocess.run(["git", "mv", "BLUEPRINT.md", "OLD-BLUEPRINT.md"], cwd=repo, check=True)
+    r = _staged_scan(repo)
+    assert r.returncode == 0
+    assert "DOC-CONSISTENCY WARNING" in r.stdout and "INTRO.md" in r.stdout
+
+
 def test_doc_consistency_staged_scans_when_staging_is_unknown(tmp_path):
     (tmp_path / "BLUEPRINT.md").write_text("feature is done when the FULL frozen suite is green\n")
     r = _staged_scan(tmp_path)  # not a repository: git cannot say what is staged
