@@ -3606,8 +3606,9 @@ def _init_git(repo):
 
 @pytest.fixture()
 def frozen_repo(tmp_path):
-    """A post-refreeze child: control-plane manifests, a frozen VERSION,
-    one pinned test file on disk. Just enough for phase-gate to run."""
+    """A post-refreeze builder checkout: a frozen VERSION and one pinned test
+    file on disk, with no control-plane manifests (retired, D-339). Just
+    enough for phase-gate to run."""
     (tmp_path / "scripts" / ".approved").mkdir(parents=True)
     (tmp_path / "tests").mkdir()
     (tmp_path / "scripts" / "phase-gate.sh").write_bytes(PHASE_GATE.read_bytes())
@@ -3625,9 +3626,6 @@ def frozen_repo(tmp_path):
 
     (tmp_path / "scripts" / ".approved" / "frozen-manifest").write_text(
         _hash("tests/test_x.py") + "\n")
-    (tmp_path / "scripts" / ".manifest-template").write_text(
-        _hash("scripts/phase-gate.sh") + "\n")
-    (tmp_path / "scripts" / ".manifest-project").write_text("")
 
     _init_git(tmp_path)
     return tmp_path
@@ -3756,53 +3754,39 @@ def test_phase_gate_shasum_only_tamper_still_detected(frozen_repo):
     assert "frozen spec tampered" in r.stdout
 
 
-# --- portable hash across the maintenance scripts (D-152 family) -------------
-# phase-gate.sh is the enforcement point and regen-manifest.sh the repair
-# command it points at; both run wherever a commit happens (the sync-layer
-# copies went with stage F, D-218). Each carries an inline copy of the
-# portable helper — selftest fixtures copy
-# scripts by BYTES, so no shared lib — which makes silent divergence possible;
-# these tests pin both directions: every copy keeps both branches, and the
-# regen/repair path produces identical output under shasum-only PATH.
-
-_PORTABLE_HASH_SCRIPTS = [
-    "phase-gate.sh", "regen-manifest.sh",
-]
+# --- portable hash in the enforcement point (D-152 family) -----------------
+# phase-gate.sh runs wherever a commit happens, including stock macOS, which
+# ships shasum but not sha256sum. (regen-manifest.sh, the other copy, was
+# retired with the builder manifests, D-339.)
 
 
-def test_portable_hash_helper_present_in_every_maintenance_script():
-    """A script that loses its sha256sum branch or its shasum fallback
-    silently reintroduces the macOS brick. sandbox-run.sh is deliberately
-    absent: Linux-by-design (podman in the VM), boundary documented inline."""
-    for name in _PORTABLE_HASH_SCRIPTS:
-        text = (SCRIPTS / name).read_text()
-        assert "command -v sha256sum" in text, f"{name}: GNU branch missing"
-        assert "shasum -a 256" in text, f"{name}: shasum fallback missing"
+def test_portable_hash_helper_present_in_phase_gate():
+    """A gate that loses its sha256sum branch or its shasum fallback silently
+    reintroduces the macOS brick. sandbox-run.sh is deliberately absent:
+    Linux-by-design (podman in the VM), boundary documented inline."""
+    text = (SCRIPTS / "phase-gate.sh").read_text()
+    assert "command -v sha256sum" in text, "phase-gate.sh: GNU branch missing"
+    assert "shasum -a 256" in text, "phase-gate.sh: shasum fallback missing"
 
 
-def test_regen_manifest_shasum_only_output_matches_gnu(tmp_path):
-    """The repair command must work on stock macOS and produce byte-identical
-    manifest lines ("<hash>  <path>") to the GNU path — a format drift here
-    would fail phase-gate's `IFS='  '` reader with confusing mismatches."""
-    repo = tmp_path
-    (repo / "scripts").mkdir()
-    target = repo / "control.txt"
-    target.write_text("payload\n")
-    expected = hashlib.sha256(target.read_bytes()).hexdigest() + "  control.txt"
-    # Manifest pre-seeded with a STALE hash: regen must overwrite it.
-    manifest = repo / "scripts" / ".manifest-project"
-    manifest.write_text(f"{'0' * 64}  control.txt\n")
-    stub = _stubbin(repo, ["bash", "rm", "mv", "wc", "tr", "shasum"])
-    env = os.environ.copy()
-    env["PATH"] = str(stub)
-    r = subprocess.run(
-        ["bash", str(SCRIPTS / "regen-manifest.sh"), str(manifest)],
-        cwd=repo, capture_output=True, text=True, env=env,
-    )
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert manifest.read_text().strip() == expected
+def test_phase_gate_needs_no_builder_manifest_in_any_phase(frozen_repo):
+    """D-339: the control-plane manifests are gone, so no phase may ask for
+    them, and the frozen-spec check still fails a changed pinned test."""
+    assert not (SCRIPTS / ".manifest-template").exists()
+    assert not (SCRIPTS / ".manifest-project").exists()
+    assert not (SCRIPTS / "regen-manifest.sh").exists()
+    for phase in ("manifest", "em"):
+        r = _run_gate(frozen_repo, phase)
+        assert r.returncode == 0, (phase, r.stdout, r.stderr)
+        assert "manifest missing" not in r.stdout + r.stderr
+    (frozen_repo / "tests" / "test_x.py").write_text("def test_ok(): assert False\n")
+    r = _run_gate(frozen_repo)
+    assert r.returncode == 1 and "frozen spec tampered" in r.stdout
 
 
+def test_orchestrate_no_longer_requires_builder_manifests():
+    text = (SCRIPTS / "orchestrate.sh").read_text()
+    assert ".manifest-template" not in text and ".manifest-project" not in text
 
 
 # --- placeholder-completeness gate (D-160) ---------------------------------

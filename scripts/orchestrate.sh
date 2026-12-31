@@ -975,10 +975,6 @@ read -r -a BUILD_DIRS <<< "$(sed -n 's/^build=//p' .gate-paths | head -1)"
 for _bd in "${BUILD_DIRS[@]}"; do
   case "$_bd" in /*|*..*|"") die ".gate-paths build= entry '$_bd' must be a relative directory" ;; esac
 done
-if [ ! -f .swbp ]; then  # D-186: a builder-targeted app hosts no plane
-  [ -f scripts/.manifest-template ] || die "scripts/.manifest-template not found"
-  [ -f scripts/.manifest-project ]  || die "scripts/.manifest-project not found"
-fi
 python3 -c "import json, hashlib" 2>/dev/null || die "python3 json/hashlib required"
 if [ "${SANDBOX:-1}" != "1" ]; then
   die "SANDBOX must be 1 (test/smoke execution runs untrusted generated code — containerization is mandatory, AC9)"

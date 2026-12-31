@@ -36,7 +36,6 @@ metrics-report	scripts/metrics-report.py	tool	proven	python3 scripts/metrics-rep
 mutation-pass	scripts/mutation-pass.sh	tool	proven
 new-project	scripts/new-project.sh	tool	proven
 orchestrate	scripts/orchestrate.sh	orchestrator	proven
-regen-manifest	scripts/regen-manifest.sh	tool	proven
 refreeze	scripts/refreeze.sh	orchestrator	proven
 sandbox-run	scripts/sandbox-run.sh	tool	proven
 standing-summary	scripts/standing-summary.py	tool	proven	

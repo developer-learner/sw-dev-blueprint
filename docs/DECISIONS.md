@@ -82,6 +82,14 @@ tests, which reach their file through the fixture.
 
 **Do not suggest:** scoping a report from a range chosen to exclude part of the work; writing, advancing or deleting `docs/.pm-last-review`; dropping the reconciliation against repository evidence.
 
+## D-339 — 2026-12-31 — Retire the builder's control-plane manifests
+
+**Decision:** Delete `scripts/.manifest-template`, `scripts/.manifest-project` and `scripts/regen-manifest.sh`, the control-plane loop in `phase-gate.sh` and orchestrate's check that both manifest files exist. `phase-gate.sh manifest` now checks the frozen spec only (D-31: `frozen-manifest`, the missing-manifest guard, unpinned tests, the D-160 placeholder scan); the `em` and `task` lane checks are unchanged. Approved by the CEO on 2026-12-31, to land after release-integrity (#53), which is merged.
+
+**Reason:** The loop protected nothing at run time. Apps skip it (`.swbp`, D-186) because they run from a content-addressed `git archive` of a pinned builder commit (D-168). In the builder checkout it only caught a listed file committed without running the regen script, undone with one command. Its original purpose, drift in copied children (D-33), retired with them (D-218). It cost a regen in about 61% of builder commits since Dec 1 and was C7's only merge conflict. Git history, CI and the pre-push suite already check the builder's content. Night Manager never read these files. Nothing re-checks a published snapshot in `~/.cache/swbp-plane/<sha>` once stamped; that was true before and is a separate reliability question.
+
+**Do not suggest:** reintroducing a hand-regenerated hash list for builder files; weakening `frozen-manifest` or the unpinned-test check on the strength of this decision. (D-338 is reserved for the deferred EM prompt split.)
+
 ## D-337 — 2026-12-30 — The closing report names the hand repairs since the last milestone
 
 **Decision:** the closing report (D-322) lists the commits that `post_success_fixes`
@@ -4924,6 +4932,8 @@ task whose ledger fingerprint differs from its `.fp`.
 ---
 
 ## D-33 — 2026-07-01 — Fleet drift: birth-SHA identity, ownership-split manifests, drift detection
+
+> **Partly retired 2026-12-31 (D-339):** the ownership-split manifests `.manifest-template` and `.manifest-project` and their check in `phase-gate.sh` are gone. The birth-SHA and drift pieces went with the copied children at stage F (D-218).
 
 **Decision:** Three pieces. (1) **Birth-SHA**: `.template-version` records `repo=` (template slug) and `ref=` (template HEAD SHA at instantiation, stamped by `bootstrap.sh`, retrofittable via `update-template.sh --stamp`); `gh repo create --template` leaves no upstream link, so this is the only moment fleet identity can be captured. (2) **Ownership split**: the control-plane manifest becomes `scripts/.manifest-template` (template-owned logic — gates, orchestrator, validators, schemas, prompts, hooks, drift tooling) and `scripts/.manifest-project` (per-project adaptations under Rule 3 — `.gate-paths`, `opencode.json`, `Containerfile`, `ci.yml`, the doc layer). phase-gate verifies both, fail-closed; drift is computed over exactly the template list, so a Rule 3 adaptation is never a false positive. One-shot setup scripts are deliberately unlisted: children delete them at instantiation, and the read-only mounts (D-30) already cover them. (3) **Detection**: `scripts/check-drift.sh` does a three-way compare per template-owned file (child vs template@birth vs template@HEAD) → IN_SYNC / BEHIND (exit 2, CI warns) / LOCALLY_MODIFIED, MISSING_IN_CHILD, CHILD_ONLY (exit 1, CI fails); `.github/workflows/check-drift.yml` runs it on push and weekly, skipping itself in the template repo and unstamped children.
 
