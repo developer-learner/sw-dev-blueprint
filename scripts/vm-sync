@@ -87,7 +87,7 @@ RECORDS="$(git -C "$PROJECT" rev-parse --absolute-git-dir)/swbp-vm"
 pull_telemetry() {
   local ws="$1" tdir rel
   tdir="$(mktemp -d "${TMPDIR:-/tmp}/vm-sync-telemetry.XXXXXX")"
-  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl; do
+  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl .measurement/role-failures.jsonl .measurement/loop-events.jsonl; do
     vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel")" 2>/dev/null || continue
     if ! git -C "$PROJECT" check-ignore -q "$rel"; then
       echo "vm-sync: warning — $rel is not in $NAME's .gitignore; run telemetry not brought home" >&2
@@ -105,6 +105,53 @@ pull_telemetry() {
       .measurement/llm-telemetry.jsonl)   # D-297: model, tokens and time of each call
         python3 "$HERE/metrics-report.py" --root "$PROJECT" --merge-calls "$tdir/in" \
           || echo "vm-sync: warning — the model call record was rejected; host record unchanged" >&2 ;;
+      .measurement/role-failures.jsonl|.measurement/loop-events.jsonl)
+        python3 - "$tdir/in" "$PROJECT/$rel" <<'PYJSONL' \
+          || echo "vm-sync: warning — $rel merge failed; host copy unchanged" >&2
+import json, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+def key_of(line):
+    row = json.loads(line)
+    if not isinstance(row, dict):
+        return None
+    dk = str(row.get("dedupe_key") or "").strip()
+    eid = str(row.get("event_id") or "").strip()
+    return ("d", dk) if dk else (("e", eid) if eid else ("r", json.dumps(row, sort_keys=True)))
+existing_lines, seen = [], set()
+if dst.is_file() and not dst.is_symlink():
+    for ln in dst.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        existing_lines.append(s)
+        try:
+            k = key_of(s)
+            if k:
+                seen.add(k)
+        except ValueError:
+            pass
+added = 0
+for ln in src.read_text(encoding="utf-8", errors="replace").splitlines():
+    s = ln.strip()
+    if not s:
+        continue
+    try:
+        k = key_of(s)
+    except ValueError:
+        continue
+    if k and k in seen:
+        continue
+    if k:
+        seen.add(k)
+    existing_lines.append(s)
+    added += 1
+if added:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text("\n".join(existing_lines) + "\n", encoding="utf-8")
+print(f"{dst.name}: merged {added} new row(s)")
+PYJSONL
+        ;;
       .catch-ledger.json)
         python3 "$HERE/catch-ledger.py" merge --ledger "$PROJECT/$rel" --from "$tdir/in" \
           || echo "vm-sync: warning — the run's catch ledger was rejected; host ledger unchanged" >&2 ;;
@@ -141,6 +188,27 @@ PYMETRICS
     esac
     rm -f "$tdir/in"
   done
+  # Pull compact hierarchy recovery snapshots and preserved diagnosis artifacts.
+  if git -C "$PROJECT" check-ignore -q ".measurement/hierarchy-recovery-v0.json"; then
+    for snap in $(vm_sh "cd $(q "$ws") 2>/dev/null && ls -1 .measurement/hierarchy-recovery-v*.json 2>/dev/null || true" 2>/dev/null); do
+      [[ "$snap" =~ ^\.measurement/hierarchy-recovery-v[0-9]+\.json$ ]] || continue
+      if vm_get "$ws/$snap" "$tdir/snap" 2>/dev/null && [ -f "$tdir/snap" ] && [ "$(wc -c < "$tdir/snap" | tr -d ' ')" -le 262144 ]; then
+        mkdir -p "$PROJECT/.measurement"
+        mv "$tdir/snap" "$PROJECT/$snap"
+      fi
+      rm -f "$tdir/snap"
+    done
+  fi
+  if git -C "$PROJECT" check-ignore -q ".measurement/artifacts/probe"; then
+    for art in $(vm_sh "cd $(q "$ws") 2>/dev/null && find .measurement/artifacts -maxdepth 2 -type f ! -type l 2>/dev/null | head -n 64 || true" 2>/dev/null); do
+      [[ "$art" =~ ^\.measurement/artifacts/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || continue
+      if vm_get "$ws/$art" "$tdir/art" 2>/dev/null && [ -f "$tdir/art" ] && [ "$(wc -c < "$tdir/art" | tr -d ' ')" -le 262144 ]; then
+        mkdir -p "$PROJECT/$(dirname "$art")"
+        mv "$tdir/art" "$PROJECT/$art"
+      fi
+      rm -f "$tdir/art"
+    done
+  fi
   rm -rf "$tdir"
 }
 

@@ -515,7 +515,19 @@ def hierarchy_recovery_stats(root: Path, spec: int | None = None) -> dict[str, o
     }
     state_root = root / ".pipeline-state"
     if not state_root.is_dir():
-        # Durable fallback after success teardown removes .pipeline-state.
+        # P1: prefer durable hierarchy-recovery snapshot written before teardown.
+        if spec is not None:
+            snap_path = root / ".measurement" / f"hierarchy-recovery-v{spec}.json"
+            if snap_path.is_file() and not snap_path.is_symlink():
+                try:
+                    snap = json.loads(snap_path.read_text())
+                except (OSError, ValueError):
+                    snap = None
+                if isinstance(snap, dict):
+                    for k in stats:
+                        stats[k] = int(snap.get(k) or 0)
+                    return stats
+        # Fallback after teardown when no snapshot exists.
         rf = role_failure_log.summarize_role_failures(root, spec=spec)
         em = rf.get("em_recovery") or {}
         tpm = rf.get("tpm_interventions") or {}
@@ -636,6 +648,7 @@ def first_attempt_stats(
     """Tasks accepted on the first attempt, requiring positive acceptance evidence.
     Not a measure of the coder: see coding_stats (D-289)."""
     attempts_by_task: dict[str, set[tuple[int, int]]] = {}
+    failed_or_repaired_tasks: set[str] = set()
     archive = root / ".coder-archive"
     if archive.is_dir() and spec is not None:
         spec_str = str(spec)
@@ -646,7 +659,55 @@ def first_attempt_stats(
                 rev = int(m.group(3))
                 attempt = int(m.group(4))
                 attempts_by_task.setdefault(task_id, set()).add((rev, attempt))
+                if entry.name.endswith(".meta"):
+                    try:
+                        meta_txt = entry.read_text(errors="replace")
+                    except OSError:
+                        meta_txt = ""
+                    if any(
+                        tok in meta_txt
+                        for tok in ("stage=coder_repair", "stage=coder_corrective")
+                    ) or ("outcome=" in meta_txt and "outcome=ok" not in meta_txt):
+                        failed_or_repaired_tasks.add(task_id)
 
+    for rf_ev in role_failure_log.load_events(root, spec=spec):
+        tid = str(rf_ev.get("task_id") or "")
+        if not tid:
+            continue
+        lvl = str(rf_ev.get("assistance_level") or "L0")
+        st = str(rf_ev.get("resolution_status") or "")
+        if lvl != "L0" or st in ("open", "in_progress", "verified_fail", "escalated_to_tpm"):
+            failed_or_repaired_tasks.add(tid)
+
+    loop_path = root / ".measurement" / "loop-events.jsonl"
+    if loop_path.is_file() and not loop_path.is_symlink():
+        try:
+            for line in loop_path.read_text(errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                ev = json.loads(line)
+                if not isinstance(ev, dict):
+                    continue
+                ctx = ev.get("context") or {}
+                if spec is not None and ctx.get("spec_version") != spec:
+                    continue
+                tid = str(ctx.get("task_id") or "")
+                if not tid:
+                    continue
+                obs = ev.get("observed") or {}
+                actor = ev.get("actor") or {}
+                stage = str(actor.get("stage") or "")
+                if (
+                    obs.get("execution_status") in ("failed", "refused", "interrupted")
+                    or (obs.get("verification") or {}).get("status") == "verified_fail"
+                    or stage in ("coder_repair", "coder_corrective", "em_diagnosis")
+                ):
+                    failed_or_repaired_tasks.add(tid)
+        except (OSError, ValueError):
+            pass
+
+    committed_attempts_by_task: dict[str, set[int]] = {}
     if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
         subjects = sh(root, "git", "log", "--no-merges", "--format=%s", *build_revs(root, milestone, start))
         for subj in subjects.splitlines():
@@ -655,13 +716,27 @@ def first_attempt_stats(
                 task_id = m.group(1)
                 attempt = int(m.group(2))
                 attempts_by_task.setdefault(task_id, set()).add((0, attempt))
+                committed_attempts_by_task.setdefault(task_id, set()).add(attempt)
+
+    def _is_first_attempt_pass(tid: str, pairs: set[tuple[int, int]]) -> bool:
+        if tid not in accepted_tasks or tid in failed_or_repaired_tasks:
+            return False
+        if pairs == {(0, 1)}:
+            return True
+        if not pairs or any(rev != 0 for rev, _ in pairs):
+            return False
+        nums = sorted(att for _, att in pairs)
+        if nums != list(range(1, len(nums) + 1)):
+            return False
+        committed = committed_attempts_by_task.get(tid, set())
+        return bool(committed) and committed.issubset(set(nums))
 
     tasks_total = len(attempts_by_task)
     accepted_count = sum(1 for tid in attempts_by_task if tid in accepted_tasks)
     unaccepted_count = tasks_total - accepted_count
     first_passed = sum(
         1 for tid, pairs in attempts_by_task.items()
-        if tid in accepted_tasks and pairs == {(0, 1)}
+        if _is_first_attempt_pass(tid, pairs)
     )
     rate = round(first_passed / tasks_total, 4) if tasks_total else None
     return {
