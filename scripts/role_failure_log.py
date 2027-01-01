@@ -190,6 +190,7 @@ def record_event(
     revision_candidate: str = "",
     supersedes_event_id: str = "",
     escalation_id: str = "",
+    dedupe_key: str = "",
 ) -> dict[str, Any]:
     """Append one structured role-failure or intervention event to `.measurement/role-failures.jsonl`."""
     _validate_origin(failure_origin)
@@ -206,7 +207,16 @@ def record_event(
         spec_int = spec_version
     elif isinstance(spec_version, str) and spec_version.lstrip("vV").isdigit():
         spec_int = int(spec_version.lstrip("vV"))
-    event_id = f"rf-{_short_id(f'{ts}|{spec_int}|{run_id}|{task_id}|{file}|{assistance_level}|{resolution_status}|{os.getpid()}|{len(load_events(root))}')}"
+    clean_dedupe = dedupe_key.strip()[:240]
+    existing_events = load_events(root)
+    if clean_dedupe:
+        for ev in existing_events:
+            if (
+                str(ev.get("dedupe_key") or "").strip() == clean_dedupe
+                and (spec_int is None or ev.get("spec_version") == spec_int)
+            ):
+                return ev
+    event_id = f"rf-{_short_id(f'{ts}|{spec_int}|{run_id}|{task_id}|{file}|{assistance_level}|{resolution_status}|{os.getpid()}|{len(existing_events)}')}"
     row: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "event_id": event_id,
@@ -235,6 +245,7 @@ def record_event(
         "revision_candidate": revision_candidate.strip()[:300],
         "supersedes_event_id": supersedes_event_id,
         "escalation_id": escalation_id,
+        "dedupe_key": clean_dedupe,
     }
     log_path = root / LOG_REL
     with log_path.open("a", encoding="utf-8") as fh:
@@ -1081,8 +1092,8 @@ def summarize_role_failures(
     after: int | None = None,
 ) -> dict[str, Any]:
     """Compute progressive-intervention metrics and revision backlog from durable JSONL."""
-    events = load_events(root, spec=spec, after=after)
-    if not events:
+    raw_events = load_events(root, spec=spec, after=after)
+    if not raw_events:
         return {
             "events_count": 0,
             "highest_intervention_level": "L0",
@@ -1102,7 +1113,26 @@ def summarize_role_failures(
             "failures_by_origin": {k: 0 for k in FAILURE_ORIGINS},
             "reclassifications_count": 0,
             "revision_candidates": [],
+            "by_task": {},
+            "by_file": {},
         }
+
+    # Deduplicate resumed/replayed events by event_id and non-empty dedupe_key.
+    events: list[dict[str, Any]] = []
+    seen_eids: set[str] = set()
+    seen_dkeys: set[str] = set()
+    for ev in raw_events:
+        eid = str(ev.get("event_id") or "")
+        if eid:
+            if eid in seen_eids:
+                continue
+            seen_eids.add(eid)
+        dkey = str(ev.get("dedupe_key") or "").strip()
+        if dkey:
+            if dkey in seen_dkeys:
+                continue
+            seen_dkeys.add(dkey)
+        events.append(ev)
 
     # Resolve append-only reclassifications without mutating history.
     superseded_ids = {
@@ -1111,6 +1141,22 @@ def summarize_role_failures(
         if e.get("supersedes_event_id")
     }
     reclassifications = sum(1 for e in events if e.get("supersedes_event_id"))
+
+    # Avoid double-counting an EM `in_progress` start row when a terminal EM outcome
+    # (`recovered`, `failed`, `escalated_to_tpm`, `invalid_diagnosis`) is recorded
+    # for the same (spec_version, task_id, file).
+    em_terminal_keys: set[tuple[Any, str, str]] = set()
+    for ev in events:
+        em = ev.get("em_intervention") or {}
+        if isinstance(em, dict) and em.get("outcome") in (
+            "recovered",
+            "failed",
+            "escalated_to_tpm",
+            "invalid_diagnosis",
+        ):
+            em_terminal_keys.add(
+                (ev.get("spec_version"), str(ev.get("task_id") or ""), str(ev.get("file") or ""))
+            )
 
     hi_level = highest_level([str(e.get("assistance_level") or "L0") for e in events])
 
@@ -1124,12 +1170,39 @@ def summarize_role_failures(
     by_origin = {k: 0 for k in FAILURE_ORIGINS}
     candidates: list[dict[str, Any]] = []
     seen_candidates: set[tuple[str, str, str]] = set()
+    task_acc: dict[str, dict[str, Any]] = {}
+    file_acc: dict[str, dict[str, Any]] = {}
+
+    def _bucket(store: dict[str, dict[str, Any]], key: str, extra: dict[str, Any]) -> dict[str, Any]:
+        b = store.get(key)
+        if b is None:
+            b = {
+                **extra,
+                "events_count": 0,
+                "highest_intervention_level": "L0",
+                "coder_attempts": 0,
+                "coder_recovered": 0,
+                "em_attempts": 0,
+                "em_recovered": 0,
+                "em_failed": 0,
+                "tpm_interventions_total": 0,
+            }
+            store[key] = b
+        return b
 
     for ev in events:
         eid = str(ev.get("event_id") or "")
         lvl = str(ev.get("assistance_level") or "L0")
         status = str(ev.get("resolution_status") or "")
         origin = str(ev.get("failure_origin") or "UNRESOLVED")
+        task_id = str(ev.get("task_id") or "")
+        file_path = str(ev.get("file") or "")
+        em = ev.get("em_intervention") or {}
+        em_in_progress_superseded = (
+            isinstance(em, dict)
+            and em.get("outcome") == "in_progress"
+            and (ev.get("spec_version"), task_id, file_path) in em_terminal_keys
+        )
         tpm = ev.get("tpm_intervention") or {}
         is_linked_tpm_verif = (
             isinstance(tpm, dict)
@@ -1138,9 +1211,11 @@ def summarize_role_failures(
         )
 
         # Count origin only for non-superseded failure/diagnosis events (skip pure L0 pass
-        # rows and linked TPM verification rows whose origin was already counted at response time).
+        # rows, linked TPM verification rows, and EM in_progress rows superseded by a
+        # terminal EM outcome row).
         is_failure_record = (
             not is_linked_tpm_verif
+            and not em_in_progress_superseded
             and (
                 lvl != "L0"
                 or status in ("open", "escalated_to_tpm", "verified_fail", "reclassified")
@@ -1151,50 +1226,117 @@ def summarize_role_failures(
             if not (status == "verified_pass" and origin == "UNRESOLVED"):
                 by_origin[origin] += 1
 
+        ev_coder_att = 0
+        ev_coder_rec = 0
         cr = ev.get("coder_recovery") or {}
         if isinstance(cr, dict) and cr:
             if cr.get("attempted"):
                 coder_attempts += 1
+                ev_coder_att = 1
             if cr.get("outcome") == "recovered":
                 coder_recovered += 1
+                ev_coder_rec = 1
 
-        em = ev.get("em_intervention") or {}
+        ev_em_att = 0
+        ev_em_rec = 0
+        ev_em_fail = 0
         if isinstance(em, dict) and em:
-            if em.get("attempted"):
+            if em.get("attempted") and not em_in_progress_superseded:
                 em_attempts += 1
+                ev_em_att = 1
             if em.get("outcome") == "recovered":
                 em_recovered += 1
+                ev_em_rec = 1
             elif em.get("outcome") in ("failed", "escalated_to_tpm", "invalid_diagnosis"):
                 em_failed += 1
+                ev_em_fail = 1
 
+        ev_tpm = 0
         esc_id = str(ev.get("escalation_id") or (tpm.get("escalation_id") if isinstance(tpm, dict) else "") or "")
         if ev.get("diagnosing_role") == "tpm" and status == "tpm_responded":
             if lvl == "L3":
                 l3 += 1
+                ev_tpm = 1
             elif lvl == "L4":
                 l4 += 1
+                ev_tpm = 1
             elif lvl == "L5":
                 l5 += 1
+                ev_tpm = 1
             if esc_id:
                 tpm_verif_by_esc.setdefault(esc_id, "pending")
         elif is_linked_tpm_verif and esc_id:
             tpm_verif_by_esc[esc_id] = status
 
+        if task_id:
+            tb = _bucket(task_acc, task_id, {"file": file_path})
+            if not tb["file"] and file_path:
+                tb["file"] = file_path
+            tb["events_count"] += 1
+            tb["highest_intervention_level"] = highest_level([tb["highest_intervention_level"], lvl])
+            tb["coder_attempts"] += ev_coder_att
+            tb["coder_recovered"] += ev_coder_rec
+            tb["em_attempts"] += ev_em_att
+            tb["em_recovered"] += ev_em_rec
+            tb["em_failed"] += ev_em_fail
+            tb["tpm_interventions_total"] += ev_tpm
+
+        if file_path:
+            fb = _bucket(file_acc, file_path, {"tasks": set()})
+            if task_id:
+                fb["tasks"].add(task_id)
+            fb["events_count"] += 1
+            fb["highest_intervention_level"] = highest_level([fb["highest_intervention_level"], lvl])
+            fb["coder_attempts"] += ev_coder_att
+            fb["coder_recovered"] += ev_coder_rec
+            fb["em_attempts"] += ev_em_att
+            fb["em_recovered"] += ev_em_rec
+            fb["em_failed"] += ev_em_fail
+            fb["tpm_interventions_total"] += ev_tpm
+
         cand_text = str(ev.get("revision_candidate") or "").strip()
         if cand_text and eid not in superseded_ids:
-            key = (str(ev.get("task_id") or ""), str(ev.get("file") or ""), cand_text)
+            key = (task_id, file_path, cand_text)
             if key not in seen_candidates:
                 seen_candidates.add(key)
                 candidates.append(
                     {
                         "event_id": eid,
-                        "task_id": str(ev.get("task_id") or ""),
-                        "file": str(ev.get("file") or ""),
+                        "task_id": task_id,
+                        "file": file_path,
                         "failure_origin": origin,
                         "assistance_level": lvl,
                         "candidate": cand_text,
                     }
                 )
+
+    def _finalize_bucket(b: dict[str, Any], *, is_file: bool) -> dict[str, Any]:
+        ca, cr_n = b["coder_attempts"], b["coder_recovered"]
+        ea, er_n, ef_n = b["em_attempts"], b["em_recovered"], b["em_failed"]
+        out: dict[str, Any] = {
+            "events_count": b["events_count"],
+            "highest_intervention_level": b["highest_intervention_level"],
+            "coder_self_recovery": {
+                "attempts": ca,
+                "recovered": cr_n,
+                "rate": round(cr_n / ca, 4) if ca else None,
+            },
+            "em_recovery": {
+                "attempts": ea,
+                "recovered": er_n,
+                "failed": ef_n,
+                "rate": round(er_n / ea, 4) if ea else None,
+            },
+            "tpm_interventions_total": b["tpm_interventions_total"],
+        }
+        if is_file:
+            out["tasks"] = sorted(b["tasks"])
+        else:
+            out["file"] = b["file"]
+        return out
+
+    by_task = {k: _finalize_bucket(v, is_file=False) for k, v in sorted(task_acc.items())}
+    by_file = {k: _finalize_bucket(v, is_file=True) for k, v in sorted(file_acc.items())}
 
     tpm_total = l3 + l4 + l5
     tpm_v_pass = sum(1 for v in tpm_verif_by_esc.values() if v == "verified_pass")
@@ -1228,6 +1370,8 @@ def summarize_role_failures(
         "failures_by_origin": by_origin,
         "reclassifications_count": reclassifications,
         "revision_candidates": candidates,
+        "by_task": by_task,
+        "by_file": by_file,
     }
 
 
@@ -1256,6 +1400,7 @@ def _cli(argv: list[str] | None = None) -> int:
     rec.add_argument("--status", default="open", choices=RESOLUTION_STATUSES)
     rec.add_argument("--candidate", default="")
     rec.add_argument("--escalation-id", default="")
+    rec.add_argument("--dedupe-key", default="")
     rec.add_argument("--coder-recovery-json", default="")
     rec.add_argument("--em-intervention-json", default="")
 
@@ -1339,6 +1484,7 @@ def _cli(argv: list[str] | None = None) -> int:
                 resolution_status=args.status,
                 revision_candidate=args.candidate,
                 escalation_id=args.escalation_id,
+                dedupe_key=args.dedupe_key,
             )
             print(row["event_id"])
             return 0

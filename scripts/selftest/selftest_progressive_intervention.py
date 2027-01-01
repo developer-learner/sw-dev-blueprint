@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -1266,4 +1267,285 @@ def test_l5_revalidates_d319_approval_at_delivery_and_fails_closed_if_invalidate
         role_failure_log.render_active_tpm_response(
             repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-l5"
         )
+
+
+# ---------------------------------------------------------------------------
+# 6. Intermediate-group L0/L1 intervention reporting & strike-reset regressions
+# ---------------------------------------------------------------------------
+
+
+def _extract_intermediate_l1_helper() -> str:
+    text = (ROOT / "scripts" / "orchestrate.sh").read_text()
+    start = text.index("# BEGIN intermediate-group L1 recovery")
+    end = text.index("# END intermediate-group L1 recovery")
+    return text[start:end]
+
+
+def _write_group_state(
+    path: Path,
+    *,
+    index: int,
+    file: str = "src/static/app.js",
+    groups: list[list[str]] | None = None,
+    changes: list[dict[str, str]] | None = None,
+) -> None:
+    if groups is None:
+        groups = [
+            ["sync_controls_and_poll_status"],
+            ["stop_active_thread_only"],
+            ["send_isolated_stream_state"],
+            ["fetch_uses_stream_controller"],
+            ["finally_cleanup_per_stream"],
+            ["edit_guards_per_thread"],
+            ["export_sync_and_ask_again_guard"],
+        ]
+    if changes is None:
+        changes = [
+            {"id": "sync_controls_and_poll_status", "region": "status_and_sync"},
+            {"id": "stop_active_thread_only", "region": "stop_handler"},
+            {"id": "send_isolated_stream_state", "region": "send_start"},
+            {"id": "fetch_uses_stream_controller", "region": "send_fetch"},
+            {"id": "finally_cleanup_per_stream", "region": "send_finally"},
+            {"id": "edit_guards_per_thread", "region": "edit_handlers"},
+            {"id": "export_sync_and_ask_again_guard", "region": "exports_and_ask_again"},
+        ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "index": index,
+                "packet": {"file": file, "changes": changes},
+                "reply": {"groups": groups},
+                "stage": "coding",
+                "em_interventions": 0,
+            }
+        )
+    )
+
+
+def _run_intermediate_l1_helper(
+    repo: Path,
+    *,
+    spec: int,
+    task_id: str,
+    file: str,
+    gstate: Path,
+    strikes: int,
+    hier_stage: str = "coding",
+    run_id: str = "run-1",
+) -> None:
+    helper = _extract_intermediate_l1_helper()
+    script = (
+        f"set -euo pipefail\n"
+        f"PLANE_DIR={json.dumps(str(ROOT))}\n"
+        f"FROZEN_V={spec}\n"
+        f"SWBP_RUN_ID={json.dumps(run_id)}\n"
+        f"{helper}\n"
+        f"record_intermediate_coder_recovery {json.dumps(task_id)} {json.dumps(file)} "
+        f"{json.dumps(str(gstate))} {strikes} {json.dumps(hier_stage)}\n"
+    )
+    res = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def test_l0_all_groups_succeed_initially(tmp_path: Path) -> None:
+    """1. All groups succeed initially (strikes=0) -> L0 with zero recorded events."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+    for idx in range(6):
+        _write_group_state(gstate, index=idx)
+        _run_intermediate_l1_helper(
+            repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=0
+        )
+
+    summary = role_failure_log.summarize_role_failures(repo, spec=173)
+    assert summary["highest_intervention_level"] == "L0"
+    assert summary["events_count"] == 0
+    assert summary["completed_without_escalation"] is True
+    assert summary["coder_self_recovery"] == {"attempts": 0, "recovered": 0, "rate": None}
+    assert summary["by_task"] == {}
+    assert summary["by_file"] == {}
+
+
+def test_l1_single_intermediate_group_failure_and_recovery(tmp_path: Path) -> None:
+    """2. One intermediate-group failure and recovery -> L1 even after strike reset."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+
+    # Group 0 fails strike 1 then recovers on strike 2 (strikes=1 before reset).
+    _write_group_state(gstate, index=0)
+    _run_intermediate_l1_helper(
+        repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=1
+    )
+    # Subsequent groups succeed on strike 1 (strikes=0).
+    for idx in range(1, 6):
+        _write_group_state(gstate, index=idx)
+        _run_intermediate_l1_helper(
+            repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=0
+        )
+
+    summary = role_failure_log.summarize_role_failures(repo, spec=173)
+    assert summary["highest_intervention_level"] == "L1"
+    assert summary["events_count"] == 1
+    assert summary["completed_without_escalation"] is True
+    assert summary["coder_self_recovery"] == {"attempts": 1, "recovered": 1, "rate": 1.0}
+    assert summary["failures_by_origin"]["CODER_LIMITATION"] == 1
+    assert summary["by_task"]["T3"]["highest_intervention_level"] == "L1"
+    assert summary["by_task"]["T3"]["coder_self_recovery"] == {"attempts": 1, "recovered": 1, "rate": 1.0}
+    assert summary["by_file"]["src/static/app.js"]["highest_intervention_level"] == "L1"
+    assert summary["by_file"]["src/static/app.js"]["tasks"] == ["T3"]
+
+
+def test_l1_two_intermediate_group_recoveries_in_one_file_testchat_v173_shape(tmp_path: Path) -> None:
+    """3. Two separate intermediate-group failures and recoveries in one file -> L1, two recoveries."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+
+    # Matches TestChat v173 T3 (src/static/app.js):
+    # - Group 0 (status_and_sync): 1 failure then recovery
+    # - Groups 1, 2, 3, 5: routine first-try pass (strikes=0)
+    # - Group 4 (send_finally): 1 failure then recovery
+    for idx, strikes in [(0, 1), (1, 0), (2, 0), (3, 0), (4, 1), (5, 0)]:
+        _write_group_state(gstate, index=idx)
+        _run_intermediate_l1_helper(
+            repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=strikes
+        )
+
+    events = role_failure_log.load_events(repo, spec=173)
+    assert len(events) == 2
+    assert [e["group_index"] for e in events] == [0, 4]
+    assert events[0]["obligation_ids"] == ["sync_controls_and_poll_status"]
+    assert events[1]["obligation_ids"] == ["finally_cleanup_per_stream"]
+    assert "status_and_sync" in events[0]["assignment_ref"]
+    assert "send_finally" in events[1]["assignment_ref"]
+
+    summary = role_failure_log.summarize_role_failures(repo, spec=173)
+    assert summary["highest_intervention_level"] == "L1"
+    assert summary["events_count"] == 2
+    assert summary["completed_without_escalation"] is True
+    assert summary["coder_self_recovery"] == {"attempts": 2, "recovered": 2, "rate": 1.0}
+    assert summary["em_recovery"] == {"attempts": 0, "recovered": 0, "failed": 0, "rate": None}
+    assert summary["by_task"]["T3"]["coder_self_recovery"] == {"attempts": 2, "recovered": 2, "rate": 1.0}
+    assert summary["by_file"]["src/static/app.js"]["coder_self_recovery"] == {
+        "attempts": 2,
+        "recovered": 2,
+        "rate": 1.0,
+    }
+
+
+def test_l2_failed_coder_recovery_followed_by_em_recovery(tmp_path: Path) -> None:
+    """4. Failed coder recovery followed by EM recovery -> L2 without double-counting EM attempts."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+
+    # EM corrective-stage intermediate group must NOT emit spurious L1 events.
+    _write_group_state(gstate, index=2)
+    _run_intermediate_l1_helper(
+        repo,
+        spec=173,
+        task_id="T3",
+        file="src/static/app.js",
+        gstate=gstate,
+        strikes=1,
+        hier_stage="corrective",
+    )
+    assert role_failure_log.load_events(repo, spec=173) == []
+
+    # Failed coder recovery triggers EM corrective start (L2 in_progress), then acceptance passes (L2 verified_pass).
+    role_failure_log.record_event(
+        repo,
+        spec_version=173,
+        task_id="T3",
+        file="src/static/app.js",
+        diagnosing_role="em",
+        failure_origin="CODER_LIMITATION",
+        explanation="EM corrective recovery started (coder_error)",
+        coder_recovery={"attempted": True, "outcome": "failed"},
+        em_intervention={"attempted": True, "outcome": "in_progress", "verdict": "coder_error"},
+        assistance_level="L2",
+        resolution_status="in_progress",
+        dedupe_key="v173:T3:src/static/app.js:em-start:1:L2:in_progress",
+    )
+    role_failure_log.record_event(
+        repo,
+        spec_version=173,
+        task_id="T3",
+        file="src/static/app.js",
+        diagnosing_role="em",
+        failure_origin="CODER_LIMITATION",
+        explanation="Task passed after bounded EM corrective recovery (coder_error)",
+        em_intervention={"attempted": True, "outcome": "recovered", "verdict": "coder_error"},
+        assistance_level="L2",
+        verification_result="acceptance_pass",
+        resolution_status="verified_pass",
+        dedupe_key="v173:T3:src/static/app.js:acceptance:L2:verified_pass",
+    )
+
+    summary = role_failure_log.summarize_role_failures(repo, spec=173)
+    assert summary["highest_intervention_level"] == "L2"
+    assert summary["completed_without_escalation"] is False
+    assert summary["coder_self_recovery"] == {"attempts": 1, "recovered": 0, "rate": 0.0}
+    assert summary["em_recovery"] == {"attempts": 1, "recovered": 1, "failed": 0, "rate": 1.0}
+    assert summary["failures_by_origin"]["CODER_LIMITATION"] == 1
+    assert summary["by_task"]["T3"]["highest_intervention_level"] == "L2"
+    assert summary["by_task"]["T3"]["em_recovery"] == {"attempts": 1, "recovered": 1, "failed": 0, "rate": 1.0}
+
+
+def test_resume_and_replay_do_not_double_count(tmp_path: Path) -> None:
+    """5. Resumed invocations and replayed JSONL lines do not double-count recoveries."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+    _write_group_state(gstate, index=0)
+
+    # Simulate resume/replay calling the helper twice for the same group.
+    _run_intermediate_l1_helper(
+        repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=1, run_id="run-1"
+    )
+    _run_intermediate_l1_helper(
+        repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=1, run_id="run-2"
+    )
+    log_path = repo / role_failure_log.LOG_REL
+    lines = log_path.read_text().splitlines()
+    assert len(lines) == 1
+
+    # Also simulate raw JSONL replay (duplicate line appended externally).
+    log_path.write_text("\n".join(lines + lines) + "\n")
+    summary = role_failure_log.summarize_role_failures(repo, spec=173)
+    assert summary["events_count"] == 1
+    assert summary["highest_intervention_level"] == "L1"
+    assert summary["coder_self_recovery"] == {"attempts": 1, "recovered": 1, "rate": 1.0}
+
+
+def test_l1_intermediate_reporting_survives_pipeline_state_teardown(tmp_path: Path) -> None:
+    """6. Assessment and closing report preserve L1 intermediate recoveries after .pipeline-state teardown."""
+    repo = _init_repo(tmp_path)
+    gstate = repo / ".pipeline-state" / "hierarchy-173" / "T3"
+    for idx, strikes in [(0, 1), (4, 1)]:
+        _write_group_state(gstate, index=idx)
+        _run_intermediate_l1_helper(
+            repo, spec=173, task_id="T3", file="src/static/app.js", gstate=gstate, strikes=strikes
+        )
+
+    # Simulate finalize_success tearing down .pipeline-state before metrics-report runs.
+    shutil.rmtree(repo / ".pipeline-state")
+    assert not (repo / ".pipeline-state").exists()
+
+    assessment = metrics_report.compute_assessment(repo, "HEAD", "v173")
+    rf = assessment["role_failures"]
+    assert rf["highest_intervention_level"] == "L1"
+    assert rf["events_count"] == 2
+    assert rf["completed_without_escalation"] is True
+    assert rf["coder_self_recovery"] == {"attempts": 2, "recovered": 2, "rate": 1.0}
+    assert rf["by_task"]["T3"]["coder_self_recovery"] == {"attempts": 2, "recovered": 2, "rate": 1.0}
+    assert rf["by_file"]["src/static/app.js"]["coder_self_recovery"] == {
+        "attempts": 2,
+        "recovered": 2,
+        "rate": 1.0,
+    }
+
+    report = metrics_report.closing_report(assessment, [], None)
+    assert "Intervention and role accountability" in report
+    assert "highest intervention level: L1 (completed without escalation: yes)" in report
+    assert "coder self-recovery: 2/2 (1.0)" in report
+
 

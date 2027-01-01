@@ -460,6 +460,64 @@ reopen_task() {
 }
 # END brief-revision helpers
 
+# BEGIN intermediate-group L1 recovery (selftest extracts this function)
+# record_intermediate_coder_recovery <task-id> <file> <group-state-file> <strikes> <hier-stage>
+# Persist an L1 coder self-recovery event before an intermediate hierarchical
+# group resets strikes to 0. Routine first-try groups (strikes=0) and EM
+# corrective steps (hier_stage=corrective) do not emit L1 events. Idempotent
+# across resume/replay via --dedupe-key.
+record_intermediate_coder_recovery() {
+  local id="$1" file="$2" gstate="$3" gstrikes="$4" hstage="${5:-}"
+  [ -f "${PLANE_DIR:-.}/scripts/role_failure_log.py" ] || return 0
+  [ "${gstrikes:-0}" -gt 0 ] || return 0
+  [ "$hstage" != "corrective" ] || return 0
+  local meta_json gidx gregion cr_json dkey
+  meta_json=$(python3 - "$gstate" <<'PYGM' 2>/dev/null || true
+import json, sys
+try:
+    s = json.load(open(sys.argv[1]))
+    idx = int(s.get("index", 0))
+    groups = (s.get("reply") or {}).get("groups") or []
+    obs = list(groups[idx]) if 0 <= idx < len(groups) else []
+    changes = {
+        c.get("id"): c.get("region", "")
+        for c in (s.get("packet") or {}).get("changes") or []
+        if isinstance(c, dict)
+    }
+    regions = list(dict.fromkeys(changes.get(o, "") for o in obs if changes.get(o)))
+    print(json.dumps({"index": idx, "obligations": obs, "region": ",".join(regions)}))
+except Exception:
+    pass
+PYGM
+)
+  gidx=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("index",""))' "$meta_json" 2>/dev/null || true)
+  gregion=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("region",""))' "$meta_json" 2>/dev/null || true)
+  local -a extra_args=()
+  if [ -n "$gidx" ]; then
+    extra_args+=(--group-index "$gidx")
+  fi
+  local -a obs_items=()
+  local _ob
+  while IFS= read -r _ob; do
+    [ -n "$_ob" ] && obs_items+=("$_ob")
+  done < <(python3 -c 'import json,sys; [print(x) for x in json.loads(sys.argv[1]).get("obligations",[])]' "$meta_json" 2>/dev/null || true)
+  if [ "${#obs_items[@]}" -gt 0 ]; then
+    extra_args+=(--obligations "${obs_items[@]}")
+  fi
+  cr_json=$(python3 -c 'import json,sys; d={"attempted":True,"strikes":int(sys.argv[1]),"outcome":"recovered","scope":"intermediate_group"}; idx,reg=sys.argv[2],sys.argv[3]; idx.isdigit() and d.__setitem__("group_index",int(idx)); reg and d.__setitem__("region",reg); print(json.dumps(d))' "$gstrikes" "$gidx" "$gregion" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
+  dkey="v${FROZEN_V:-0}:${id}:${file}:group:${gidx:-unknown}:L1:recovered"
+  python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" record \
+    --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+    ${extra_args[@]+"${extra_args[@]}"} \
+    --assignment-ref "group:${gidx:-unknown}${gregion:+:${gregion}}" \
+    --dedupe-key "$dkey" \
+    --role coder --origin CODER_LIMITATION \
+    --explanation "Intermediate group ${gidx:-?}${gregion:+ (${gregion})} passed after bounded coder self-repair (${gstrikes} strike(s))" \
+    --level L1 --verification "group_check_pass" --status recovered \
+    --coder-recovery-json "$cr_json" >/dev/null 2>&1 || true
+}
+# END intermediate-group L1 recovery
+
 # BEGIN stale-dependent-failure clear (selftest extracts this function)
 # A task that passes has new output. Its transitive dependents that are not
 # done failed, if they failed, against the OLD output: their .lastfail would
@@ -4172,8 +4230,16 @@ while :; do
       git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
     fi
     if [ -n "$group_result" ]; then
+      _rf_group_strikes=$(counter "$id" strikes)
+      if [ "$group_result" = more ] && [ "$_rf_group_strikes" -gt 0 ] && [ "$hier_stage" != "corrective" ]; then
+        cp "$group_state" "$group_state.prev" 2>/dev/null || true
+      fi
       mv "$group_state.next" "$group_state" || die "cannot checkpoint group $id"
       if [ "$group_result" = more ]; then
+        if [ -f "$group_state.prev" ]; then
+          record_intermediate_coder_recovery "$id" "$file" "$group_state.prev" "$_rf_group_strikes" "$hier_stage"
+          rm -f "$group_state.prev"
+        fi
         # A commit preserves each call's provenance. Only the final group
         # reaches acceptance, the completion ledger and downstream tasks.
         rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
@@ -4333,15 +4399,23 @@ while :; do
         _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'recovered', 'verdict': sys.argv[1]}))" "$_rf_em_verdict" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
         python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
           --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+          --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:acceptance:L2:verified_pass" \
           --role em --origin "$_rf_origin" --explanation "Task passed after bounded EM corrective recovery (${_rf_em_verdict:-unknown})" \
           --level L2 --verification "acceptance_pass" --status verified_pass \
           --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
       elif [ "$_rf_strikes" -gt 0 ]; then
+        _rf_final_idx=""
+        if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
+          _rf_final_idx=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('index',0)))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true)
+        fi
+        _rf_cr_json=$(python3 -c "import json,sys; d={'attempted':True,'strikes':int(sys.argv[1]),'outcome':'recovered','scope':'final_acceptance'}; idx=sys.argv[2]; idx.isdigit() and d.__setitem__('group_index',int(idx)); print(json.dumps(d))" "$_rf_strikes" "$_rf_final_idx" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
         python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
           --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
-          --role coder --origin CODER_LIMITATION --explanation "Task passed after bounded coder self-repair" \
+          ${_rf_final_idx:+--group-index "$_rf_final_idx"} \
+          --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:${_rf_final_idx:+group:${_rf_final_idx}:}acceptance:L1:verified_pass" \
+          --role coder --origin CODER_LIMITATION --explanation "Task passed after bounded coder self-repair (${_rf_strikes} strike(s))" \
           --level L1 --verification "acceptance_pass" --status verified_pass \
-          --coder-recovery-json '{"attempted":true,"outcome":"recovered"}' >/dev/null 2>&1 || true
+          --coder-recovery-json "$_rf_cr_json" >/dev/null 2>&1 || true
       fi
     fi
     set_tstat "$id" done
@@ -4454,9 +4528,11 @@ while :; do
               || die "cannot checkpoint EM corrective plan for $id"
             if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
               _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$DIAG_VERDICT" 2>/dev/null || echo UNRESOLVED)
+              _rf_em_n=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 1))" "$group_state" 2>/dev/null || echo 1)
               _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'in_progress', 'verdict': sys.argv[1]}))" "$DIAG_VERDICT" 2>/dev/null || echo '{"attempted":true,"outcome":"in_progress"}')
               python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
                 --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+                --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:em-start:${_rf_em_n}:L2:in_progress" \
                 --evidence-ref "$DIAG_FILE" --role em --origin "$_rf_origin" \
                 --explanation "EM corrective recovery started ($DIAG_VERDICT)" \
                 --level L2 --status in_progress \
