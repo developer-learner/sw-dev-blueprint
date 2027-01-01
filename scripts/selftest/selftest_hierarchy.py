@@ -774,3 +774,293 @@ def test_d260_audit_ignores_successful_hierarchical_groups_but_counts_retries(tm
     else:
         assert d260_rows == []
 
+
+@pytest.mark.parametrize("source_kind", ["done", "recheck_lock", "recheck_fp", "ledger"])
+def test_prepare_skips_completed_tasks_from_live_state_recheck_and_ledger(
+    tmp_path, monkeypatch, source_kind
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    built = "# First value\nFIRST = 10\nSECOND = 20\n"
+    (tmp_path / FILE).write_text(built)
+    built_sha = h.digest(built.encode())
+    (tmp_path / ".pipeline-state/tasks").mkdir(parents=True)
+
+    # Packet still references original SOURCE baseline hash (different from built output).
+    packet = inventory()
+    assert packet["sha256"] != built_sha
+    delta = (
+        f"## Coder briefs (verbatim)\n\n### T1 — {FILE} (replaces)\n{h.label(packet)}\n\n"
+        f"## Hierarchical inventories\n\n{h.MARK} {h.encode(packet)}"
+    )
+    task = {
+        "id": "T1",
+        "file": FILE,
+        "brief": h.label(packet),
+        "depends_on": [],
+        "contracts": [],
+        "tests": ["tests/test_numbers.py::test_numbers"],
+    }
+    plan = {"tasks": [task]}
+    fp = h.digest(json.dumps(task, sort_keys=True).encode())
+
+    tasks_dir = tmp_path / ".pipeline-state/tasks"
+    if source_kind == "done":
+        (tasks_dir / "T1.status").write_text("done\n")
+        (tasks_dir / "T1.fp").write_text(f"{fp}\n")
+        (tasks_dir / "T1.sha256").write_text(f"{built_sha}\n")
+    elif source_kind in ("recheck_lock", "recheck_fp"):
+        (tasks_dir / "T1.status").write_text("pending\n")
+        (tasks_dir / "T1.sha256").write_text(f"{built_sha}\n")
+        (tasks_dir / "T1.recheck").write_text(
+            "lock\n" if source_kind == "recheck_lock" else f"{fp}\n"
+        )
+        prior_dir = tmp_path / ".pipeline-state/hierarchy-1"
+        prior_dir.mkdir(parents=True)
+        h.save(
+            prior_dir / "T1",
+            dict(
+                packet=packet,
+                reply={"groups": [["a"], ["b"]]},
+                index=1,
+                attempted=True,
+                sha=built_sha,
+                baseline_sha=packet["sha256"],
+                regions={"first": [1, 2], "second": [3, 3]},
+                original_regions={"first": [1, 1], "second": [2, 2]},
+                stage="succeeded",
+                em_interventions=0,
+                corrective_touched_regions=[],
+            ),
+        )
+    else:
+        ledger = {
+            "schema_version": 1,
+            "specs": {
+                "1": {
+                    "tasks": {
+                        "T1": {
+                            "file": FILE,
+                            "fingerprint": fp,
+                            "file_sha256": built_sha,
+                        }
+                    }
+                }
+            },
+        }
+        (tmp_path / ".pipeline-completions.json").write_text(json.dumps(ledger))
+
+    sched_calls = []
+    monkeypatch.setattr(h, "deterministic_schedule", lambda p: sched_calls.append(p) or {"groups": [["a"], ["b"]]})
+
+    h.prepare(delta, plan, "2", "60")
+    assert sched_calls == []
+    if source_kind in ("recheck_lock", "recheck_fp"):
+        carried = tmp_path / ".pipeline-state/hierarchy-2/T1"
+        assert carried.is_file()
+        # Recheck in orchestrate.sh calls `hierarchy.py accepted <state> <file>`.
+        h.step("accepted", carried, FILE)
+        carried_state = h.parse(carried.read_text())
+        assert carried_state["sha"] == built_sha
+        assert carried_state["regions"] == {"first": [1, 2], "second": [3, 3]}
+    else:
+        assert not (tmp_path / ".pipeline-state/hierarchy-2/T1").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["done_tampered", "done_invalidated_fp", "recheck_tampered", "pending_drifted"],
+)
+def test_prepare_rejects_unauthorized_drift_and_invalidated_completed_tasks(
+    tmp_path, monkeypatch, case
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    built = "# First value\nFIRST = 10\nSECOND = 20\n"
+    tampered = "# Tampered\nFIRST = 999\nSECOND = 20\n"
+    built_sha = h.digest(built.encode())
+    (tmp_path / FILE).write_text(tampered if "tampered" in case or case == "pending_drifted" else built)
+    (tmp_path / ".pipeline-state/tasks").mkdir(parents=True)
+
+    packet = inventory()
+    delta = (
+        f"## Coder briefs (verbatim)\n\n### T1 — {FILE} (replaces)\n{h.label(packet)}\n\n"
+        f"## Hierarchical inventories\n\n{h.MARK} {h.encode(packet)}"
+    )
+    task = {
+        "id": "T1",
+        "file": FILE,
+        "brief": h.label(packet),
+        "depends_on": [],
+        "contracts": [],
+        "tests": ["tests/test_numbers.py::test_numbers"],
+    }
+    plan = {"tasks": [task]}
+    fp = h.digest(json.dumps(task, sort_keys=True).encode())
+    tasks_dir = tmp_path / ".pipeline-state/tasks"
+
+    if case == "done_tampered":
+        (tasks_dir / "T1.status").write_text("done\n")
+        (tasks_dir / "T1.fp").write_text(f"{fp}\n")
+        (tasks_dir / "T1.sha256").write_text(f"{built_sha}\n")
+    elif case == "done_invalidated_fp":
+        (tasks_dir / "T1.status").write_text("done\n")
+        (tasks_dir / "T1.fp").write_text("0" * 64 + "\n")
+        (tasks_dir / "T1.sha256").write_text(f"{built_sha}\n")
+    elif case == "recheck_tampered":
+        (tasks_dir / "T1.status").write_text("pending\n")
+        (tasks_dir / "T1.recheck").write_text("lock\n")
+        (tasks_dir / "T1.sha256").write_text(f"{built_sha}\n")
+    elif case == "pending_drifted":
+        (tasks_dir / "T1.status").write_text("pending\n")
+
+    with pytest.raises(ValueError, match="stale source"):
+        h.prepare(delta, plan, "2", "60")
+
+
+def test_resume_spec_bump_preserves_completed_hierarchical_task(tmp_path, monkeypatch):
+    monkeypatch.delenv("SWBP_HIERARCHY_SCHEDULER", raising=False)
+    monkeypatch.setenv("MAX_TASK_STRIKES", "1")
+    monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
+    builder = lifecycle.make_builder(tmp_path)
+    (builder / "scripts/llm-call.sh").write_text(STUB)
+    lifecycle.commit_all(builder, "scripted model replies")
+    app = lifecycle.App(tmp_path / "run", builder).create()
+    curl = app.root / "bin/curl"
+    curl.write_text("#!/bin/sh\nexit 0\n")
+    curl.chmod(0o755)
+    (app.repo / "src").mkdir()
+    src_a = "A = 1\n"
+    src_b = "B = 2\n"
+    (app.repo / "src/a.py").write_text(src_a)
+    (app.repo / "src/b.py").write_text(src_b)
+    lifecycle.commit_all(app.repo, "baseline")
+    monkeypatch.chdir(app.repo)
+
+    pkt_a = dict(
+        file="src/a.py",
+        chunk="mod-a",
+        sha256=h.digest(src_a.encode()),
+        regions={"val": [1, 1]},
+        ac=[1],
+        changes=[
+            dict(id="a1", region="val", ac=[1], phase=1, after=[], instruction="Set A to 10.")
+        ],
+    )
+    pkt_b = dict(
+        file="src/b.py",
+        chunk="mod-b",
+        sha256=h.digest(src_b.encode()),
+        regions={"val": [1, 1]},
+        ac=[2],
+        changes=[
+            dict(id="b1", region="val", ac=[2], phase=1, after=[], instruction="Set B to 20.")
+        ],
+    )
+    criteria = (
+        "- AC-1: WHEN A is read, the app SHALL return 10.\n"
+        "- AC-2: WHEN B is read, the app SHALL return 20."
+    )
+    rendered_v1 = h.render([pkt_a, pkt_b])
+
+    # Spec v1: test_b has a TPM defect (expects 999 instead of 20).
+    app.stage(
+        ["src/a.py", "src/b.py"],
+        {},
+        dag="- `src/b.py` depends on `src/a.py`",
+        pins={
+            "tests/test_a.py::test_a": "src/a.py",
+            "tests/test_b.py::test_b": "src/b.py",
+        },
+        tests={
+            "test_a.py": "from src.a import A\n\ndef test_a():\n    assert A == 10\n",
+            "test_b.py": "from src.b import B\n\ndef test_b():\n    assert B == 999\n",
+        },
+        criteria=criteria,
+        prd="# PRD\n\n" + criteria + "\n",
+        erd="# ERD\n\nTwo constant modules.\n",
+        entry_points=["src.a:A", "src.b:B"],
+        routes=[],
+        schemas=[],
+        errors=[],
+    )
+    delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    delta.write_text(delta.read_text().split("## Coder briefs")[0] + rendered_v1)
+    replies_v1 = [
+        ("coder", lifecycle.edit("A = 1", "A = 10")),
+        ("coder", lifecycle.edit("B = 2", "B = 20")),
+    ]
+    (app.root / "replies").write_text(json.dumps(replies_v1))
+    f1 = app.freeze()
+    assert f1.returncode == 0, f1.stdout + f1.stderr
+    res1 = app.build()
+    assert res1.returncode != 0
+    assert (app.repo / "src/a.py").read_text() == "A = 10\n", res1.stdout[-2000:] + res1.stderr[-1000:]
+    assert (app.repo / ".pipeline-state/tasks/T1.status").read_text().strip() == "done"
+
+    # Spec v2: TPM fixes test_b (expects 20) and updates T2's brief, then refreezes.
+    # T1 (src/a.py) is already built; its packet still carries v1's baseline sha256.
+    pkt_b_v2 = dict(
+        pkt_b,
+        sha256=h.digest((app.repo / "src/b.py").read_bytes()),
+        changes=[
+            dict(
+                id="b1",
+                region="val",
+                ac=[2],
+                phase=1,
+                after=[],
+                instruction="Set B to 20 and add a comment explaining the constant.",
+            )
+        ],
+    )
+    rendered_v2 = (
+        f"## Coder briefs (verbatim)\n\n"
+        f"### T1 — src/a.py (replaces)\n{h.label(pkt_a)}\n\n"
+        f"### T2 — src/b.py (replaces)\n{h.label(pkt_b_v2)}\n\n"
+        f"## Hierarchical inventories\n\n"
+        f"{h.MARK} {h.encode(pkt_a)}\n"
+        f"{h.MARK} {h.encode(pkt_b_v2)}"
+    )
+    app.stage(
+        ["src/a.py", "src/b.py"],
+        {},
+        dag="- `src/b.py` depends on `src/a.py`",
+        pins={
+            "tests/test_a.py::test_a": "src/a.py",
+            "tests/test_b.py::test_b": "src/b.py",
+        },
+        tests={
+            "test_a.py": "from src.a import A\n\ndef test_a():\n    assert A == 10\n",
+            "test_b.py": "from src.b import B\n\ndef test_b():\n    assert B == 20\n",
+        },
+        criteria=criteria,
+        prd="# PRD\n\n" + criteria + "\n",
+        erd="# ERD\n\nTwo constant modules.\n",
+        entry_points=["src.a:A", "src.b:B"],
+        routes=[],
+        schemas=[],
+        errors=[],
+    )
+    delta = Path("scripts/.approved/incoming/ERD-DELTA.md")
+    delta.write_text(delta.read_text().split("## Coder briefs")[0] + rendered_v2)
+    # Remove old request files and provide 1 coder reply for T2 only (T1 must NOT call coder!).
+    for req in app.root.glob("request-*"):
+        req.unlink()
+    replies_v2 = [
+        ("coder", lifecycle.edit("B = 20", "# B value\nB = 20")),
+    ]
+    (app.root / "replies").write_text(json.dumps(replies_v2))
+    f2 = app.freeze()
+    assert f2.returncode == 0, f2.stdout + f2.stderr
+    res2 = app.build()
+    assert res2.returncode == 0, res2.stdout[-3500:] + res2.stderr[-2000:]
+    assert (app.repo / "src/a.py").read_text() == "A = 10\n"
+    assert (app.repo / "src/b.py").read_text() == "# B value\nB = 20\n"
+    # T1 must not have been sent to the coder in v2 (only T2).
+    reqs = sorted(app.root.glob("request-*"))
+    assert len(reqs) == 1
+    assert "Edit only src/b.py." in reqs[0].read_text()
+    assert "Edit only src/a.py." not in reqs[0].read_text()
+
+

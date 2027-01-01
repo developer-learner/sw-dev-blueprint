@@ -501,6 +501,129 @@ def schedule(packet, base, timeout):
     return parse(reply.read_text())
 
 
+def _task_fingerprint(task):
+    return digest(json.dumps(task, sort_keys=True).encode())
+
+
+def _completed_task_state(task, packet):
+    """Return (kind, current_sha) when task already has a verified intact output.
+
+    Checks live task state (done with matching .fp/.sha256, or pending with a
+    valid .recheck stamp and matching .sha256) and falls back to the durable
+    .pipeline-completions.json ledger when no live .status file exists.
+    Returns None if the output is missing, drifted, or the task was invalidated.
+    """
+    file_path = packet["file"]
+    read_source(file_path)
+    target = Path(file_path)
+    if not target.is_file():
+        return None
+    current_sha = digest(target.read_bytes())
+    tid = task["id"]
+    fp = _task_fingerprint(task)
+    tasks_dir = STATE / "tasks"
+    status_file = tasks_dir / f"{tid}.status"
+    if status_file.is_file():
+        status = status_file.read_text().strip()
+        sha_file = tasks_dir / f"{tid}.sha256"
+        recorded_sha = sha_file.read_text().strip() if sha_file.is_file() else ""
+        if status == "done":
+            fp_file = tasks_dir / f"{tid}.fp"
+            recorded_fp = fp_file.read_text().strip() if fp_file.is_file() else ""
+            if recorded_sha == current_sha and recorded_fp == fp:
+                return ("done", current_sha)
+            return None
+        if status == "pending":
+            recheck_file = tasks_dir / f"{tid}.recheck"
+            if recheck_file.is_file():
+                recheck_val = recheck_file.read_text().strip()
+                if recorded_sha == current_sha and (
+                    recheck_val == "lock" or recheck_val == fp
+                ):
+                    return ("recheck", current_sha)
+            return None
+        return None
+
+    ledger_path = Path(".pipeline-completions.json")
+    if not ledger_path.is_file():
+        return None
+    try:
+        ledger = json.loads(ledger_path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ledger, dict) or ledger.get("schema_version") != 1:
+        return None
+    specs = ledger.get("specs")
+    if not isinstance(specs, dict):
+        return None
+    for spec_ver in sorted(
+        (k for k in specs if isinstance(k, str) and k.isdigit()),
+        key=int,
+        reverse=True,
+    ):
+        tasks_map = (specs[spec_ver] or {}).get("tasks")
+        if not isinstance(tasks_map, dict):
+            continue
+        rec = tasks_map.get(tid)
+        if (
+            isinstance(rec, dict)
+            and rec.get("file") == file_path
+            and rec.get("fingerprint") == fp
+            and rec.get("file_sha256") == current_sha
+        ):
+            return ("ledger", current_sha)
+    return None
+
+
+def _carry_completed_state(directory, task, packet, current_sha):
+    """Persist a completed hierarchy state for a recheck task so `accepted` passes."""
+    tid = task["id"]
+    prior_dirs = []
+    if STATE.is_dir():
+        for cand in STATE.glob("hierarchy-*"):
+            if cand == directory or not cand.is_dir():
+                continue
+            suffix = cand.name[len("hierarchy-") :]
+            if suffix.isdigit():
+                prior_dirs.append((int(suffix), cand))
+    for _, prior_dir in sorted(prior_dirs, reverse=True):
+        prior_path = prior_dir / tid
+        if not prior_path.is_file():
+            continue
+        try:
+            prior = parse(prior_path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(prior, dict)
+            and prior.get("packet") == packet
+            and prior.get("sha") == current_sha
+            and prior.get("attempted")
+        ):
+            carried = dict(prior)
+            carried["stage"] = "succeeded"
+            save(directory / tid, carried)
+            return
+    reply = deterministic_schedule(packet)
+    groups = compile_groups(packet, reply)
+    save(
+        directory / tid,
+        dict(
+            packet=packet,
+            reply=reply,
+            index=len(groups) - 1,
+            attempted=True,
+            sha=current_sha,
+            baseline_sha=packet["sha256"],
+            regions={k: list(v) for k, v in packet["regions"].items()},
+            original_regions={k: list(v) for k, v in packet["regions"].items()},
+            stage="succeeded",
+            em_interventions=0,
+            corrective_touched_regions=[],
+        ),
+    )
+
+
 def prepare(delta, plan, version, timeout):
     mode = (
         os.environ.get("SWBP_HIERARCHY_SCHEDULER") or ""
@@ -525,6 +648,7 @@ def prepare(delta, plan, version, timeout):
     directory.mkdir(exist_ok=True)
     archive = Path(".em-archive") / f"hierarchy-{version}"
     archive.mkdir(parents=True, exist_ok=True)
+    completed = {}
     for task in plan["tasks"]:
         packet = packets[task["file"]]
         require(
@@ -537,11 +661,23 @@ def prepare(delta, plan, version, timeout):
             require(state["packet"] == packet, "stale plan state")
             compile_groups(packet, state["reply"])
         else:
-            check_source(packet)
+            done_info = _completed_task_state(task, packet)
+            if done_info is not None:
+                completed[task["id"]] = done_info
+            else:
+                check_source(packet)
     for task in plan["tasks"]:
         path = directory / task["id"]
         packet = packets[task["file"]]
         if path.exists():
+            continue
+        if task["id"] in completed:
+            kind, current_sha = completed[task["id"]]
+            if kind == "recheck":
+                _carry_completed_state(directory, task, packet, current_sha)
+            print(
+                f"{packet['chunk']} {path.name} — already complete ({kind}), skipped scheduling"
+            )
             continue
         base = archive / task["id"]
         if mode == "em":

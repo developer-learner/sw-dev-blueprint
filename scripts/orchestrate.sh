@@ -3490,20 +3490,6 @@ if grep -q '^SWBP-HIERARCHY-V1 ' "$APPROVED/ERD-DELTA.md" 2>/dev/null; then
   HIERARCHY="$PLANE_DIR/scripts/hierarchy.py"
 fi
 ensure_plan
-if [ -n "$HIERARCHY" ]; then
-  _hier_sched=$(printf '%s' "${SWBP_HIERARCHY_SCHEDULER:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
-  [ -n "$_hier_sched" ] || _hier_sched="deterministic"
-  if [ "$_hier_sched" = "em" ]; then
-    check_budget "bounded EM"
-    em_smoke_probe
-  fi
-  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated |
-    python3 "$HIERARCHY" prepare "$APPROVED/ERD-DELTA.md" "$FROZEN_V" "$AGENT_TIMEOUT" 9>&- 200>&- \
-      || die "hierarchy planning failed — review frozen inventory and .em-archive/hierarchy-$FROZEN_V"
-  SWBP_PARALLEL_CODERS=1
-elif grep -q 'SWBP-HIERARCHY-V1 ' tasks/plan.json; then
-  die "hierarchical parent without current inventory — provide a complete freeze"
-fi
 
 # Compute once per validated plan, fail closed, then share the exact result
 # between state reset and D-65 edit permission. Plan revisions call both
@@ -3731,6 +3717,21 @@ for f in "$TASK_STATE"/*.unverified; do
   echo "  no record that its checks ran, running them now: $id"
 done
 write_state spec_version "$FROZEN_V"
+
+if [ -n "$HIERARCHY" ]; then
+  _hier_sched=$(printf '%s' "${SWBP_HIERARCHY_SCHEDULER:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')
+  [ -n "$_hier_sched" ] || _hier_sched="deterministic"
+  if [ "$_hier_sched" = "em" ]; then
+    check_budget "bounded EM"
+    em_smoke_probe
+  fi
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --validated |
+    python3 "$HIERARCHY" prepare "$APPROVED/ERD-DELTA.md" "$FROZEN_V" "$AGENT_TIMEOUT" 9>&- 200>&- \
+      || die "hierarchy planning failed — review frozen inventory and .em-archive/hierarchy-$FROZEN_V"
+  SWBP_PARALLEL_CODERS=1
+elif grep -q 'SWBP-HIERARCHY-V1 ' tasks/plan.json; then
+  die "hierarchical parent without current inventory — provide a complete freeze"
+fi
 
 # --- Delta-scoped edit permission (inverts D-65's default) -------------------
 # D-65 kept the coder away from files the spec DECLARED unchanged, via a
