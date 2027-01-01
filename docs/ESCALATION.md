@@ -68,6 +68,7 @@ directions, unreadable history or a mismatched prompt stop dispatch.
 | `transient_or_environmental` | Other EM verdicts backed by positive external/resource/non-reproduction evidence | **operator-review halt**; evidence preserved; no automatic retry, re-probe, plan change, or TPM escalation (D-169) | explicit operator re-run after inspection/repair |
 | spec defect (D-79) | plan budget exhausted AND the D-78 satisfiability audit of the frozen spec fails | **batched TPM bundle** — no further EM strikes, no model swaps | human round-trip |
 | `contract_or_test_wrong` / caps exhausted / spec drift | EM verdict or shell signal | **batched TPM bundle** | human round-trip |
+| hierarchical EM escalation | hierarchical task exhausts `MAX_TASK_STRIKES` before `SWBP_HIERARCHY_MAX_RETRIES` | LLM EM (`--stage em_diagnosis`) diagnoses incomplete obligations and issues mechanically validated behavioural `corrective_briefs` (no supplied code); coder executes sequentially (`--stage coder_corrective`), then normal whole-file acceptance runs | `SWBP_HIERARCHY_MAX_EM_INTERVENTIONS` (default `1`), `SWBP_HIERARCHY_CORRECTIVE_MAX_STRIKES` (default `2`), and D-260 `repair-budget.json` (`6` failed attempts) |
 | PRD ambiguous | TPM (in chat) | CEO decides | human |
 
 "Spec drift" is the mechanically detected case: every task passed its mapped

@@ -563,7 +563,11 @@ def prepare(delta, plan, version, timeout):
                 reply=reply,
                 index=0,
                 sha=packet["sha256"],
-                regions=packet["regions"],
+                baseline_sha=packet["sha256"],
+                regions={k: list(v) for k, v in packet["regions"].items()},
+                original_regions={k: list(v) for k, v in packet["regions"].items()},
+                stage="coding",
+                em_interventions=0,
             ),
         )
         print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups ({mode})")
@@ -599,6 +603,14 @@ def repair_bounds(before, after, regions):
         bounds[0] += offset
         offset += shift
         bounds[1] += offset
+    return regions
+
+
+def apply_region_bounds(before, after, regions):
+    """Return a fresh deep-copied regions dict with shifted bounds; never mutates input."""
+    updated = {name: [int(bounds[0]), int(bounds[1])] for name, bounds in regions.items()}
+    repair_bounds(before, after, updated)
+    return updated
 
 
 def _matches_file(candidate, target):
@@ -760,7 +772,8 @@ def step(action, path, file, failure_path=None):
     current = Path(file).read_bytes()
     if action == "accepted":
         require(
-            state.get("attempted") and index == len(groups) - 1,
+            (state.get("attempted") and index == len(groups) - 1)
+            or state.get("stage") == "acceptance",
             "incomplete file cannot enter acceptance",
         )
         return
@@ -794,7 +807,10 @@ def step(action, path, file, failure_path=None):
     require(digest(before) == state["sha"], "committed source changed since last group")
     lines = before.splitlines(keepends=True)
     if repair:
-        repair_bounds(lines, current.splitlines(keepends=True), assigned)
+        updated_assigned = apply_region_bounds(lines, current.splitlines(keepends=True), assigned)
+        state["regions"] = {k: list(v) for k, v in state["regions"].items()}
+        for name, bounds in updated_assigned.items():
+            state["regions"][name] = bounds
     else:
         start, end = state["regions"][region]
         prefix, suffix = b"".join(lines[: start - 1]), b"".join(lines[end:])
@@ -811,6 +827,7 @@ def step(action, path, file, failure_path=None):
         )
         require(current != before, "missing edit")
         shift = len(current.splitlines()) - len(lines)
+        state["regions"] = {k: list(v) for k, v in state["regions"].items()}
         for bounds in state["regions"].values():
             if bounds[0] > end:
                 bounds[0] += shift
@@ -821,6 +838,7 @@ def step(action, path, file, failure_path=None):
     if not final:
         state["index"] += 1
     state["attempted"] = final
+    state["stage"] = "repair" if repair else ("acceptance" if final else "coding")
     save(path.with_suffix(".next"), state)
     print("final" if final else "more")
 

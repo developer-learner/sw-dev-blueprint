@@ -116,8 +116,127 @@ tidying is off to avoid writing outside the assigned region. An edit
 retry stays in its assigned region.
 After all groups have applied, a file acceptance retry can correct any
 assigned region in that file. Lines between regions remain protected.
-Exhausted retries or a failed final verdict go to TPM review. Use the
-regular freeze process for corrections.
+If ordinary coder repair strikes are exhausted before the hard file retry
+ceiling (`SWBP_HIERARCHY_MAX_RETRIES`, default `6`), Blueprint invokes
+bounded LLM EM escalation before escalating to the TPM.
+
+## Intelligent EM escalation and corrective recovery
+
+1. **Trigger and bounds:** When a hierarchical file task exhausts
+   `MAX_TASK_STRIKES` on ordinary repair (and has not hit the hard
+   `SWBP_HIERARCHY_MAX_RETRIES` ceiling), Blueprint consults the EM in a
+   fresh context (`--stage em_diagnosis`). By default each file task is
+   permitted at most one LLM EM intervention
+   (`SWBP_HIERARCHY_MAX_EM_INTERVENTIONS=1`). Routine hierarchical groups
+   never consume corrective or EM escalation budgets, and recursive
+   EM-to-EM escalation is forbidden.
+2. **Grounded diagnosis:** The EM receives the frozen obligations, shared
+   contracts, current accumulated source, approved current region bounds,
+   original group assignments, validation failure evidence, failing test
+   excerpts, and prior diff. It chooses one verdict (`coder_error`,
+   `brief_wrong`, `decomposition_wrong`, `contract_or_test_wrong`,
+   `transient_or_environmental`, or `insufficient_evidence`) without
+   forcing `brief_wrong` for plain coder errors.
+3. **Mechanical pre-execution validation:** Before any corrective brief
+   runs, `scripts/hierarchy_recovery.py` validates the entire diagnosis
+   and corrective plan against
+   `scripts/schemas/hierarchy-diagnosis.schema.json`:
+   - `code_quote` (if present) must exist in the current source (diagnosis only).
+   - Every corrective brief must have a unique `id`, target only the
+     approved `file` and an approved `region`, fit within Blueprint's
+     brief budget, and reference only existing contracts.
+   - All diagnosis `reason`, `brief`, and `completion_condition` text is
+     checked with the shared `scripts/finished_code.py` authorship
+     evaluator (`hierarchical_findings`); supplied implementation code,
+     patches, or attempts to alter frozen contracts/tests reject the
+     plan before execution.
+4. **Sequential corrective execution:** Approved corrective briefs run
+   sequentially in fresh coder contexts (`--stage coder_corrective`)
+   against the accumulated source with deterministic shared-contract
+   delivery and immutable region-state tracking (`original_regions` and
+   `baseline_sha` remain preserved; current `regions` shift atomically
+   after each accepted edit). Legitimate `=== NO CHANGES ===` replies are
+   permitted and recorded as `no_changes` without bypassing final
+   whole-file acceptance. Each corrective brief gets at most
+   `SWBP_HIERARCHY_CORRECTIVE_MAX_STRIKES` (default `2`) attempts within
+   D-260's `repair-budget.json` hard cap (`6` failed coder attempts per
+   file).
+5. **Checkpoints, resume, and final TPM escalation:** State in
+   `.pipeline-state/hierarchy-<version>/<task_id>` tracks `stage`
+   (`coding`, `repair`, `em_diagnosis`, `corrective`, `acceptance`,
+   `tpm_escalated`), `em_interventions`, `corrective_plan`,
+   `corrective_index`, `corrective_results`, and `recovery_history`.
+   Resuming a run continues at `corrective_index` without repeating
+   completed briefs or resetting exhausted budgets. Architectural
+   conflicts (`contract_or_test_wrong`), `insufficient_evidence`,
+   unrecoverable `decomposition_wrong` (`escalate_to_tpm: true`), or
+   failed corrective recovery package the full diagnosis and recovery
+   summary into `.pipeline-state/escalations/<task_id>/bundle.md` for
+   TPM review.
+
+## Stage-specific reasoning profiles and structured output
+
+`scripts/llm-call.sh` accepts `--stage <stage>` (`coder_routine`,
+`coder_repair`, `em_diagnosis`, `coder_corrective`, `em_plan`) and
+`--structured-output <backend|prompt|auto>`. In
+`~/.config/sw-dev-blueprint/model-profiles.toml`, stage tables under
+`["<model>".stages.<stage>]` override only the specified keys while
+preserving base inference parameters (`temperature`, `extra_body`, etc.)
+and remaining backward-compatible with legacy profiles and non-reasoning
+models.
+
+When `--structured-output auto` is used (the default for `em_diagnosis`,
+overridable via `SWBP_EM_STRUCTURED_OUTPUT` or profile
+`structured_output`), `llm-call.sh` omits backend `response_format`
+`json_schema` whenever reasoning is enabled (so backends such as oMLX do
+not suppress thinking) and relies on prompt-enforced JSON plus strict
+external schema validation.
+
+Recommended Muse example for `~/.config/sw-dev-blueprint/model-profiles.toml`:
+
+```toml
+["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit"]
+temperature = 0.6
+enable_thinking = false
+reasoning_effort = "none"
+thinking_budget = 0
+max_output_tokens = 8192
+
+["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_routine]
+enable_thinking = false
+reasoning_effort = "none"
+thinking_budget = 0
+
+["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_repair]
+enable_thinking = true
+reasoning_effort = "high"
+thinking_budget = 8192
+max_output_tokens = 12288
+
+["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.em_diagnosis]
+enable_thinking = true
+reasoning_effort = "high"
+thinking_budget = 8192
+structured_output = "prompt"
+max_output_tokens = 12288
+
+["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_corrective]
+enable_thinking = true
+reasoning_effort = "high"
+thinking_budget = 8192
+max_output_tokens = 12288
+```
+
+## Telemetry and backward compatibility
+
+Call metadata (`.meta` and `.measurement/llm-telemetry.jsonl`) records
+`stage`, `structured_output_mode`, requested reasoning settings,
+server-reported `reasoning_tokens`, and `reasoning_verified` (`true`
+only when backend usage reports `reasoning_tokens > 0`). Private
+`reasoning_content` text is never persisted. `scripts/metrics-report.py`
+preserves existing aggregate `model_usage` and TSV columns for Night
+Manager compatibility while adding `stage_usage` and
+`hierarchy_recovery` summaries.
 
 Judge a run by first-pass success, retries and escalations, observed
 behavior against the original request, then elapsed time and model usage.

@@ -1303,10 +1303,26 @@ em_call() {
   fi
   # T7 M1 (D-174): meta sidecar — the provider-returned model/call id the
   # [plan] broker commit prefers over the mapped env var (never fabricated).
+  local em_stage="${EM_STAGE:-}"
+  if [ -z "$em_stage" ]; then
+    case "$schema" in
+      *plan.schema.json) em_stage="em_plan" ;;
+      *diagnosis.schema.json) em_stage="em_diagnosis" ;;
+      *) em_stage="em" ;;
+    esac
+  fi
+  local em_structured="${EM_STRUCTURED_OUTPUT:-}"
+  if [ -z "$em_structured" ]; then
+    case "$em_stage" in
+      em_diagnosis) em_structured="${SWBP_EM_STRUCTURED_OUTPUT:-auto}" ;;
+      *) em_structured="backend" ;;
+    esac
+  fi
   SWBP_LLM_META_OUT="$LOG_DIR/em-last.meta" \
   SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
   timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" em "$sys_prompt" \
-        --schema "$schema" --max-time "$AGENT_TIMEOUT" \
+        --schema "$schema" --stage "$em_stage" --structured-output "$em_structured" \
+        --max-time "$AGENT_TIMEOUT" \
     < "$LOG_DIR/em-last.prompt" \
     > "$LOG_DIR/em-last.raw" 2>> "$LOG_DIR/em-last.err" 9>&- 200>&- \
     || { cat "$LOG_DIR/em-last.err" >&2
@@ -1364,7 +1380,14 @@ task_attempt_brief() {
   fi
   [ -n "$brief" ] || brief=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field brief)
   if [ -n "${HIERARCHY:-}" ]; then
-    brief=$(python3 "$HIERARCHY" brief "$STATE_DIR/hierarchy-$FROZEN_V/$id" "$file") || return 1
+    local hstate="$STATE_DIR/hierarchy-$FROZEN_V/$id"
+    local hstage
+    hstage=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" stage "$hstate" 2>/dev/null || echo coding)
+    if [ "$hstage" = "corrective" ]; then
+      brief=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" brief "$hstate" "$file") || return 1
+    else
+      brief=$(python3 "$HIERARCHY" brief "$hstate" "$file") || return 1
+    fi
   fi
   attempt_brief="$brief
 
@@ -2140,7 +2163,7 @@ run_coder() {
     SWBP_MAX_OUTPUT="$out_budget" SWBP_LLM_META_OUT="$LOG_DIR/$id-a$attempt.meta" \
       SWBP_LLM_TELEMETRY_OUT="$PWD/.measurement/llm-telemetry.jsonl" \
       timeout "$AGENT_TIMEOUT" "$PLANE_DIR/scripts/llm-call.sh" coder "$PLANE_DIR/.opencode/prompts/coder.md" \
-        --max-time "$AGENT_TIMEOUT" \
+        --stage "${CODER_STAGE:-coder_routine}" --max-time "$AGENT_TIMEOUT" \
       < "$LOG_DIR/$id-a$attempt.prompt" \
       > "$LOG_DIR/$id-a$attempt.raw" 2> "$LOG_DIR/$id-a$attempt.log" 9>&- 200>&- || call_rc=$?
     if [ "$call_rc" != 0 ]; then
@@ -3027,6 +3050,74 @@ if isinstance(d, dict):
   die "EM diagnosis for $id still invalid after one retry — halting (Rule 4): $verrs"
 }
 
+# Hierarchical EM escalation: invoked once ordinary hierarchical coder repair is
+# exhausted. Builds fresh context from frozen obligations, shared contracts,
+# current accumulated source, approved region bounds, and failure evidence.
+# Validates the entire corrective plan mechanically before any brief executes.
+consult_em_hierarchy() {
+  local id="$1" file="$2" evidence="$3" group_state="$4"
+  rm -f tasks/diagnosis.json
+  local ev_file="$STATE_DIR/hier-em-evidence-$id.txt"
+  printf '%s\n' "$evidence" > "$ev_file"
+  local diff_file="$TASK_STATE/$id.lastdiff"
+  [ -f "$diff_file" ] || diff_file="-"
+  local excerpts_file="$STATE_DIR/hier-em-tests-$id.txt"
+  : > "$excerpts_file"
+  local f
+  for f in $(printf '%s' "$evidence" | grep -oE 'tests/[A-Za-z0-9_/]+\.py' | sort -u || true); do
+    [ -f "$f" ] || continue
+    local nids=() _nid
+    while IFS= read -r _nid; do
+      [ -n "$_nid" ] && nids+=("$_nid")
+    done < <(printf '%s' "$evidence" \
+      | grep -oE "${f}::[A-Za-z0-9_]+(\[[^]]*\])?" | sort -u || true)
+    if [ "${#nids[@]}" -gt 0 ]; then
+      python3 "$PLANE_DIR/scripts/extract-test-functions.py" "$f" "${nids[@]}" >> "$excerpts_file" 2>/dev/null || true
+    fi
+  done
+  [ -s "$excerpts_file" ] || excerpts_file="-"
+  local attempt verrs="" verrs_file="$STATE_DIR/hier-em-verrs-$id.txt"
+  rm -f "$verrs_file"
+  for attempt in 1 2; do
+    if [ -n "$verrs" ]; then
+      echo "=== Hierarchical EM diagnosis for $id rejected (attempt $((attempt - 1))) — one retry with validator errors ==="
+      printf '%s\n' "$verrs" > "$verrs_file"
+    fi
+    local prompt_text
+    prompt_text=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" build-prompt \
+      "$group_state" "$file" "$ev_file" "$diff_file" "$excerpts_file" \
+      "$([ -f "$verrs_file" ] && printf '%s' "$verrs_file" || printf '-')") \
+      || die "cannot build hierarchical EM escalation prompt for $id"
+    if EM_JSON_SOFT=1 EM_STAGE=em_diagnosis EM_STRUCTURED_OUTPUT="${SWBP_EM_STRUCTURED_OUTPUT:-auto}" \
+         em_call tasks/diagnosis.json "$PLANE_DIR/scripts/schemas/hierarchy-diagnosis.schema.json" "$prompt_text"; then
+      if DIAG_VERDICT=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" validate \
+           tasks/diagnosis.json "$group_state" "$file" 2> "$LOG_DIR/diag-last.err"); then
+        DIAG_FILE="$STATE_DIR/diagnosis-$id.json"
+        mv tasks/diagnosis.json "$DIAG_FILE"
+        if [ -n "${LAST_ARCHIVE_ENTRY:-}" ] && [ -d "$LAST_ARCHIVE_ENTRY" ]; then
+          printf 'verdict=%s\ntask_id=%s\nhierarchy_escalation=1\n' "$DIAG_VERDICT" "$id" >> "$LAST_ARCHIVE_ENTRY/meta.txt"
+        fi
+        return 0
+      fi
+      verrs=$(tr '\n' ' ' < "$LOG_DIR/diag-last.err")
+      if [ -n "${LAST_ARCHIVE_ENTRY:-}" ] && [ -d "$LAST_ARCHIVE_ENTRY" ]; then
+        printf 'validation=schema_invalid\ntask_id=%s\nhierarchy_escalation=1\nvalidator_errors=%s\n' \
+          "$id" "$verrs" >> "$LAST_ARCHIVE_ENTRY/meta.txt"
+      fi
+    else
+      verrs="the reply was not parseable JSON at all"
+      if [ -n "${LAST_ARCHIVE_ENTRY:-}" ] && [ -d "$LAST_ARCHIVE_ENTRY" ]; then
+        printf 'task_id=%s\nhierarchy_escalation=1\n' "$id" >> "$LAST_ARCHIVE_ENTRY/meta.txt"
+      fi
+    fi
+  done
+  python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "invalid-diagnosis" "-" "1" || true
+  package_escalation "invalid-diagnosis" "$id" "$evidence. Hierarchical EM validation: $verrs" "-"
+  echo "Hierarchical EM diagnosis for $id still invalid after one retry -> escalate to TPM: $verrs"
+  DIAG_VERDICT=invalid_diagnosis
+  return 0
+}
+
 # --- Escalation bundle for the web-chat TPM (D-29) ---------------------------
 package_escalation() {  # $1 kind  $2 id  $3 evidence  $4 diagnosis-file
   local kind="$1" id="$2" evidence="$3" diag="$4"
@@ -3086,6 +3177,10 @@ print(json.dumps(t, indent=2))"
       echo '```'
     fi
     echo
+    if [ -n "${HIERARCHY:-}" ] && [ -n "${FROZEN_V:-}" ] && [ -f "${STATE_DIR:-.pipeline-state}/hierarchy-$FROZEN_V/$id" ]; then
+      python3 "${PLANE_DIR:-.}/scripts/hierarchy_recovery.py" summary "${STATE_DIR:-.pipeline-state}/hierarchy-$FROZEN_V/$id" 2>/dev/null || true
+      echo
+    fi
     # Finding-7: the milestone slice (standing summary + ERD-DELTA, D-118) is
     # shared by every item, so it is emitted ONCE at the batch top in
     # finalize_batch — never re-copied per item, where batching duplicated it N
@@ -3940,6 +4035,16 @@ while :; do
   task_catch=""   # D-207: the gate that rejected this attempt, if any
   tests_ran=0     # D-321: how many of its tests ran and passed
   smoke_ran=0
+  hier_stage=""
+  if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
+    hier_stage=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" stage "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || echo coding)
+  fi
+  CODER_STAGE="coder_routine"
+  if [ "$hier_stage" = "corrective" ]; then
+    CODER_STAGE="coder_corrective"
+  elif [ "$hier_stage" = "repair" ] || [ "$strikes" -gt 0 ] || [ -f "$TASK_STATE/$id.lastfail" ]; then
+    CODER_STAGE="coder_repair"
+  fi
   if [ "$recheck" = 1 ]; then
     coder_ok=1
   elif [ "$no_edit" = "1" ]; then
@@ -3957,7 +4062,14 @@ while :; do
   group_result=""
   if [ -n "${HIERARCHY:-}" ] && [ "$coder_ok" = 1 ] && [ "$no_edit" != 1 ] && [ "$recheck" != 1 ]; then
     group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
-    if ! group_result=$(python3 "$HIERARCHY" check "$group_state" "$file" 2>&1); then
+    if [ "$hier_stage" = "corrective" ]; then
+      if ! group_result=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" check "$group_state" "$file" "$attempt" 2>&1); then
+        git restore --source=HEAD --worktree -- "$file" || die "cannot undo rejected corrective edit for $id"
+        CODER_EVIDENCE="$group_result"
+        CODER_CATCH="apply-edit-blocks"
+        coder_ok=0
+      fi
+    elif ! group_result=$(python3 "$HIERARCHY" check "$group_state" "$file" 2>&1); then
       git restore --source=HEAD --worktree -- "$file" || die "cannot undo rejected edit for $id"
       CODER_EVIDENCE="$group_result"
       CODER_CATCH="apply-edit-blocks"
@@ -4146,6 +4258,9 @@ while :; do
     if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
       repair_history green || die "unexpected blocked green check"
     fi
+    if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
+      python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-succeeded "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true
+    fi
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -4183,12 +4298,25 @@ while :; do
   fi
   strikes=$(counter "$id" strikes)
   if [ -n "${HIERARCHY:-}" ]; then
+    group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
+    if [ "$hier_stage" = "corrective" ]; then
+      python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" record-failure "$group_state" "$evidence" "$attempt" 2>/dev/null || true
+      corr_cap="${SWBP_HIERARCHY_CORRECTIVE_MAX_STRIKES:-2}"
+      if [ "$strikes" -ge "$corr_cap" ] && [ "$strikes" -lt "$MAX_TASK_STRIKES" ]; then
+        strikes=$MAX_TASK_STRIKES
+        set_counter "$id" strikes "$strikes"
+      fi
+    fi
+    file_ceiling_hit=0
     file_retry_ceiling="${SWBP_HIERARCHY_MAX_RETRIES:-6}"
     file_retries=$(counter "$id" brief_attempts)
-    if [ "$file_retries" -ge "$file_retry_ceiling" ] && [ "$strikes" -lt "$MAX_TASK_STRIKES" ]; then
-      echo "task $id reached hierarchical file retry ceiling ($file_retries/$file_retry_ceiling) — escalating"
-      strikes=$MAX_TASK_STRIKES
-      set_counter "$id" strikes "$strikes"
+    if [ "$file_retries" -ge "$file_retry_ceiling" ]; then
+      file_ceiling_hit=1
+      if [ "$strikes" -lt "$MAX_TASK_STRIKES" ]; then
+        echo "task $id reached hierarchical file retry ceiling ($file_retries/$file_retry_ceiling) — escalating"
+        strikes=$MAX_TASK_STRIKES
+        set_counter "$id" strikes "$strikes"
+      fi
     fi
   fi
   if [ "$task_catch" = test-verdict ] && [ "$MAX_TASK_STRIKES" -gt 1 ]; then
@@ -4222,6 +4350,43 @@ while :; do
   fi
 
   if [ -n "${HIERARCHY:-}" ]; then
+    group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
+    if [ "${file_ceiling_hit:-0}" != "1" ] && [ -f "$group_state" ] && python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" can-intervene "$group_state" 2>/dev/null; then
+      echo "=== Hierarchical task $id exhausted ordinary repair ($strikes strikes) -> LLM EM escalation ==="
+      consult_em_hierarchy "$id" "$file" "$evidence" "$group_state"
+      case "$DIAG_VERDICT" in
+        coder_error|brief_wrong|decomposition_wrong)
+          esc_flag=$(python3 -c "import json,sys; print('1' if json.load(open(sys.argv[1])).get('escalate_to_tpm') else '0')" "$DIAG_FILE" 2>/dev/null || echo 0)
+          if [ "$esc_flag" = "1" ]; then
+            python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "$DIAG_FILE" "1" || true
+            package_escalation "$DIAG_VERDICT" "$id" "$evidence" "$DIAG_FILE"
+            set_tstat "$id" escalated
+          else
+            python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" start "$group_state" "$DIAG_FILE" \
+              || die "cannot checkpoint EM corrective plan for $id"
+            set_counter "$id" strikes 0
+            rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
+            echo "EM escalation for $id ($DIAG_VERDICT) -> starting bounded corrective briefs"
+            mark "task $id EM corrective recovery started ($DIAG_VERDICT)"
+          fi
+          ;;
+        transient_or_environmental)
+          halt_transient_or_environmental "$id" "$file" "$evidence" "$DIAG_FILE"
+          ;;
+        invalid_diagnosis)
+          set_tstat "$id" escalated
+          ;;
+        *)
+          python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "${DIAG_FILE:--}" "1" || true
+          package_escalation "$DIAG_VERDICT" "$id" "$evidence" "${DIAG_FILE:--}"
+          set_tstat "$id" escalated
+          ;;
+      esac
+      continue
+    fi
+    if [ -f "$group_state" ]; then
+      python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "caps-exhausted" "-" "0" 2>/dev/null || true
+    fi
     package_escalation "caps-exhausted" "$id" "$evidence" "-"
     set_tstat "$id" escalated
     continue

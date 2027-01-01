@@ -260,9 +260,10 @@ class Audit:
                     except (ValueError, TypeError, KeyError, StopIteration):
                         self.add("insufficient", "D-319", "coder", f"missing or mismatched inventory for {code[0]}", sha[:9])
                 prompt_text = kept["prompt"]
-                # First-pass hierarchical group commits are sequential steps, not
-                # failed attempts; count missing prompts (fail-closed), retries,
-                # and final-acceptance repairs against D-260's failed-attempt cap.
+                # First-pass hierarchical group commits and first-pass EM-directed
+                # corrective brief commits are sequential steps, not failed attempts;
+                # count missing prompts (fail-closed), retries, and final-acceptance
+                # repairs against D-260's failed-attempt cap.
                 if (
                     not prompt_text
                     or "\n\nThe previous attempt failed with: " in prompt_text
