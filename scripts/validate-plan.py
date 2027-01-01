@@ -3944,20 +3944,22 @@ def finished_brief_error(name, file, brief):
     return brief_error(name, brief, known, file in approved_files(Path("."), "supplied-code"))
 
 
-def cmd_check_finished_code(incoming):
+def cmd_check_finished_code(incoming, contracts_path=None):
     """Refreeze gate (D-319): no staged document hands the coder finished code."""
     from finished_code import contract_errors, document_errors
 
     staged = Path(incoming)
     contracts = {}
-    if (staged / "contracts.json").is_file():
+    if contracts_path is not None:
+        contracts = load_json(Path(contracts_path), "contracts")
+    elif (staged / "contracts.json").is_file():
         contracts = load_json(staged / "contracts.json", "staged contracts")
     standing = "\n".join(path.read_text(errors="replace") for name in ("PRD.md", "ERD.md", "contracts.json")
                          if (path := APPROVED / name).is_file())
     code = "\n".join(path.read_text(errors="replace") for tree in build_dir().split()
                      for path in sorted(Path(tree).rglob("*"))
                      if path.is_file() and path.suffix in {".py", ".js", ".mjs", ".html", ".css", ".sql", ".swift"})
-    known, errors = standing + "\n" + code, []
+    known, errors, fingerprint_errors = standing + "\n" + code, [], []
     for name in ("PRD.md", "ERD.md", "ERD-DELTA.md"):
         if not (staged / name).is_file():
             continue
@@ -3966,26 +3968,28 @@ def cmd_check_finished_code(incoming):
             import hierarchy
             try:
                 labels = _parse_brief_blocks(text)
-                frozen = hierarchy.load_frozen_contracts()
-                if (staged / "contracts.json").is_file():
-                    frozen = {
-                        **frozen,
-                        **hierarchy.parse_frozen_contracts((staged / "contracts.json").read_text(errors="replace")),
-                    }
+                if contracts_path is not None:
+                    frozen = hierarchy.load_frozen_contracts(contracts_path)
+                else:
+                    frozen = hierarchy.load_frozen_contracts(staged_dir=staged)
                 packets = list(hierarchy.inventories(text, frozen=frozen))
                 if not packets:
                     raise ValueError("missing hierarchical inventory")
                 for packet in packets:
                     hierarchy.validate(packet)
                     if labels.get(packet["file"], ("", ""))[1] != hierarchy.label(packet):
-                        raise ValueError(f"{packet['file']}: regenerate the hierarchical brief from the inventory")
-                    known = (
+                        fingerprint_errors.append(
+                            f"{packet['file']}: hierarchical brief fingerprint does not match inventory/contracts "
+                            "— regenerate with hierarchy.py render --contracts <path>"
+                        )
+                        continue
+                    packet_known = (
                         Path(packet["file"]).read_text(errors="replace")
                         if Path(packet["file"]).is_file()
                         else ""
                     )
                     try:
-                        hierarchy.check_authorship(packet, known=known)
+                        hierarchy.check_authorship(packet, known=packet_known)
                     except ValueError as exc:
                         errors.append(f"hierarchical handoff: {exc}")
             except (ValueError, TypeError, KeyError) as exc:
@@ -3995,9 +3999,11 @@ def cmd_check_finished_code(incoming):
             text = text.replace(brief, "", 1)
         errors += document_errors(name, text, known)
     errors = [e for e in [*errors, *contract_errors(contracts, known)] if e]
+    for error in fingerprint_errors:
+        print(f"HIERARCHICAL FINGERPRINT MISMATCH: {error}", file=sys.stderr)
     for error in errors:
         print(f"FINISHED CODE: {error}", file=sys.stderr)
-    if errors:
+    if fingerprint_errors or errors:
         sys.exit(1)
 
 
@@ -4625,9 +4631,24 @@ def main(argv):
     if argv[0] == "--check-brief-lengths" and len(argv) == 2:
         cmd_check_brief_lengths(argv[1])
         return
-    if argv[0] == "--check-finished-code" and len(argv) == 2:
-        cmd_check_finished_code(argv[1])
-        return
+    if argv[0] == "--check-finished-code" and len(argv) >= 2:
+        rest = argv[1:]
+        contracts_path = None
+        positional = []
+        i = 0
+        while i < len(rest):
+            if rest[i] == "--contracts" and i + 1 < len(rest):
+                contracts_path = rest[i + 1]
+                i += 2
+            elif rest[i].startswith("--contracts="):
+                contracts_path = rest[i].split("=", 1)[1]
+                i += 1
+            else:
+                positional.append(rest[i])
+                i += 1
+        if len(positional) == 1:
+            cmd_check_finished_code(positional[0], contracts_path=contracts_path)
+            return
     if argv[0] == "--check-instructions" and len(argv) == 4:
         cmd_check_instructions(*argv[1:])
         return

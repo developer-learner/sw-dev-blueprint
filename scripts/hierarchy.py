@@ -128,24 +128,23 @@ def parse_frozen_contracts(raw):
     return out
 
 
-def load_frozen_contracts(path=None):
-    """Load active or approved contracts.json if present; empty dict otherwise."""
-    candidates = (
-        [Path(path)]
-        if path is not None
-        else [
-            Path(p)
-            for p in (
-                os.environ.get("SWBP_ACTIVE_CONTRACTS"),
-                "scripts/.approved/contracts.json",
-            )
-            if p
-        ]
-    )
-    for cand in candidates:
-        if cand.is_file():
-            return parse_frozen_contracts(cand.read_text(errors="replace"))
-    return {}
+def load_frozen_contracts(path=None, staged_dir=None):
+    """Load active, explicit, or staged+approved contracts.json."""
+    if path is not None:
+        explicit = Path(path)
+        require(explicit.is_file(), f"contracts file not found: {explicit}")
+        return parse_frozen_contracts(explicit.read_text(errors="replace"))
+    active = os.environ.get("SWBP_ACTIVE_CONTRACTS")
+    if active:
+        cand = Path(active)
+        return parse_frozen_contracts(cand.read_text(errors="replace")) if cand.is_file() else {}
+    approved = Path("scripts/.approved/contracts.json")
+    out = parse_frozen_contracts(approved.read_text(errors="replace")) if approved.is_file() else {}
+    if staged_dir is not None:
+        staged_contracts = Path(staged_dir) / "contracts.json"
+        if staged_contracts.is_file():
+            out = {**out, **parse_frozen_contracts(staged_contracts.read_text(errors="replace"))}
+    return out
 
 
 def resolve(packet, contracts, frozen=None):
@@ -850,9 +849,36 @@ def step(action, path, file, failure_path=None):
     print("final" if final else "more")
 
 
+def _parse_render_args(args):
+    contracts_path = None
+    positional = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--contracts":
+            require(i + 1 < len(args), "--contracts requires a path")
+            contracts_path = args[i + 1]
+            i += 2
+        elif arg.startswith("--contracts="):
+            contracts_path = arg.split("=", 1)[1]
+            require(bool(contracts_path), "--contracts requires a path")
+            i += 1
+        else:
+            positional.append(arg)
+            i += 1
+    require(len(positional) == 1, "render expects [--contracts PATH] <inventory.json>")
+    return Path(positional[0]), contracts_path
+
+
 def main(action, *args):
     if action == "render":
-        print(render(parse(Path(args[0]).read_text())))
+        inv_path, contracts_path = _parse_render_args(args)
+        frozen = (
+            load_frozen_contracts(contracts_path)
+            if contracts_path is not None
+            else load_frozen_contracts(staged_dir=inv_path.parent)
+        )
+        print(render(parse(inv_path.read_text()), frozen=frozen))
     elif action == "prepare":
         prepare(Path(args[0]).read_text(), parse(sys.stdin.read()), *args[1:])
     elif action in ("brief", "check", "accepted"):

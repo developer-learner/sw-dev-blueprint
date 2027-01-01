@@ -450,3 +450,119 @@ def test_loop_bodies_arrow_bodies_and_distributed_scalar_assignments_detected():
     assert any(sev == "reject" and cat == "aggregate" for sev, cat, _ in dist_details)
 
 
+def test_render_and_check_finished_code_share_explicit_contracts_flag(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SWBP_ACTIVE_CONTRACTS", raising=False)
+    Path("src").mkdir()
+    Path("src/a.js").write_text("// begin\n// end\n")
+    Path("scripts/.approved").mkdir(parents=True)
+    Path("scripts/.approved/contracts.json").write_text(json.dumps({"files": ["src/a.js"]}))
+
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    merged_contracts = tmp_path / "merged_contracts.json"
+    merged_contracts.write_text(
+        json.dumps(
+            {
+                "files": ["src/a.js"],
+                "modules": {"src/a.js": {"exports": ["render", "cancel"]}},
+            }
+        )
+    )
+    (staged / "contracts.json").write_text(merged_contracts.read_text())
+
+    p = packet()
+    p["changes"][0]["uses"] = []
+    p["changes"][1]["uses"] = []
+    inv_path = staged / "inventory.json"
+    inv_path.write_text(json.dumps([p]))
+
+    # 1. Explicit --contracts PATH on both render and --check-finished-code must match.
+    r_render = subprocess.run(
+        [sys.executable, str(SCRIPTS / "hierarchy.py"), "render", "--contracts", str(merged_contracts), str(inv_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert r_render.returncode == 0, r_render.stderr
+    (staged / "ERD-DELTA.md").write_text(r_render.stdout)
+
+    r_check = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "validate-plan.py"),
+            "--check-finished-code",
+            str(staged),
+            "--contracts",
+            str(merged_contracts),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert r_check.returncode == 0, r_check.stderr
+
+    # 2. Sibling staged/contracts.json is also picked up by render without SWBP_ACTIVE_CONTRACTS.
+    r_render_auto = subprocess.run(
+        [sys.executable, str(SCRIPTS / "hierarchy.py"), "render", str(inv_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert r_render_auto.returncode == 0, r_render_auto.stderr
+    assert r_render_auto.stdout == r_render.stdout
+
+    # 3. Fingerprint mismatch is reported distinctly from FINISHED CODE authorship violations.
+    other_contracts = tmp_path / "other_contracts.json"
+    other_contracts.write_text(
+        json.dumps(
+            {
+                "files": ["src/a.js"],
+                "modules": {"src/a.js": {"exports": ["render", "cancel", "extraExport"]}},
+            }
+        )
+    )
+    r_mismatch = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "validate-plan.py"),
+            "--check-finished-code",
+            str(staged),
+            "--contracts",
+            str(other_contracts),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert r_mismatch.returncode != 0
+    assert "FINGERPRINT MISMATCH" in r_mismatch.stderr, r_mismatch.stderr
+    assert "FINISHED CODE:" not in r_mismatch.stderr, r_mismatch.stderr
+
+    # 4. Genuine finished-code authorship violations still fail under FINISHED CODE.
+    bad_p = packet()
+    bad_p["changes"][0]["uses"] = []
+    bad_p["changes"][1]["uses"] = []
+    bad_p["changes"][0]["instruction"] = "Declare const ctrl = new AbortController();"
+    bad_label = h.label(h.resolve(bad_p, {}, frozen=h.load_frozen_contracts(merged_contracts)))
+    bad_delta = (
+        f"## Coder briefs (verbatim)\n\n### T1 — src/a.js (replaces)\n{bad_label}\n\n"
+        f"## Hierarchical inventories\n\n{h.MARK} {h.encode(bad_p)}\n"
+    )
+    (staged / "ERD-DELTA.md").write_text(bad_delta)
+    r_auth = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "validate-plan.py"),
+            "--check-finished-code",
+            str(staged),
+            "--contracts",
+            str(merged_contracts),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert r_auth.returncode != 0
+    assert "FINISHED CODE:" in r_auth.stderr, r_auth.stderr
+    assert "FINGERPRINT MISMATCH" not in r_auth.stderr, r_auth.stderr
+
+
+
