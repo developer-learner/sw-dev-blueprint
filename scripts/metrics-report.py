@@ -679,6 +679,8 @@ def first_attempt_stats(
         if lvl != "L0" or st in ("open", "in_progress", "verified_fail", "escalated_to_tpm"):
             failed_or_repaired_tasks.add(tid)
 
+    hierarchical_multi_group_tasks: set[str] = set()
+    hier_coding_attempts: dict[str, set[int]] = {}
     loop_path = root / ".measurement" / "loop-events.jsonl"
     if loop_path.is_file() and not loop_path.is_symlink():
         try:
@@ -698,6 +700,12 @@ def first_attempt_stats(
                 obs = ev.get("observed") or {}
                 actor = ev.get("actor") or {}
                 stage = str(actor.get("stage") or "")
+                if (obs.get("task_progress") or {}).get("more_groups_remaining"):
+                    hierarchical_multi_group_tasks.add(tid)
+                if ctx.get("hier_stage") == "coding":
+                    att = ctx.get("attempt")
+                    if isinstance(att, int) and att > 0:
+                        hier_coding_attempts.setdefault(tid, set()).add(att)
                 if (
                     obs.get("execution_status") in ("failed", "refused", "interrupted")
                     or (obs.get("verification") or {}).get("status") == "verified_fail"
@@ -706,6 +714,32 @@ def first_attempt_stats(
                     failed_or_repaired_tasks.add(tid)
         except (OSError, ValueError):
             pass
+    for tid, atts in hier_coding_attempts.items():
+        if len(atts) > 1:
+            hierarchical_multi_group_tasks.add(tid)
+
+    if spec is not None:
+        snap_path = root / ".measurement" / f"hierarchy-recovery-v{spec}.json"
+        if snap_path.is_file() and not snap_path.is_symlink():
+            try:
+                snap = json.loads(snap_path.read_text(errors="replace"))
+                if isinstance(snap, dict) and isinstance(snap.get("tasks"), dict):
+                    for tid, td in snap["tasks"].items():
+                        if isinstance(td, dict) and int(td.get("groups_total") or 0) > 1:
+                            hierarchical_multi_group_tasks.add(str(tid))
+            except (OSError, ValueError, TypeError):
+                pass
+        hdir = root / ".pipeline-state" / f"hierarchy-{spec}"
+        if hdir.is_dir():
+            for entry in sorted(hdir.iterdir()):
+                if not entry.is_file() or entry.suffix in (".tmp", ".next", ".prev"):
+                    continue
+                try:
+                    hdata = json.loads(entry.read_text(errors="replace"))
+                    if isinstance(hdata, dict) and len(hdata.get("groups") or []) > 1:
+                        hierarchical_multi_group_tasks.add(entry.name)
+                except (OSError, ValueError, TypeError):
+                    pass
 
     committed_attempts_by_task: dict[str, set[int]] = {}
     if sh(root, "git", "rev-parse", "--verify", "--quiet", milestone):
@@ -723,6 +757,8 @@ def first_attempt_stats(
             return False
         if pairs == {(0, 1)}:
             return True
+        if tid not in hierarchical_multi_group_tasks:
+            return False
         if not pairs or any(rev != 0 for rev, _ in pairs):
             return False
         nums = sorted(att for _, att in pairs)

@@ -207,11 +207,29 @@ def test_p1_first_attempt_stats_handles_multigroup_hierarchical_tasks(tmp_path: 
     _init_git_repo(tmp_path)
     start_sha = subprocess.check_output(["git", "-C", str(tmp_path), "rev-parse", "HEAD"], text=True).strip()
 
-    # T1: 2 sequential hierarchical groups, zero failures -> first_attempt PASS
+    # T1: 2 sequential hierarchical groups with positive hierarchical evidence, zero failures -> first_attempt PASS
     for att in (1, 2):
         (tmp_path / "src" / "app.js").write_text(f"// T1 {att}\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(tmp_path), "add", "src/app.js"], check=True)
         subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", f"[task T1] attempt {att}"], check=True)
+        loop_history.record_event(
+            tmp_path,
+            event_type="coder_attempt_finished",
+            dedupe_key=f"v239:r7:T1:a{att}:finished",
+            context={"spec_version": 239, "run_id": "r7", "task_id": "T1", "attempt": att, "hier_stage": "coding"},
+            actor={"role": "coder", "stage": "coder_routine"},
+            observed={
+                "execution_status": "succeeded",
+                "verification": {"status": "not_yet_verified"},
+                "task_progress": {"task_completed": False, "more_groups_remaining": att == 1},
+            },
+        )
+
+    # T2: 2 commits WITHOUT hierarchical evidence (legacy non-hierarchical repair) -> NOT first_attempt
+    for att in (1, 2):
+        (tmp_path / "src" / "app.js").write_text(f"// T2 {att}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(tmp_path), "add", "src/app.js"], check=True)
+        subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", f"[task T2] attempt {att}"], check=True)
 
     # T4: failed attempt + EM recovery -> NOT first_attempt
     (tmp_path / "src" / "app.js").write_text("// T4 fix\n", encoding="utf-8")
@@ -237,10 +255,10 @@ def test_p1_first_attempt_stats_handles_multigroup_hierarchical_tasks(tmp_path: 
         (arch / name).write_text("outcome=ok\n", encoding="utf-8")
 
     subprocess.run(["git", "-C", str(tmp_path), "commit", "--allow-empty", "-q", "-m", "[success] spec v239"], check=True)
-    res = mr.first_attempt_stats(tmp_path, "HEAD", start_sha, 239, {"T1", "T4"})
-    assert res["tasks_total"] == 2
+    res = mr.first_attempt_stats(tmp_path, "HEAD", start_sha, 239, {"T1", "T2", "T4"})
+    assert res["tasks_total"] == 3
     assert res["first_attempt_passed"] == 1
-    assert res["rate"] == 0.5
+    assert res["rate"] == round(1 / 3, 4)
 
 
 def test_orchestrate_wires_deferred_recovery_and_snapshot() -> None:
@@ -405,3 +423,292 @@ def test_overhead_measurement_is_bounded(tmp_path: Path) -> None:
     size_bytes = (tmp_path / loop_history.LOG_REL).stat().st_size
     assert size_bytes < 100_000
     assert elapsed_ms < 5_000
+
+
+# ---------------------------------------------------------------------------
+# Real orchestrate.sh E2E integration tests (socket-free offline harness)
+# ---------------------------------------------------------------------------
+
+_LLM_STUB_SH = r'''#!/usr/bin/env bash
+set -euo pipefail
+ROLE="${1:-coder}"
+# Consume stdin so caller pipes never SIGPIPE.
+PROMPT_TXT=$(cat)
+if [ "$PROMPT_TXT" = "SMOKE_OK" ]; then
+  printf 'SMOKE_OK\n'
+  exit 0
+fi
+python3 - "$ROLE" "$SWBP_SIM_LLM_QUEUE" "$SWBP_SIM_LLM_COUNT" "${SWBP_LLM_META_OUT:-}" "${SWBP_LLM_TELEMETRY_OUT:-}" <<'PYSTUB'
+import json, pathlib, sys
+role, qpath, cpath, meta_out, telem_out = sys.argv[1:6]
+qp = pathlib.Path(qpath)
+cp = pathlib.Path(cpath)
+queue = json.loads(qp.read_text(encoding="utf-8"))
+if not queue:
+    sys.stderr.write(f"llm-call stub: queue exhausted for role={role}\n")
+    sys.exit(65)
+reply = queue.pop(0)
+qp.write_text(json.dumps(queue), encoding="utf-8")
+cnt = int(cp.read_text(encoding="utf-8").strip()) if cp.exists() else 0
+cnt += 1
+cp.write_text(str(cnt), encoding="utf-8")
+model = "sim-coder" if role == "coder" else "sim-em"
+if meta_out:
+    mp = pathlib.Path(meta_out)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    mp.write_text(
+        f"call_id=sim-{cnt}\nmodel={model}\nprompt_tokens=120\ncompletion_tokens=45\ntotal_tokens=165\noutcome=ok\n",
+        encoding="utf-8",
+    )
+if telem_out:
+    tp = pathlib.Path(telem_out)
+    tp.parent.mkdir(parents=True, exist_ok=True)
+    with tp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            "call_id": f"sim-{cnt}", "role": role, "model": model,
+            "prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165,
+        }) + "\n")
+sys.stdout.write(reply)
+PYSTUB
+'''
+
+_CURL_STUB_SH = r'''#!/usr/bin/env bash
+printf '{"data":[{"id":"sim-coder"},{"id":"sim-em"}]}\n'
+'''
+
+
+def _setup_offline_orchestrate_env(tmp_path: Path, replies: list[str]) -> tuple[Path, Path, dict[str, str], Path]:
+    import os
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lifecycle  # noqa: E402
+
+    builder = lifecycle.make_builder(tmp_path, source=SCRIPTS_DIR.parent)
+    llm_stub = builder / "scripts" / "llm-call.sh"
+    llm_stub.write_text(_LLM_STUB_SH, encoding="utf-8")
+    llm_stub.chmod(0o755)
+    subprocess.run(["git", "-C", str(builder), "add", "scripts/llm-call.sh"], check=True)
+    subprocess.run(["git", "-C", str(builder), "commit", "-q", "-m", "stub llm-call"], check=True)
+
+    shim = tmp_path / "bin"
+    shim.mkdir(parents=True, exist_ok=True)
+    for name, body in (("uname", "#!/bin/sh\necho Linux\n"), ("curl", _CURL_STUB_SH)):
+        p = shim / name
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+
+    queue_file = tmp_path / "llm-queue.json"
+    count_file = tmp_path / "llm-count.txt"
+    queue_file.write_text(json.dumps(replies), encoding="utf-8")
+    count_file.write_text("0", encoding="utf-8")
+
+    repo = tmp_path / "app"
+    repo.mkdir()
+    lifecycle.git(repo, "init", "-q", "-b", "main")
+    lifecycle.identity(repo)
+    (repo / ".swbp").write_text(
+        f"repo=developer-learner/sw-dev-blueprint\nref={lifecycle.git(builder, 'rev-parse', 'HEAD')}\ntrack=main\n",
+        encoding="utf-8",
+    )
+    (repo / ".gate-paths").write_text("build=src/\ntest=tests/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(
+        ".pipeline-state/\n.measurement/\n.catch-ledger.json\n.cache/\n.em-archive/\n"
+        ".coder-archive/\n__pycache__/\nscripts/.approved/incoming/\n",
+        encoding="utf-8",
+    )
+    (repo / "requirements.txt").write_text("", encoding="utf-8")
+    (repo / "tasks").mkdir()
+    (repo / "tasks" / "CURRENT.md").write_text("# Status\n", encoding="utf-8")
+    lifecycle.commit_all(repo, "app")
+
+    extra_path = "/opt/homebrew/bin:" if Path("/opt/homebrew/bin").is_dir() else ""
+    env = {
+        **os.environ,
+        "PATH": f"{shim}:{Path(sys.executable).parent}:{extra_path}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "SIM_PYTHON": sys.executable,
+        "SIM_PODMAN_DOWN": str(tmp_path / "podman-down"),
+        "SANDBOX_LLM_HOST": "127.0.0.1",
+        "SANDBOX_LLM_PORT": "18080",
+        "SWBP_EM_MODEL": "sim-em",
+        "SWBP_CODER_MODEL": "sim-coder",
+        "SWBP_DASHBOARD": "0",
+        "SWBP_SIM_LLM_QUEUE": str(queue_file),
+        "SWBP_SIM_LLM_COUNT": str(count_file),
+    }
+    for k in [k for k in env if k.startswith("GIT_")]:
+        del env[k]
+    return builder, repo, env, count_file
+
+
+def _stage_and_refreeze(builder: Path, repo: Path, env: dict[str, str]) -> None:
+    incoming = repo / "scripts" / ".approved" / "incoming"
+    (incoming / "tests").mkdir(parents=True, exist_ok=True)
+    (incoming / "PRD.md").write_text("# PRD\n\n## Acceptance criteria\n\n- AC-1: add(a, b) returns a + b.\n", encoding="utf-8")
+    (incoming / "ERD.md").write_text("# ERD\n\n## Architecture\n\n`src/calc.py` exports `add(a, b)`.\n", encoding="utf-8")
+    (incoming / "ERD-DELTA.md").write_text(
+        "# ERD-DELTA v1\n\n"
+        "## Changed acceptance criteria\n\nAC-1: add(a, b) returns a + b.\n\n"
+        "## Superseded acceptance criteria\n\nNone.\n\n"
+        "## Changed files\n\n- `src/calc.py`\n\n"
+        "## Test-to-file mapping\n\n* `tests/test_calc.py::test_add` -> `src/calc.py`\n\n"
+        "## Task DAG\n\nT1\n\n"
+        "## Coder briefs (verbatim)\n\n"
+        "### T1 — src/calc.py (replaces)\nImplement add(a, b) returning a + b.\n",
+        encoding="utf-8",
+    )
+    (incoming / "contracts.json").write_text(
+        json.dumps({
+            "erd_version": 1,
+            "files": ["src/calc.py"],
+            "changed_files": ["src/calc.py"],
+            "entry_points": ["src.calc:add"],
+            "test_mapping": {"tests/test_calc.py::test_add": "src/calc.py"},
+        }, indent=2),
+        encoding="utf-8",
+    )
+    (incoming / "tests" / "test_calc.py").write_text(
+        "from src.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "refreeze", "--app", str(repo), "--", "scripts/.approved/incoming"],
+        capture_output=True, text=True, env=env, timeout=120,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_e2e_real_orchestrate_sh_produces_complete_loop_history_and_survives_cleanup(tmp_path: Path) -> None:
+    """Execute real orchestrate.sh end-to-end: buggy commit -> verified_fail -> repair -> verified_pass -> cleanup."""
+    replies = [
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a - b\n=== END FILE ===\n",
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===\n",
+    ]
+    builder, repo, env, count_file = _setup_offline_orchestrate_env(tmp_path, replies)
+    _stage_and_refreeze(builder, repo, env)
+
+    res = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    # Zero extra LLM calls: exactly the 2 scripted coder attempts ran.
+    assert int(count_file.read_text(encoding="utf-8").strip()) == 2
+
+    # Teardown deleted .pipeline-state runtime subtrees, while durable .measurement/ artifacts survived.
+    assert not (repo / ".pipeline-state" / "tasks").exists()
+    assert not (repo / ".pipeline-state" / "phase").exists()
+    assert (repo / ".measurement" / "hierarchy-recovery-v1.json").is_file()
+    events = loop_history.load_events(repo)
+    types = [e["event_type"] for e in events]
+    assert types[0] == "run_started"
+    assert types[-1] == "run_finished"
+    assert events[-1]["observed"]["execution_status"] == "succeeded"
+
+    # Every coder attempt (1=buggy, 2=fixed repair) is accounted for with model & token metrics.
+    starts = [e for e in events if e["event_type"] == "coder_attempt_started"]
+    finishes = [e for e in events if e["event_type"] == "coder_attempt_finished"]
+    verifs = [e for e in events if e["event_type"] == "task_verification_finished"]
+    assert len(starts) == 2
+    assert len(finishes) == 2
+    assert [f["observed"]["execution_status"] for f in finishes] == ["succeeded", "succeeded"]
+    assert all(f["actor"]["model"] == "sim-coder" for f in finishes)
+    assert all(f["metrics"]["total_tokens"] == 165 for f in finishes)
+    assert all(f["observed"]["commit_sha"] for f in finishes)
+    assert finishes[0]["actor"]["stage"] == "coder_routine"
+    assert finishes[1]["actor"]["stage"] == "coder_repair"
+
+    # Verification sequence: verified_fail followed by verified_pass with verified_recovered=True.
+    assert [v["observed"]["verification"]["status"] for v in verifs] == [
+        "verified_fail", "verified_pass",
+    ]
+    assert verifs[-1]["observed"]["task_progress"]["task_completed"] is True
+    assert verifs[-1]["recovery"]["verified_recovered"] is True
+    assert verifs[-1]["recovery"]["recovery_layer"] == "L1_coder_repair"
+
+    # Parent-child integrity: every non-root parent_event_id resolves to a recorded event_id.
+    all_ids = {e["event_id"] for e in events}
+    for e in events:
+        pid = e.get("parent_event_id")
+        if pid:
+            assert pid in all_ids, f"dangling parent_event_id {pid} on {e['event_type']}"
+
+
+def test_e2e_real_orchestrate_sh_records_failed_and_refused_attempts(tmp_path: Path) -> None:
+    """Execute real orchestrate.sh through malformed/failed coder reply -> buggy commit -> CODER_BLOCK refused."""
+    replies = [
+        "not a valid file block\n",
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a - b\n=== END FILE ===\n",
+    ]
+    builder, repo, env, _count_file = _setup_offline_orchestrate_env(tmp_path, replies)
+    _stage_and_refreeze(builder, repo, env)
+
+    res = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res.returncode != 0
+    events = loop_history.load_events(repo)
+    finishes = [e for e in events if e["event_type"] == "coder_attempt_finished"]
+    assert [f["observed"]["execution_status"] for f in finishes] == ["failed", "succeeded", "refused"]
+    assert finishes[0]["actor"]["model"] == "sim-coder"
+    assert finishes[0]["metrics"]["total_tokens"] == 165
+    assert "Blocked repeated instructions" in finishes[2]["observed"]["failure_evidence"]
+    starts = [e for e in events if e["event_type"] == "coder_attempt_started"]
+    assert len(starts) == len(finishes)
+    assert events[-1]["event_type"] == "run_finished"
+
+
+def test_e2e_real_orchestrate_sh_records_noop_attempt(tmp_path: Path) -> None:
+    """Execute real orchestrate.sh through buggy commit + identical no_changes retry."""
+    replies = [
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a - b\n=== END FILE ===\n",
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a - b\n=== END FILE ===\n",
+    ]
+    builder, repo, env, _count_file = _setup_offline_orchestrate_env(tmp_path, replies)
+    _stage_and_refreeze(builder, repo, env)
+
+    res = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res.returncode != 0
+    events = loop_history.load_events(repo)
+    starts = [e for e in events if e["event_type"] == "coder_attempt_started"]
+    finishes = [e for e in events if e["event_type"] == "coder_attempt_finished"]
+    assert len(starts) == len(finishes)
+    assert [f["observed"]["execution_status"] for f in finishes[:2]] == ["succeeded", "no_changes"]
+    assert finishes[1]["observed"]["file_changed"] is False
+    assert events[-1]["event_type"] == "run_finished"
+
+
+def test_e2e_real_orchestrate_sh_survives_logging_failure_without_altering_behavior(tmp_path: Path) -> None:
+    """A broken loop_history.py emits visible evidence-gap warnings without disrupting healthy execution."""
+    replies = [
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a - b\n=== END FILE ===\n",
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===\n",
+    ]
+    builder, repo, env, count_file = _setup_offline_orchestrate_env(tmp_path, replies)
+    (builder / "scripts" / "loop_history.py").write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(builder), "add", "scripts/loop_history.py"], check=True)
+    subprocess.run(["git", "-C", str(builder), "commit", "-q", "-m", "break loop_history"], check=True)
+    new_ref = subprocess.check_output(["git", "-C", str(builder), "rev-parse", "HEAD"], text=True).strip()
+    (repo / ".swbp").write_text(
+        f"repo=developer-learner/sw-dev-blueprint\nref={new_ref}\ntrack=main\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", ".swbp"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "pin broken logger"], check=True)
+    _stage_and_refreeze(builder, repo, env)
+
+    res = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert int(count_file.read_text(encoding="utf-8").strip()) == 2
+    assert "WARNING [evidence-gap]" in res.stderr
+    subj = subprocess.check_output(["git", "-C", str(repo), "log", "-1", "--format=%s"], text=True).strip()
+    assert subj.startswith("[success] spec v1")

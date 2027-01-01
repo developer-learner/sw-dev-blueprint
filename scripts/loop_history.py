@@ -348,6 +348,7 @@ def snapshot_hierarchy_recovery(
             stats["tpm_escalations"] += t_esc
             stats["tasks"][tid] = {
                 "stage": data.get("stage", ""),
+                "groups_total": len(data.get("groups") or []),
                 "interventions": interventions,
                 "briefs_issued": t_issued,
                 "briefs_applied": t_applied,

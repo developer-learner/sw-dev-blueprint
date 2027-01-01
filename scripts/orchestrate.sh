@@ -3912,12 +3912,32 @@ record_task_verified_pass() {
     python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
       --event-type task_verification_finished \
       --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${_tid}:verified_pass" \
+      --parent-event-id "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}" \
       --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4]}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$_tid" "$_tfile" 2>/dev/null || echo '{}')" \
       --actor-json '{"role":"pipeline","stage":"acceptance"}' \
       --observed-json '{"execution_status":"succeeded","verification":{"status":"verified_pass"},"task_progress":{"task_completed":true}}' \
       --recovery-json "$(python3 -c 'import json,sys; em=int(sys.argv[1] or 0); st=int(sys.argv[2] or 0); layer="L2_em_corrective" if em>0 else ("L1_coder_repair" if st>0 else "none"); print(json.dumps({"recovery_layer":layer,"attempted":bool(em>0 or st>0),"verified_recovered":bool(em>0 or st>0)}))' "$_rf_em_int" "$_rf_strikes" 2>/dev/null || echo '{"recovery_layer":"none","attempted":false,"verified_recovered":false}')" \
       >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record verified_pass for $_tid" >&2
   fi
+}
+_lh_parse_meta() {
+  python3 - "$1" <<'PYLM' 2>/dev/null || echo '{"model":"","metrics":{}}'
+import json, sys
+meta = {}
+try:
+    for ln in open(sys.argv[1], encoding="utf-8", errors="replace"):
+        if "=" in ln:
+            k, v = ln.strip().split("=", 1)
+            meta[k] = v
+except OSError:
+    pass
+metrics = {}
+for k in ("call_id",):
+    if meta.get(k): metrics[k] = meta[k]
+for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+    if meta.get(k, "").isdigit(): metrics[k] = int(meta[k])
+print(json.dumps({"model": meta.get("model", ""), "metrics": metrics}))
+PYLM
 }
 accept_deferred() {
   accept_untested_deferred
@@ -4276,6 +4296,18 @@ while :; do
   else
     coder_ok=0
     if [ -n "$CODER_BLOCK" ]; then
+      if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+        _lh_meta_py=$(_lh_parse_meta "$LOG_DIR/$id-a$attempt.meta")
+        python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+          --event-type coder_attempt_finished \
+          --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:a${attempt}:finished" \
+          --parent-event-id "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+          --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"attempt":int(sys.argv[5]) if sys.argv[5].isdigit() else 0,"hier_stage":sys.argv[6]}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$attempt" "$hier_stage" 2>/dev/null || echo '{}')" \
+          --actor-json "$(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); print(json.dumps({"role":"coder","model":m.get("model",""),"stage":sys.argv[2]}))' "$_lh_meta_py" "$CODER_STAGE" 2>/dev/null || echo '{}')" \
+          --metrics-json "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("metrics",{})))' "$_lh_meta_py" 2>/dev/null || echo '{}')" \
+          --observed-json "$(python3 -c 'import json,sys; print(json.dumps({"execution_status":"refused","file_changed":False,"failure_evidence":sys.argv[1],"verification":{"status":"not_run"},"task_progress":{"task_completed":False}}))' "${CODER_BLOCK:0:800}" 2>/dev/null || echo '{}')" \
+          >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record refused coder_attempt_finished for $id a$attempt" >&2
+      fi
       repair_stop "$CODER_BLOCK"
       continue
     fi
@@ -4357,24 +4389,7 @@ while :; do
       git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
     fi
     if [ "$recheck" != 1 ] && [ "$no_edit" != "1" ] && [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
-      _lh_meta_py=$(python3 - "$LOG_DIR/$id-a$attempt.meta" <<'PYLM' 2>/dev/null || echo '{"model":"","metrics":{}}'
-import json, sys
-meta = {}
-try:
-    for ln in open(sys.argv[1], encoding="utf-8", errors="replace"):
-        if "=" in ln:
-            k, v = ln.strip().split("=", 1)
-            meta[k] = v
-except OSError:
-    pass
-metrics = {}
-for k in ("call_id",):
-    if meta.get(k): metrics[k] = meta[k]
-for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
-    if meta.get(k, "").isdigit(): metrics[k] = int(meta[k])
-print(json.dumps({"model": meta.get("model", ""), "metrics": metrics}))
-PYLM
-)
+      _lh_meta_py=$(_lh_parse_meta "$LOG_DIR/$id-a$attempt.meta")
       _lh_more=false; [ "$group_result" = more ] && _lh_more=true
       python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
         --event-type coder_attempt_finished \
@@ -4517,12 +4532,14 @@ PYLM
   else
     pass=0; evidence="$CODER_EVIDENCE"; task_catch="$CODER_CATCH"
     if [ "$recheck" != 1 ] && [ "$no_edit" != "1" ] && [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+      _lh_meta_py=$(_lh_parse_meta "$LOG_DIR/$id-a$attempt.meta")
       python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
         --event-type coder_attempt_finished \
         --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:a${attempt}:finished" \
         --parent-event-id "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}" \
         --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"attempt":int(sys.argv[5]) if sys.argv[5].isdigit() else 0,"hier_stage":sys.argv[6]}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$attempt" "$hier_stage" 2>/dev/null || echo '{}')" \
-        --actor-json "$(python3 -c 'import json,sys; print(json.dumps({"role":"coder","stage":sys.argv[1]}))' "$CODER_STAGE" 2>/dev/null || echo '{}')" \
+        --actor-json "$(python3 -c 'import json,sys; m=json.loads(sys.argv[1]); print(json.dumps({"role":"coder","model":m.get("model",""),"stage":sys.argv[2]}))' "$_lh_meta_py" "$CODER_STAGE" 2>/dev/null || echo '{}')" \
+        --metrics-json "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("metrics",{})))' "$_lh_meta_py" 2>/dev/null || echo '{}')" \
         --observed-json "$(python3 -c 'import json,sys; print(json.dumps({"execution_status":"failed","file_changed":False,"catch_gate":sys.argv[1],"failure_evidence":sys.argv[2],"verification":{"status":"not_run"},"task_progress":{"task_completed":False}}))' "$CODER_CATCH" "${CODER_EVIDENCE:0:800}" 2>/dev/null || echo '{}')" \
         --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"rejected_diff_ref":sys.argv[1]} if sys.argv[1] else {}))' "${_lh_rejected_ref:-}" 2>/dev/null || echo '{}')" \
         >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record failed coder_attempt_finished for $id a$attempt" >&2
@@ -4657,23 +4674,48 @@ PYLM
     group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
     if [ "${file_ceiling_hit:-0}" != "1" ] && [ -f "$group_state" ] && python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" can-intervene "$group_state" 2>/dev/null; then
       echo "=== Hierarchical task $id exhausted ordinary repair ($strikes strikes) -> LLM EM escalation ==="
+      _lh_em_n=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0) + 1)" "$group_state" 2>/dev/null || echo 1)
+      _lh_em_eid=""
+      if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+        _lh_em_eid=$(python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+          --event-type em_intervention_started \
+          --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:started" \
+          --parent-event-id "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+          --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
+          --actor-json '{"role":"em","stage":"em_diagnosis"}' \
+          --observed-json '{"execution_status":"started","verification":{"status":"not_yet_verified"}}' 2>/dev/null) \
+          || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_started for $id" >&2
+      fi
       consult_em_hierarchy "$id" "$file" "$evidence" "$group_state"
+      _lh_diag_ref=""
+      if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ] && [ -n "${DIAG_FILE:-}" ] && [ -f "$DIAG_FILE" ]; then
+        _lh_diag_ref=$(python3 "${PLANE_DIR:-.}/scripts/loop_history.py" preserve-artifact \
+          "$DIAG_FILE" --run-id "${SWBP_RUN_ID:-v${FROZEN_V:-0}}" --label "diagnosis-${id}-em${_lh_em_n}.json" 2>/dev/null || true)
+      fi
       case "$DIAG_VERDICT" in
         coder_error|brief_wrong|decomposition_wrong)
           esc_flag=$(python3 -c "import json,sys; print('1' if json.load(open(sys.argv[1])).get('escalate_to_tpm') else '0')" "$DIAG_FILE" 2>/dev/null || echo 0)
           if [ "$esc_flag" = "1" ]; then
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "$DIAG_FILE" "1" || true
+            if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+              python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+                --event-type em_intervention_finished \
+                --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:finished" \
+                --parent-event-id "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+                --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
+                --actor-json '{"role":"em","stage":"em_diagnosis"}' \
+                --observed-json '{"execution_status":"escalated","verification":{"status":"not_yet_verified"}}' \
+                --diagnosis-json "$(python3 -c 'import json,sys; print(json.dumps({"source":"model_em","verdict":sys.argv[1],"escalate_to_tpm":True}))' "$DIAG_VERDICT" 2>/dev/null || echo '{}')" \
+                --recovery-json '{"recovery_layer":"L2_em_corrective","attempted":false,"verified_recovered":false,"escalated_to_tpm":true}' \
+                --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]} if sys.argv[1] else {}))' "${_lh_diag_ref:-${DIAG_FILE:-}}" 2>/dev/null || echo '{}')" \
+                >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_finished for $id" >&2
+            fi
             package_escalation "$DIAG_VERDICT" "$id" "$evidence" "$DIAG_FILE"
             set_tstat "$id" escalated
           else
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" start "$group_state" "$DIAG_FILE" \
               || die "cannot checkpoint EM corrective plan for $id"
-            _rf_ev_ref="$DIAG_FILE"
-            if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ] && [ -f "$DIAG_FILE" ]; then
-              _lh_diag_ref=$(python3 "${PLANE_DIR:-.}/scripts/loop_history.py" preserve-artifact \
-                "$DIAG_FILE" --run-id "${SWBP_RUN_ID:-v${FROZEN_V:-0}}" --label "diagnosis-${id}-em${_rf_em_n:-1}.json" 2>/dev/null || true)
-              [ -n "$_lh_diag_ref" ] && _rf_ev_ref="$_lh_diag_ref"
-            fi
+            _rf_ev_ref="${_lh_diag_ref:-$DIAG_FILE}"
             if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
               _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$DIAG_VERDICT" 2>/dev/null || echo UNRESOLVED)
               _rf_em_n=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 1))" "$group_state" 2>/dev/null || echo 1)
@@ -4690,13 +4732,14 @@ PYLM
             if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
               python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
                 --event-type em_intervention_finished \
-                --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_rf_em_n:-1}:finished" \
-                --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4]}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" 2>/dev/null || echo '{}')" \
+                --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:finished" \
+                --parent-event-id "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+                --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
                 --actor-json '{"role":"em","stage":"em_diagnosis"}' \
                 --observed-json '{"execution_status":"succeeded","verification":{"status":"not_yet_verified"}}' \
                 --diagnosis-json "$(python3 -c 'import json,sys; print(json.dumps({"source":"model_em","verdict":sys.argv[1],"escalate_to_tpm":False}))' "$DIAG_VERDICT" 2>/dev/null || echo '{}')" \
                 --recovery-json '{"recovery_layer":"L2_em_corrective","attempted":true,"verified_recovered":false}' \
-                --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]}))' "$_rf_ev_ref" 2>/dev/null || echo '{}')" \
+                --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]} if sys.argv[1] else {}))' "$_rf_ev_ref" 2>/dev/null || echo '{}')" \
                 >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_finished for $id" >&2
             fi
             set_counter "$id" strikes 0
@@ -4706,13 +4749,52 @@ PYLM
           fi
           ;;
         transient_or_environmental)
+          if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+            python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+              --event-type em_intervention_finished \
+              --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:finished" \
+              --parent-event-id "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+              --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
+              --actor-json '{"role":"em","stage":"em_diagnosis"}' \
+              --observed-json '{"execution_status":"halted","verification":{"status":"not_yet_verified"}}' \
+              --diagnosis-json '{"source":"model_em","verdict":"transient_or_environmental","escalate_to_tpm":false}' \
+              --recovery-json '{"recovery_layer":"L2_em_corrective","attempted":false,"verified_recovered":false}' \
+              --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]} if sys.argv[1] else {}))' "${_lh_diag_ref:-${DIAG_FILE:-}}" 2>/dev/null || echo '{}')" \
+              >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_finished for $id" >&2
+          fi
           halt_transient_or_environmental "$id" "$file" "$evidence" "$DIAG_FILE"
           ;;
         invalid_diagnosis)
+          if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+            python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+              --event-type em_intervention_finished \
+              --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:finished" \
+              --parent-event-id "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+              --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
+              --actor-json '{"role":"em","stage":"em_diagnosis"}' \
+              --observed-json '{"execution_status":"failed","verification":{"status":"not_yet_verified"}}' \
+              --diagnosis-json '{"source":"model_em","verdict":"invalid_diagnosis","escalate_to_tpm":true}' \
+              --recovery-json '{"recovery_layer":"L2_em_corrective","attempted":false,"verified_recovered":false,"escalated_to_tpm":true}' \
+              --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]} if sys.argv[1] else {}))' "${_lh_diag_ref:-${DIAG_FILE:-}}" 2>/dev/null || echo '{}')" \
+              >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_finished for $id" >&2
+          fi
           set_tstat "$id" escalated
           ;;
         *)
           python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "${DIAG_FILE:--}" "1" || true
+          if [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]; then
+            python3 "${PLANE_DIR:-.}/scripts/loop_history.py" record \
+              --event-type em_intervention_finished \
+              --dedupe-key "v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${id}:em:${_lh_em_n}:finished" \
+              --parent-event-id "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}" \
+              --context-json "$(python3 -c 'import json,sys; print(json.dumps({"spec_version":int(sys.argv[1]) if sys.argv[1].isdigit() else 0,"run_id":sys.argv[2],"task_id":sys.argv[3],"target_file":sys.argv[4],"em_intervention":int(sys.argv[5]) if sys.argv[5].isdigit() else 1}))' "${FROZEN_V:-0}" "${SWBP_RUN_ID:-}" "$id" "$file" "$_lh_em_n" 2>/dev/null || echo '{}')" \
+              --actor-json '{"role":"em","stage":"em_diagnosis"}' \
+              --observed-json '{"execution_status":"escalated","verification":{"status":"not_yet_verified"}}' \
+              --diagnosis-json "$(python3 -c 'import json,sys; print(json.dumps({"source":"model_em","verdict":sys.argv[1],"escalate_to_tpm":True}))' "$DIAG_VERDICT" 2>/dev/null || echo '{}')" \
+              --recovery-json '{"recovery_layer":"L2_em_corrective","attempted":false,"verified_recovered":false,"escalated_to_tpm":true}' \
+              --artifacts-json "$(python3 -c 'import json,sys; print(json.dumps({"diagnosis_ref":sys.argv[1]} if sys.argv[1] else {}))' "${_lh_diag_ref:-${DIAG_FILE:-}}" 2>/dev/null || echo '{}')" \
+              >/dev/null 2>&1 || echo "loop-history: WARNING [evidence-gap]: could not record em_intervention_finished for $id" >&2
+          fi
           package_escalation "$DIAG_VERDICT" "$id" "$evidence" "${DIAG_FILE:--}"
           set_tstat "$id" escalated
           ;;
