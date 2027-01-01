@@ -337,6 +337,12 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
           ;;
       esac
     fi
+    if [ -n "${SWBP_RUN_BUDGET:-}" ]; then
+      case "$SWBP_RUN_BUDGET" in
+        ''|*[!0-9]*) die "SWBP_RUN_BUDGET must be a non-negative integer (seconds), got '$SWBP_RUN_BUDGET'" ;;
+      esac
+      env_prefix="${env_prefix}SWBP_RUN_BUDGET=$(q "$SWBP_RUN_BUDGET") "
+    fi
     rc=0
     vm_sh "cd $(q "$WS") && ${env_prefix}${cmd# }" || rc=$?
     # D-288: a stopped build may never be landed or discarded, so its record
