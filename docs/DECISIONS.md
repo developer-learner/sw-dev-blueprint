@@ -21,6 +21,14 @@
 
 ## Decisions
 
+## D-344 — 2026-12-31 — A test that cannot load is evidence, also when pytest exits 4
+
+**Decision:** `scripts/test-verdict.py` reports a failed collector as `COLLECTION_ERROR` whenever pytest exits 4 with one, as it already did for exit 2. The detail names the test file and quotes pytest's own `E` lines, so the ImportError, or the SyntaxError and its line, reaches the coder's retry (D-232) and the EM's consult, which then also gets the test file. Exit 4 with no failed collector (an unknown option, a named path that does not exist) stays `RUNNER_ERROR`, as do 3, 5 and every other runner exit. Machine faults (125–127, D-299) still stop before the verdict. Retry limits, the no-progress rule and the consult are unchanged. Approved by the CEO on 2026-12-31 ("Make the fix").
+
+**Reason:** A task's own acceptance names its tests on the command line. When such a test's module fails to import, pytest exits 4, not the 2 of a run over `tests/`, and the verdict returned `RUNNER_ERROR — pytest/sandbox exited 4` before reading the collector it had already parsed. The empty catch label made D-232 skip the retry ("no actionable evidence"), and the consult got neither the error nor the test. Acceptance scenarios S16 and S17 (a change silently deletes `describe()`, which a frozen test imports) went straight to the EM this way. Found by the C10 review: a mechanically diagnosable failure that reached the EM with nothing to judge.
+
+**Do not suggest:** turning every non-zero runner exit with a failed collector into coder evidence (exit 3 is pytest's own internal error); a coder retry for a usage error; showing the coder the frozen test's code (D-210 keeps it to the error and the frames).
+
 ## D-343 — 2026-12-31 — Retire the builder's control-plane manifests
 
 **Decision:** Delete `scripts/.manifest-template`, `scripts/.manifest-project` and `scripts/regen-manifest.sh`, the control-plane loop in `phase-gate.sh` and orchestrate's check that both manifest files exist. `phase-gate.sh manifest` now checks the frozen spec only (D-31: `frozen-manifest`, the missing-manifest guard, unpinned tests, the D-160 placeholder scan); the `em` and `task` lane checks are unchanged. Approved by the CEO on 2026-12-31, to land after release-integrity (#53), which is merged.
