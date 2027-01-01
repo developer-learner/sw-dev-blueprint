@@ -173,24 +173,31 @@ if profiles_path and os.path.isfile(profiles_path):
 
 try:
     structured_mode = llm_profiles.resolve_structured_output_mode(
-        schema_path, profile, cli_mode=structured_cli, env_mode=structured_env
+        schema_path,
+        profile,
+        stage_override=stage_override,
+        cli_mode=structured_cli,
+        env_mode=structured_env,
     )
 except ValueError as e:
     sys.exit(f"llm-call FAIL: {e}")
 
-req_enable_thinking = bool(profile.get("enable_thinking", False))
-req_reasoning_effort = (
-    profile["reasoning_effort"].strip()
-    if isinstance(profile.get("reasoning_effort"), str) and profile["reasoning_effort"].strip()
-    else ""
+body = llm_profiles.build_request_body(
+    model=model,
+    system=system,
+    user=user,
+    profile=profile,
+    stage_override=stage_override,
+    env_max_output=os.environ.get("SWBP_MAX_OUTPUT") or "",
+    schema_path=schema_path,
+    structured_mode=structured_mode,
 )
-req_thinking_budget = (
-    profile["thinking_budget"]
-    if isinstance(profile.get("thinking_budget"), int)
-    and not isinstance(profile.get("thinking_budget"), bool)
-    and profile["thinking_budget"] >= 0
-    else None
-)
+
+(
+    req_enable_thinking,
+    req_reasoning_effort,
+    req_thinking_budget,
+) = llm_profiles.extract_requested_reasoning(body)
 
 
 def write_telemetry(
@@ -290,17 +297,6 @@ def unusable(outcome: str, why: str) -> NoReturn:
     write_telemetry(outcome, resp, finish_reason)
     print(f"llm-call FAIL: {why}", file=sys.stderr)
     sys.exit(65)
-
-body = llm_profiles.build_request_body(
-    model=model,
-    system=system,
-    user=user,
-    profile=profile,
-    stage_override=stage_override,
-    env_max_output=os.environ.get("SWBP_MAX_OUTPUT") or "",
-    schema_path=schema_path,
-    structured_mode=structured_mode,
-)
 
 try:
     try:

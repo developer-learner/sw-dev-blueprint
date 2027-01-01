@@ -840,3 +840,298 @@ def test_orchestrate_hierarchical_em_escalation_e2e(tmp_path: Path, monkeypatch,
         bundle_text = bundle.read_text()
         assert "contract_or_test_wrong" in bundle_text
         assert "Hierarchical EM recovery summary" in bundle_text
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression tests for review findings (8189685)
+# ---------------------------------------------------------------------------
+
+def test_stage_reasoning_overrides_base_extra_body_and_telemetry_matches_payload(tmp_path: Path):
+    """Stage reasoning overrides must beat inherited base extra_body in payload and telemetry."""
+    profiles = {
+        "muse-like": {
+            "temperature": 0.6,
+            "enable_thinking": False,
+            "extra_body": {
+                "reasoning_effort": "none",
+                "thinking_budget": 0,
+                "top_p": 0.95,
+            },
+            "stages": {
+                "em_diagnosis": {
+                    "enable_thinking": True,
+                    "reasoning_effort": "high",
+                    "thinking_budget": 8192,
+                },
+            },
+        }
+    }
+
+    # Unit check: stage override beats base extra_body while preserving non-reasoning extra_body keys.
+    eff, st = lp.resolve_profile(profiles, "muse-like", role="em", stage="em_diagnosis")
+    body = lp.build_request_body(
+        model="muse-like", system="s", user="u", profile=eff, stage_override=st
+    )
+    assert body["enable_thinking"] is True
+    assert body["reasoning_effort"] == "high"
+    assert body["thinking_budget"] == 8192
+    assert body["top_p"] == 0.95
+    assert lp.extract_requested_reasoning(body) == (True, "high", 8192)
+    assert lp.resolve_structured_output_mode(
+        "schema.json", eff, stage_override=st, cli_mode="auto"
+    ) == "prompt"
+
+    # Unit check: without stage override, base extra_body values are reflected accurately.
+    eff_base, st_base = lp.resolve_profile(profiles, "muse-like", role="coder", stage="coder_routine")
+    body_base = lp.build_request_body(
+        model="muse-like", system="s", user="u", profile=eff_base, stage_override=st_base
+    )
+    assert body_base["enable_thinking"] is False
+    assert body_base["reasoning_effort"] == "none"
+    assert body_base["thinking_budget"] == 0
+    assert lp.extract_requested_reasoning(body_base) == (False, "none", 0)
+
+    # End-to-end llm-call.sh check: outgoing HTTP JSON, .meta, and llm-telemetry.jsonl all match.
+    stub_dir = tmp_path / "stub_pkg"
+    stub_dir.mkdir()
+    req_log = tmp_path / "captured_requests.jsonl"
+    resp_queue = tmp_path / "responses.json"
+    resp_queue.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "call-override",
+                    "model": "muse-like",
+                    "choices": [{"finish_reason": "stop", "message": {"content": '{"verdict":"coder_error","reason":"ok"}'}}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 40, "total_tokens": 90},
+                },
+                {
+                    "id": "call-base",
+                    "model": "muse-like",
+                    "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+                },
+            ]
+        )
+    )
+    (stub_dir / "sitecustomize.py").write_text(
+        "import io, json, os, urllib.request\n"
+        "def _fake_urlopen(req, timeout=None):\n"
+        "    with open(os.environ['SWBP_TEST_REQ_LOG'], 'a') as f:\n"
+        "        f.write(req.data.decode() + '\\n')\n"
+        "    qpath = os.environ['SWBP_TEST_RESP_Q']\n"
+        "    items = json.load(open(qpath))\n"
+        "    item = items.pop(0)\n"
+        "    json.dump(items, open(qpath, 'w'))\n"
+        "    class _Resp:\n"
+        "        def __init__(self, b): self._buf = io.BytesIO(b)\n"
+        "        def read(self, *a): return self._buf.read(*a)\n"
+        "        def __enter__(self): return self\n"
+        "        def __exit__(self, *a): return False\n"
+        "    return _Resp(json.dumps(item).encode())\n"
+        "urllib.request.urlopen = _fake_urlopen\n"
+    )
+    cfg_dir = tmp_path / ".config" / "sw-dev-blueprint"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "models.env").write_text("SWBP_EM_MODEL=muse-like\nSWBP_CODER_MODEL=muse-like\n")
+    (cfg_dir / "model-profiles.toml").write_text(
+        '[muse-like]\n'
+        'temperature = 0.6\n'
+        'enable_thinking = false\n'
+        '[muse-like.extra_body]\n'
+        'reasoning_effort = "none"\n'
+        'thinking_budget = 0\n'
+        'top_p = 0.95\n'
+        '[muse-like.stages.em_diagnosis]\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+    )
+    sys_file = tmp_path / "sys.md"
+    sys_file.write_text("System")
+    meta1 = tmp_path / "m1.meta"
+    meta2 = tmp_path / "m2.meta"
+    telem = tmp_path / "llm-telemetry.jsonl"
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(stub_dir),
+        "SWBP_TEST_REQ_LOG": str(req_log),
+        "SWBP_TEST_RESP_Q": str(resp_queue),
+        "SWBP_LLM_TELEMETRY_OUT": str(telem),
+    }
+
+    subprocess.run(
+        [
+            str(SCRIPTS / "llm-call.sh"),
+            "em",
+            str(sys_file),
+            "--schema",
+            str(SCRIPTS / "schemas" / "hierarchy-diagnosis.schema.json"),
+            "--stage",
+            "em_diagnosis",
+            "--structured-output",
+            "auto",
+        ],
+        input="diagnose",
+        text=True,
+        capture_output=True,
+        env={**env, "SWBP_LLM_META_OUT": str(meta1)},
+        check=True,
+    )
+    subprocess.run(
+        [str(SCRIPTS / "llm-call.sh"), "coder", str(sys_file), "--stage", "coder_routine"],
+        input="code",
+        text=True,
+        capture_output=True,
+        env={**env, "SWBP_LLM_META_OUT": str(meta2)},
+        check=True,
+    )
+
+    reqs = [json.loads(ln) for ln in req_log.read_text().splitlines() if ln.strip()]
+    assert reqs[0]["enable_thinking"] is True
+    assert reqs[0]["reasoning_effort"] == "high"
+    assert reqs[0]["thinking_budget"] == 8192
+    assert reqs[0]["top_p"] == 0.95
+    assert "response_format" not in reqs[0]
+
+    assert reqs[1]["enable_thinking"] is False
+    assert reqs[1]["reasoning_effort"] == "none"
+    assert reqs[1]["thinking_budget"] == 0
+
+    m1 = meta1.read_text()
+    assert "requested_enable_thinking=true" in m1
+    assert "requested_reasoning_effort=high" in m1
+    assert "requested_thinking_budget=8192" in m1
+
+    m2 = meta2.read_text()
+    assert "requested_enable_thinking=false" in m2
+    assert "requested_reasoning_effort=none" in m2
+    assert "requested_thinking_budget=0" in m2
+
+    rows = [json.loads(ln) for ln in telem.read_text().splitlines() if ln.strip()]
+    assert rows[0]["requested_enable_thinking"] is True
+    assert rows[0]["requested_reasoning_effort"] == "high"
+    assert rows[0]["requested_thinking_budget"] == 8192
+    assert rows[1]["requested_enable_thinking"] is False
+    assert rows[1]["requested_reasoning_effort"] == "none"
+    assert rows[1]["requested_thinking_budget"] == 0
+
+
+def test_recovery_cannot_skip_unfinished_original_groups(tmp_path: Path, monkeypatch):
+    """Finishing corrective briefs when group index < last group must resume coding, not enter acceptance."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "demo.py"
+    target.write_text(SAMPLE_SOURCE)
+
+    state = _sample_state(SAMPLE_SOURCE)
+    assert len(state["reply"]["groups"]) == 2
+    state["index"] = 0
+    state["attempted"] = False
+    state["stage"] = "coding"
+
+    state_path = tmp_path / "T1"
+    hr.save_state(state_path, state)
+
+    diag = {
+        "verdict": "coder_error",
+        "reason": "Header count needs verification before continuing.",
+        "corrective_briefs": [
+            {
+                "id": "CB1",
+                "file": "src/demo.py",
+                "region": "header",
+                "brief": "Verify header state tracks active count.",
+                "completion_condition": "Header tracks active count.",
+            }
+        ],
+    }
+    hr.start_corrective_plan(state_path, diag)
+
+    # Corrective brief returns === NO CHANGES === while group 1 of 2 has never run.
+    res = hr.check_corrective_edit(
+        state_path, "src/demo.py", before_bytes=SAMPLE_SOURCE.encode(), attempt=2
+    )
+    assert res == "more"
+    state_path.with_suffix(".next").replace(state_path)
+
+    after = hr.load_state(state_path)
+    assert after["stage"] == "coding"
+    assert after["index"] == 0
+    assert after["attempted"] is False
+
+    # hierarchy.step("accepted") must reject entering acceptance while groups remain unfinished.
+    with pytest.raises(ValueError, match="incomplete file cannot enter acceptance"):
+        h.step("accepted", state_path, "src/demo.py")
+
+    # Even if stage were forced to "acceptance", hierarchy.step("accepted") still refuses.
+    after["stage"] = "acceptance"
+    hr.save_state(state_path, after)
+    with pytest.raises(ValueError, match="incomplete file cannot enter acceptance"):
+        h.step("accepted", state_path, "src/demo.py")
+
+
+def test_corrective_brief_renders_frozen_contracts_not_empty_section(tmp_path: Path, monkeypatch):
+    """Valid frozen contract references must render their definitions rather than an empty section."""
+    state = _sample_state(SAMPLE_SOURCE)
+    frozen = {"FrozenRoute": "method=GET; path=/api/items; status=200"}
+    diag = {
+        "verdict": "coder_error",
+        "reason": "Worker response does not honor FrozenRoute.",
+        "corrective_briefs": [
+            {
+                "id": "CB1",
+                "file": "src/demo.py",
+                "region": "worker",
+                "brief": "Ensure worker response conforms to the FrozenRoute contract.",
+                "completion_condition": "Worker output satisfies FrozenRoute.",
+                "contracts": ["FrozenRoute"],
+            }
+        ],
+    }
+    assert hr.validate_corrective_plan(diag, state, SAMPLE_SOURCE, frozen_contracts=frozen) == []
+
+    # Direct frozen_contracts argument renders full contract text.
+    rendered = hr.format_corrective_brief_text(
+        state, diag["corrective_briefs"][0], frozen_contracts=frozen
+    )
+    assert "Shared contracts:\n- FrozenRoute: method=GET; path=/api/items; status=200" in rendered
+
+    # Lazy resolution via SWBP_ACTIVE_CONTRACTS also renders full contract text.
+    contracts_json = tmp_path / "contracts.json"
+    contracts_json.write_text(
+        json.dumps(
+            {
+                "routes": [
+                    {"id": "FrozenRoute", "method": "GET", "path": "/api/items", "status": 200}
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("SWBP_ACTIVE_CONTRACTS", str(contracts_json))
+    rendered_lazy = hr.format_corrective_brief_text(state, diag["corrective_briefs"][0])
+    assert "Shared contracts:\n- FrozenRoute: " in rendered_lazy
+    assert "/api/items" in rendered_lazy
+
+
+def test_corrective_brief_id_rejects_code_smuggling():
+    """Corrective brief IDs must be restricted to simple identifiers to block code smuggling."""
+    state = _sample_state(SAMPLE_SOURCE)
+    for bad_id in ("CB1: return {'ok': True, 'value': x + COUNT}", "1bad", "CB 1", "CB1;x=1", "A" * 33):
+        diag = {
+            "verdict": "coder_error",
+            "reason": "Worker omits tracked count.",
+            "corrective_briefs": [
+                {
+                    "id": bad_id,
+                    "file": "src/demo.py",
+                    "region": "worker",
+                    "brief": "Include tracked count in worker output.",
+                    "completion_condition": "Worker includes tracked count.",
+                }
+            ],
+        }
+        errs = hr.validate_corrective_plan(diag, state, SAMPLE_SOURCE)
+        assert any("simple identifier" in e for e in errs), (bad_id, errs)
+

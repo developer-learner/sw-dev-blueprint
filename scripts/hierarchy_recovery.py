@@ -61,6 +61,7 @@ _FORBIDDEN_SCOPE_MUTATION = re.compile(
     r"(?:the\s+)?(?:frozen\s+)?(?:acceptance\s+)?(?:tests?|contracts?\.json|erd-delta|spec\s+requirements?)\b",
     re.I,
 )
+_BRIEF_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
 
 
 def max_em_interventions() -> int:
@@ -342,8 +343,10 @@ def validate_corrective_plan(
             errors.append(f"{prefix} has unknown keys: {', '.join(extra)}")
 
         bid = item.get("id")
-        if not isinstance(bid, str) or not bid.strip():
-            errors.append(f"{prefix}.id must be a non-empty string")
+        if not isinstance(bid, str) or not _BRIEF_ID_RE.fullmatch(bid):
+            errors.append(
+                f"{prefix}.id must be a simple identifier matching ^[A-Za-z][A-Za-z0-9_-]{{0,31}}$"
+            )
         elif bid in seen_ids:
             errors.append(f"{prefix}.id {bid!r} is duplicated")
         else:
@@ -406,7 +409,9 @@ def validate_corrective_plan(
             and isinstance(btext, str)
             and isinstance(bcond, str)
         ):
-            rendered = format_corrective_brief_text(state, item)
+            rendered = format_corrective_brief_text(
+                state, item, frozen_contracts=frozen_contracts
+            )
             if len(rendered) > hierarchy.BODY_LIMIT:
                 errors.append(
                     f"{prefix} rendered brief is {len(rendered)} chars (max {hierarchy.BODY_LIMIT})"
@@ -422,8 +427,13 @@ def validate_corrective_plan(
     return errors
 
 
-def format_corrective_brief_text(state: dict[str, Any], item: dict[str, Any]) -> str:
-    """Render one bounded corrective brief with deterministic shared contracts and current region span."""
+def format_corrective_brief_text(
+    state: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    frozen_contracts: dict[str, str] | None = None,
+) -> str:
+    """Render one bounded corrective brief with deterministic shared/frozen contracts and current region span."""
     packet = state["packet"]
     file_path = packet["file"]
     region = item["region"]
@@ -442,10 +452,14 @@ def format_corrective_brief_text(state: dict[str, Any], item: dict[str, Any]) ->
     shared = packet.get("shared") or {}
     refs = item.get("contracts") or []
     if refs:
-        parts.append("Shared contracts:")
-        for cname in refs:
-            if cname in shared:
-                parts.append(f"- {cname}: {shared[cname]}")
+        available = dict(frozen_contracts or {})
+        if frozen_contracts is None and any(c not in shared for c in refs):
+            available.update(hierarchy.load_frozen_contracts())
+        available.update(shared)
+        resolved_lines = [f"- {cname}: {available[cname]}" for cname in refs if cname in available]
+        if resolved_lines:
+            parts.append("Shared contracts:")
+            parts.extend(resolved_lines)
     parts.append(
         "Edit ONLY inside the assigned region. Preserve existing architecture and contracts. "
         "If this behavioural requirement is already satisfied in the current source, reply with === NO CHANGES ===."
@@ -622,10 +636,17 @@ def check_corrective_edit(
     state["corrective_index"] = next_idx
     final = next_idx >= len(briefs)
     if final:
-        state["stage"] = "acceptance"
-        state["attempted"] = True
+        groups = hierarchy.compile_groups(packet, state["reply"])
+        all_groups_done = bool(state.get("attempted")) and int(state.get("index") or 0) == len(groups) - 1
+        if all_groups_done:
+            state["stage"] = "acceptance"
+            state["attempted"] = True
+        else:
+            state["stage"] = "coding"
+        save_state(state_path.with_suffix(".next"), state)
+        return "final" if all_groups_done else "more"
     save_state(state_path.with_suffix(".next"), state)
-    return "final" if final else "more"
+    return "more"
 
 
 def format_recovery_summary(state_path: Path) -> str:
@@ -726,7 +747,8 @@ def _cli(argv: list[str]) -> int:
         )
         briefs = state["corrective_plan"]["corrective_briefs"]
         idx = int(state["corrective_index"])
-        print(format_corrective_brief_text(state, briefs[idx]))
+        frozen = hierarchy.load_frozen_contracts()
+        print(format_corrective_brief_text(state, briefs[idx], frozen_contracts=frozen))
         return 0
     if cmd == "check":
         state_path, file_path = Path(args[0]), args[1]

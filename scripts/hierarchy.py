@@ -772,8 +772,7 @@ def step(action, path, file, failure_path=None):
     current = Path(file).read_bytes()
     if action == "accepted":
         require(
-            (state.get("attempted") and index == len(groups) - 1)
-            or state.get("stage") == "acceptance",
+            state.get("attempted") and index == len(groups) - 1,
             "incomplete file cannot enter acceptance",
         )
         return

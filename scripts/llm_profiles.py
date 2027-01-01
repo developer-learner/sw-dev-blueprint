@@ -72,15 +72,64 @@ def resolve_profile(
     return effective, stage_override
 
 
-def reasoning_requested(profile: dict[str, Any]) -> bool:
+def _effective_reasoning_fields(
+    profile: dict[str, Any],
+    stage_override: dict[str, Any] | None = None,
+) -> tuple[bool, str | None, int | None]:
+    """Resolve effective (enable_thinking, reasoning_effort, thinking_budget).
+
+    Explicit top-level/stage keys take precedence over inherited extra_body
+    defaults (e.g. a base profile with extra_body={reasoning_effort='none',
+    thinking_budget=0} overridden by a stage setting reasoning_effort='high',
+    thinking_budget=8192). If stage_override itself specifies a key inside
+    stage_override['extra_body'] without a top-level stage key, that stage
+    extra_body value is respected.
+    """
+    extra = profile.get("extra_body") if isinstance(profile.get("extra_body"), dict) else {}
+    stage_extra = (
+        stage_override.get("extra_body")
+        if isinstance(stage_override, dict) and isinstance(stage_override.get("extra_body"), dict)
+        else {}
+    )
+
+    def _pick(key: str, default: Any = None) -> Any:
+        if isinstance(stage_override, dict) and key in stage_override:
+            return stage_override[key]
+        if key in stage_extra:
+            return stage_extra[key]
+        if key in profile:
+            return profile[key]
+        if key in extra:
+            return extra[key]
+        return default
+
+    enable_thinking = bool(_pick("enable_thinking", False))
+
+    raw_effort = _pick("reasoning_effort", None)
+    reasoning_effort = (
+        raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else None
+    )
+
+    raw_budget = _pick("thinking_budget", None)
+    thinking_budget = (
+        raw_budget
+        if isinstance(raw_budget, int) and not isinstance(raw_budget, bool) and raw_budget >= 0
+        else None
+    )
+    return enable_thinking, reasoning_effort, thinking_budget
+
+
+def reasoning_requested(
+    profile: dict[str, Any],
+    stage_override: dict[str, Any] | None = None,
+) -> bool:
     """True when the resolved profile requests active reasoning/thinking."""
-    if bool(profile.get("enable_thinking", False)):
+    enable_thinking, effort, budget = _effective_reasoning_fields(profile, stage_override)
+    if enable_thinking:
         return True
-    budget = profile.get("thinking_budget")
-    if isinstance(budget, int) and not isinstance(budget, bool) and budget > 0:
+    if budget is not None and budget > 0:
         return True
-    effort = profile.get("reasoning_effort")
-    if isinstance(effort, str) and effort.strip().lower() not in ("", "none", "off", "false", "0"):
+    if effort is not None and effort.lower() not in ("none", "off", "false", "0"):
         return True
     return False
 
@@ -90,6 +139,7 @@ def resolve_structured_output_mode(
     profile: dict[str, Any],
     cli_mode: str = "",
     env_mode: str = "",
+    stage_override: dict[str, Any] | None = None,
 ) -> str:
     """Return effective structured output mode: 'none', 'backend', or 'prompt'.
 
@@ -104,7 +154,7 @@ def resolve_structured_output_mode(
             f"invalid structured_output mode {chosen!r}; expected one of {', '.join(VALID_STRUCTURED_MODES)}"
         )
     if chosen == "auto":
-        return "prompt" if reasoning_requested(profile) else "backend"
+        return "prompt" if reasoning_requested(profile, stage_override) else "backend"
     return chosen
 
 
@@ -119,7 +169,12 @@ def build_request_body(
     schema_path: str = "",
     structured_mode: str = "none",
 ) -> dict[str, Any]:
-    """Build OpenAI-compatible chat/completions request payload."""
+    """Build OpenAI-compatible chat/completions request payload.
+
+    Applies extra_body first so explicit resolved top-level/stage reasoning
+    settings (enable_thinking, reasoning_effort, thinking_budget) always win
+    over inherited base extra_body defaults.
+    """
     stage_max = stage_override.get("max_output_tokens")
     env_max = int(env_max_output) if (env_max_output and env_max_output.isdigit()) else 0
     if isinstance(stage_max, int) and not isinstance(stage_max, bool) and stage_max > 0:
@@ -137,21 +192,21 @@ def build_request_body(
         ],
         "temperature": profile.get("temperature", 0.2),
         "stream": False,
-        "enable_thinking": bool(profile.get("enable_thinking", False)),
         "max_tokens": max_tokens,
     }
-
-    effort = profile.get("reasoning_effort")
-    if isinstance(effort, str) and effort.strip():
-        body["reasoning_effort"] = effort.strip()
-
-    budget = profile.get("thinking_budget")
-    if isinstance(budget, int) and not isinstance(budget, bool) and budget >= 0:
-        body["thinking_budget"] = budget
 
     extra = profile.get("extra_body")
     if isinstance(extra, dict) and extra:
         body.update(extra)
+
+    # Apply effective reasoning settings AFTER extra_body so stage overrides
+    # supersede inherited base extra_body keys like reasoning_effort="none".
+    enable_thinking, effort, budget = _effective_reasoning_fields(profile, stage_override)
+    body["enable_thinking"] = enable_thinking
+    if effort is not None:
+        body["reasoning_effort"] = effort
+    if budget is not None:
+        body["thinking_budget"] = budget
 
     if schema_path and structured_mode == "backend":
         with open(schema_path) as sf:
@@ -162,6 +217,20 @@ def build_request_body(
         }
 
     return body
+
+
+def extract_requested_reasoning(body: dict[str, Any]) -> tuple[bool, str, int | None]:
+    """Read the actual requested reasoning fields directly from the outgoing body."""
+    enable = bool(body.get("enable_thinking", False))
+    raw_effort = body.get("reasoning_effort")
+    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else ""
+    raw_budget = body.get("thinking_budget")
+    budget = (
+        raw_budget
+        if isinstance(raw_budget, int) and not isinstance(raw_budget, bool) and raw_budget >= 0
+        else None
+    )
+    return enable, effort, budget
 
 
 def extract_reasoning_telemetry(resp: dict[str, Any] | None) -> tuple[int | None, bool]:
