@@ -433,6 +433,120 @@ def _active_plan_task(root: Path, task_id: str) -> dict[str, Any] | None:
     return {}
 
 
+_TPM_AUTHORED_FIELDS = (
+    "resolution_action",
+    "affected_scope",
+    "guidance",
+    "explanation",
+    "why_ordinary_guidance_insufficient",
+    "em_recovery_bypass_reason",
+    "revision_candidate",
+)
+
+
+def render_tpm_assistance_block(payload: dict[str, Any]) -> str:
+    """Render the complete TPM assistance block delivered to downstream models."""
+    lines = [
+        f"### TPM escalation response ({payload.get('assistance_level', '')}, {payload.get('escalation_id', '')})",
+        f"- Failure origin: `{payload.get('failure_origin', 'UNRESOLVED')}`",
+        f"- Resolution action: {payload.get('resolution_action', '')}",
+    ]
+    if payload.get("affected_scope"):
+        lines.append(f"- Affected scope: {payload['affected_scope']}")
+    if payload.get("guidance"):
+        lines.append(f"- Guidance: {payload['guidance']}")
+    if payload.get("explanation"):
+        lines.append(f"- Root cause summary: {payload['explanation']}")
+    return "\n".join(lines)
+
+
+def _collect_tpm_authored_entries(payload: dict[str, Any]) -> list[tuple[str, str]]:
+    """Collect every non-empty TPM-authored text field for aggregate evaluation."""
+    entries: list[tuple[str, str]] = []
+    for name in _TPM_AUTHORED_FIELDS:
+        val = payload.get(name)
+        if isinstance(val, str) and val.strip():
+            entries.append((f"change tpm_{name}", val))
+    return entries
+
+
+def enforce_tpm_assistance_boundary(
+    root: Path,
+    payload: dict[str, Any],
+    *,
+    target_file: str,
+    source_text: str = "",
+    rendered_text: str | None = None,
+) -> list[str]:
+    """Consolidated authorship & D-319 enforcement boundary for all TPM assistance.
+
+    Evaluates the complete rendered TPM assistance block (plus aggregate
+    detection across all TPM-authored fields) via the shared finished_code.py
+    evaluator. Used both at submission (`validate_tpm_response`) and
+    independently at delivery (`render_active_tpm_response`).
+    """
+    errors: list[str] = []
+    level = str(payload.get("assistance_level") or "")
+    if level not in ("L3", "L4", "L5"):
+        return [
+            f"TPM assistance_level must be one of ('L3', 'L4', 'L5'), got {level!r}"
+        ]
+
+    rendered = rendered_text if rendered_text is not None else render_tpm_assistance_block(payload)
+
+    if level in ("L3", "L4"):
+        # 1. Evaluate the complete rendered assistance block as a single unit.
+        why_rendered = finished_code.finding(rendered, source_text)
+        if why_rendered:
+            errors.append(
+                f"{level} rendered TPM assistance must not supply implementation code ({why_rendered}); "
+                "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
+            )
+        else:
+            for sev, _cat, msg in finished_code.hierarchical_findings(
+                [("change rendered_tpm_assistance", rendered)], known=source_text
+            ):
+                if sev == "reject":
+                    errors.append(
+                        f"{level} rendered TPM assistance contains implementation code ({msg}); "
+                        "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
+                    )
+                    break
+
+        # 2. Evaluate all TPM-authored fields together for per-field and aggregate
+        #    (cross-field distributed) implementation code without double-counting.
+        if not errors:
+            field_entries = _collect_tpm_authored_entries(payload)
+            if field_entries:
+                for sev, _cat, msg in finished_code.hierarchical_findings(
+                    field_entries, known=source_text
+                ):
+                    if sev == "reject":
+                        errors.append(
+                            f"{level} TPM assistance contains implementation code ({msg}); "
+                            "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
+                        )
+                        break
+
+    elif level == "L5":
+        # L5 supplied implementation code strictly requires a valid, matching,
+        # existing D-319 CEO approval in `.pipeline-exceptions.jsonl` (revalidated
+        # at both submission and delivery; never self-approved).
+        if payload.get("self_approved") is True:
+            errors.append(
+                "L5 supplied-code assistance cannot be self-approved; CEO D-319 approval is required"
+            )
+        approval_ref = str(payload.get("approval_ref") or "")
+        file_for_d319 = str(target_file or payload.get("file") or "")
+        if not _matching_d319_approval(root, file_for_d319, approval_ref):
+            errors.append(
+                f"L5 supplied-code assistance for {file_for_d319!r} requires a valid, matching "
+                "CEO D-319 `supplied-code` approval in .pipeline-exceptions.jsonl matching approval_ref"
+            )
+
+    return errors
+
+
 def validate_tpm_response(
     root: Path,
     response: Any,
@@ -554,49 +668,16 @@ def validate_tpm_response(
         if not isinstance(affected_scope, str) or not affected_scope.strip():
             errors.append(f"{level} requires non-empty affected_scope")
 
-    if level == "L4":
-        # L4 is enhanced engineering guidance — inspect EVERY free-text field so
-        # implementation code cannot bypass validation through resolution_action or explanation.
-        l4_fields = [
-            (name, str(response.get(name) or ""))
-            for name in (
-                "guidance",
-                "resolution_action",
-                "explanation",
-                "why_ordinary_guidance_insufficient",
-            )
-            if isinstance(response.get(name), str) and str(response.get(name)).strip()
-        ]
-        for field_name, field_text in l4_fields:
-            why_code = finished_code.finding(field_text, source_text)
-            if why_code:
-                errors.append(
-                    f"L4 enhanced guidance field {field_name!r} must not supply implementation code ({why_code}); "
-                    "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
-                )
-                continue
-            for sev, _cat, msg in finished_code.hierarchical_findings(
-                [(f"change L4 {field_name}", field_text)], known=source_text
-            ):
-                if sev == "reject":
-                    errors.append(
-                        f"L4 enhanced guidance field {field_name!r} contains implementation code ({msg}); "
-                        "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
-                    )
-                    break
-
-    if level == "L5":
-        # L5 supplied implementation code strictly requires prior D-319 CEO approval
-        # in `.pipeline-exceptions.jsonl` (never self-approved).
-        if response.get("self_approved") is True:
-            errors.append("L5 supplied-code assistance cannot be self-approved; CEO D-319 approval is required")
-        approval_ref = str(response.get("approval_ref") or "")
-        file_for_d319 = str(escalation_meta.get("file") or response.get("file") or "")
-        if not _matching_d319_approval(root, file_for_d319, approval_ref):
-            errors.append(
-                f"L5 supplied-code assistance for {file_for_d319!r} requires a prior CEO D-319 "
-                "`supplied-code` approval in .pipeline-exceptions.jsonl matching approval_ref"
-            )
+    # 5. Consolidated authorship & D-319 enforcement boundary over the complete
+    #    rendered assistance block (applies uniformly to L3, L4, and L5).
+    errors.extend(
+        enforce_tpm_assistance_boundary(
+            root,
+            response,
+            target_file=str(escalation_meta.get("file") or response.get("file") or ""),
+            source_text=source_text,
+        )
+    )
 
     return errors
 
@@ -606,14 +687,102 @@ def _active_handoff_path(root: Path, task_id: str) -> Path:
     return root / ACTIVE_TPM_DIR_REL / f"{safe}.json"
 
 
+def _parse_spec_int(spec_version: int | str | None) -> int | None:
+    if spec_version is None or isinstance(spec_version, bool):
+        return None
+    if isinstance(spec_version, int):
+        return spec_version if spec_version > 0 else None
+    raw = str(spec_version).strip().lstrip("vV")
+    return int(raw) if raw.isdigit() and int(raw) > 0 else None
+
+
+def _verify_handoff_origin(root: Path, data: dict[str, Any]) -> list[str]:
+    """Verify the handoff's originating escalation_id and metadata match durable records."""
+    errors: list[str] = []
+    esc_id = str(data.get("escalation_id") or "").strip()
+    if not esc_id:
+        return ["TPM assistance handoff is missing originating escalation_id"]
+
+    handoff_spec = _parse_spec_int(data.get("spec_version"))
+    handoff_task = str(data.get("task_id") or "")
+    handoff_file = str(data.get("file") or "")
+    handoff_fp = str(data.get("assignment_fingerprint") or "")
+    meta_verified = False
+
+    esc_meta_path_str = str(data.get("escalation_meta_path") or "").strip()
+    if esc_meta_path_str:
+        esc_meta_path = Path(esc_meta_path_str)
+        if not esc_meta_path.is_absolute():
+            esc_meta_path = root / esc_meta_path
+        if esc_meta_path.is_file() and not esc_meta_path.is_symlink():
+            try:
+                meta = json.loads(esc_meta_path.read_text(errors="replace"))
+            except ValueError:
+                return [f"originating escalation metadata is unreadable JSON: {esc_meta_path_str!r}"]
+            if not isinstance(meta, dict):
+                return [f"originating escalation metadata is invalid: {esc_meta_path_str!r}"]
+            if str(meta.get("escalation_id") or "") != esc_id:
+                errors.append(
+                    f"originating escalation_id mismatch: handoff has {esc_id!r}, "
+                    f"escalation.json has {meta.get('escalation_id')!r}"
+                )
+            if _parse_spec_int(meta.get("spec_version")) != handoff_spec:
+                errors.append(
+                    f"originating escalation spec_version mismatch: handoff has v{handoff_spec}, "
+                    f"escalation.json has v{meta.get('spec_version')}"
+                )
+            for field, expected in (
+                ("task_id", handoff_task),
+                ("file", handoff_file),
+                ("assignment_fingerprint", handoff_fp),
+            ):
+                if str(meta.get(field) or "") != expected:
+                    errors.append(
+                        f"originating escalation {field} mismatch: handoff has {expected!r}, "
+                        f"escalation.json has {meta.get(field)!r}"
+                    )
+            meta_verified = not errors
+
+    matching_events = [
+        e
+        for e in load_events(root)
+        if str(e.get("escalation_id") or "") == esc_id
+        and str(e.get("resolution_status") or "") == "tpm_responded"
+    ]
+    if matching_events:
+        ev = matching_events[-1]
+        if _parse_spec_int(ev.get("spec_version")) != handoff_spec:
+            errors.append(
+                f"durable escalation spec_version mismatch for {esc_id!r}: "
+                f"handoff has v{handoff_spec}, log has v{ev.get('spec_version')}"
+            )
+        for field, expected in (
+            ("task_id", handoff_task),
+            ("file", handoff_file),
+            ("assignment_fingerprint", handoff_fp),
+        ):
+            if str(ev.get(field) or "") != expected:
+                errors.append(
+                    f"durable escalation {field} mismatch for {esc_id!r}: "
+                    f"handoff has {expected!r}, log has {ev.get(field)!r}"
+                )
+    elif not meta_verified:
+        errors.append(
+            f"originating escalation {esc_id!r} could not be verified against escalation.json or {LOG_REL}"
+        )
+
+    return errors
+
+
 def active_tpm_response(
     root: Path,
     task_id: str,
     *,
     file: str = "",
     spec_version: int | str | None = None,
+    assignment_fingerprint: str = "",
 ) -> dict[str, Any] | None:
-    """Return the active unverified TPM response handoff for `task_id`, if any."""
+    """Return the active unverified TPM response handoff for `task_id` only on exact binding match."""
     if not task_id:
         return None
     path = _active_handoff_path(root, task_id)
@@ -625,14 +794,18 @@ def active_tpm_response(
         return None
     if not isinstance(data, dict) or data.get("verified") is True:
         return None
-    if file and data.get("file") and str(data.get("file")) != file:
+    if str(data.get("task_id") or "") != task_id:
         return None
-    if spec_version is not None:
-        raw = str(spec_version).lstrip("vV")
-        cur_spec = int(raw) if raw.isdigit() else 0
-        handoff_spec = int(data.get("spec_version") or 0)
-        if cur_spec and handoff_spec and cur_spec < handoff_spec:
-            return None
+    if file and str(data.get("file") or "") != file:
+        return None
+    cur_spec = _parse_spec_int(spec_version)
+    if cur_spec is None:
+        cur_spec = _current_frozen_spec_version(root)
+    handoff_spec = _parse_spec_int(data.get("spec_version"))
+    if cur_spec is not None and handoff_spec != cur_spec:
+        return None
+    if assignment_fingerprint and str(data.get("assignment_fingerprint") or "") != assignment_fingerprint:
+        return None
     return data
 
 
@@ -642,23 +815,103 @@ def render_active_tpm_response(
     *,
     file: str = "",
     spec_version: int | str | None = None,
+    assignment_fingerprint: str = "",
+    source_text: str | None = None,
 ) -> str:
-    """Render a bounded prompt block delivering an active TPM response to downstream execution."""
-    handoff = active_tpm_response(root, task_id, file=file, spec_version=spec_version)
-    if not handoff:
+    """Render and independently revalidate an active TPM response before downstream delivery.
+
+    Returns "" only when no unverified TPM handoff exists for `task_id`.
+    If an unverified handoff exists and fails ANY binding, authorship, or
+    live D-319 check, raises ValueError (fail closed with actionable evidence).
+    """
+    if not task_id:
         return ""
-    lines = [
-        f"### TPM escalation response ({handoff.get('assistance_level', '')}, {handoff.get('escalation_id', '')})",
-        f"- Failure origin: `{handoff.get('failure_origin', 'UNRESOLVED')}`",
-        f"- Resolution action: {handoff.get('resolution_action', '')}",
-    ]
-    if handoff.get("affected_scope"):
-        lines.append(f"- Affected scope: {handoff['affected_scope']}")
-    if handoff.get("guidance"):
-        lines.append(f"- Guidance: {handoff['guidance']}")
-    if handoff.get("explanation"):
-        lines.append(f"- Root cause summary: {handoff['explanation']}")
-    return "\n".join(lines)
+    path = _active_handoff_path(root, task_id)
+    if not path.exists() and not path.is_symlink():
+        return ""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(
+            f"TPM assistance handoff for task {task_id!r} is not a regular file: {path}"
+        )
+    try:
+        data = json.loads(path.read_text(errors="replace"))
+    except ValueError as exc:
+        raise ValueError(
+            f"TPM assistance handoff for task {task_id!r} is unreadable JSON: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"TPM assistance handoff for task {task_id!r} must be a JSON object")
+    if data.get("verified") is True:
+        return ""
+
+    errors: list[str] = []
+
+    # 1. Exact active assignment binding checks.
+    if str(data.get("task_id") or "") != task_id:
+        errors.append(
+            f"mismatched task_id: active task is {task_id!r}, handoff targets {data.get('task_id')!r}"
+        )
+    handoff_file = str(data.get("file") or "")
+    target_file = file or handoff_file
+    if file and handoff_file != file:
+        errors.append(
+            f"mismatched file: active task targets {file!r}, handoff targets {handoff_file!r}"
+        )
+    elif not handoff_file:
+        errors.append("TPM assistance handoff is missing target file")
+
+    cur_spec = _parse_spec_int(spec_version)
+    if cur_spec is None:
+        cur_spec = _current_frozen_spec_version(root)
+    handoff_spec = _parse_spec_int(data.get("spec_version"))
+    if handoff_spec is None:
+        errors.append(
+            f"TPM assistance handoff for task {task_id!r} is missing a valid positive spec_version"
+        )
+    elif cur_spec is not None and handoff_spec != cur_spec:
+        errors.append(
+            f"stale TPM assistance for task {task_id!r}: handoff is bound to spec v{handoff_spec}, "
+            f"but active spec is v{cur_spec}; rebind and revalidate assistance for v{cur_spec} after refreeze"
+        )
+
+    handoff_fp = str(data.get("assignment_fingerprint") or "").strip()
+    if assignment_fingerprint:
+        if handoff_fp != assignment_fingerprint:
+            errors.append(
+                f"stale or mismatched assignment_fingerprint for task {task_id!r}: "
+                f"active assignment is {assignment_fingerprint!r}, handoff is bound to {handoff_fp!r}"
+            )
+    elif not handoff_fp:
+        errors.append(f"TPM assistance handoff for task {task_id!r} is missing assignment_fingerprint")
+
+    # 2. Verify originating escalation identity and metadata.
+    errors.extend(_verify_handoff_origin(root, data))
+
+    # 3. Consolidated authorship & live D-319 revalidation over the complete rendered block.
+    rendered = render_tpm_assistance_block(data)
+    if source_text is None:
+        if target_file and (root / target_file).is_file():
+            src = (root / target_file).read_text(errors="replace")
+        else:
+            src = ""
+    else:
+        src = source_text
+    errors.extend(
+        enforce_tpm_assistance_boundary(
+            root,
+            data,
+            target_file=target_file,
+            source_text=src,
+            rendered_text=rendered,
+        )
+    )
+
+    if errors:
+        raise ValueError(
+            f"TPM assistance delivery blocked (fail-closed) for task {task_id!r}: "
+            + "; ".join(errors)
+        )
+    return rendered
 
 
 def record_tpm_verification(
@@ -670,11 +923,18 @@ def record_tpm_verification(
     file: str = "",
     spec_version: int | str = 0,
     run_id: str = "",
+    assignment_fingerprint: str = "",
 ) -> dict[str, Any] | None:
     """Link subsequent task verification (`verified_pass`/`verified_fail`) to the active TPM response."""
     if status not in ("verified_pass", "verified_fail"):
         raise ValueError("status must be 'verified_pass' or 'verified_fail'")
-    handoff = active_tpm_response(root, task_id, file=file)
+    handoff = active_tpm_response(
+        root,
+        task_id,
+        file=file,
+        spec_version=spec_version or None,
+        assignment_fingerprint=assignment_fingerprint,
+    )
     if not handoff:
         return None
     esc_id = str(handoff.get("escalation_id") or "")
@@ -1033,6 +1293,7 @@ def _cli(argv: list[str] | None = None) -> int:
     ract.add_argument("--task-id", required=True)
     ract.add_argument("--file", default="")
     ract.add_argument("--spec", default=None)
+    ract.add_argument("--fingerprint", default="")
 
     rver = sub.add_parser("record-verification")
     rver.add_argument("--task-id", required=True)
@@ -1040,6 +1301,7 @@ def _cli(argv: list[str] | None = None) -> int:
     rver.add_argument("--file", default="")
     rver.add_argument("--spec", default="0")
     rver.add_argument("--run-id", default="")
+    rver.add_argument("--fingerprint", default="")
     rver.add_argument("--verification", default="")
 
     over = sub.add_parser("origin-for-verdict")
@@ -1128,7 +1390,11 @@ def _cli(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "render-active":
             text = render_active_tpm_response(
-                args.root, args.task_id, file=args.file, spec_version=args.spec
+                args.root,
+                args.task_id,
+                file=args.file,
+                spec_version=args.spec,
+                assignment_fingerprint=args.fingerprint,
             )
             if text:
                 print(text)
@@ -1142,6 +1408,7 @@ def _cli(argv: list[str] | None = None) -> int:
                 file=args.file,
                 spec_version=args.spec,
                 run_id=args.run_id,
+                assignment_fingerprint=args.fingerprint,
             )
             if ev:
                 print(ev["event_id"])

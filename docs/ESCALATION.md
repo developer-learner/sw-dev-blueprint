@@ -229,16 +229,30 @@ scripts/swbp tpm-response --app APP -- validate path/to/response.json .pipeline-
 scripts/swbp tpm-response --app APP -- apply path/to/response.json .pipeline-state/escalations/<task-id>/escalation.json
 ```
 
-Mechanical validation rejects duplicate or stale responses (including
-escalations superseded by a newer spec, missing/reassigned tasks, or already
-completed tasks), verifies that `evidence_ref` points to an existing non-empty
-file on disk, checks exact binding to `escalation_id`, `spec_version`,
-`task_id`, `file`, and `assignment_fingerprint`, requires a valid
-`failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
-`BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`), rejects
-implementation code across all `L4` text fields (`guidance`,
-`resolution_action`, `explanation`, and `why_ordinary_guidance_insufficient`),
-and rejects `L5` without a matching prior CEO D-319 approval.
+Mechanical validation enforces one consolidated authorship and binding
+boundary at both submission (`validate` / `apply`) and independently at
+delivery (`render-active` immediately before any downstream model prompt):
+
+- Rejects duplicate or stale responses (including escalations superseded by a
+  newer spec, missing/reassigned tasks, or already completed tasks) and
+  verifies that `evidence_ref` points to an existing non-empty file on disk.
+- Requires a valid `failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`,
+  `CODER_LIMITATION`, `BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`).
+- Evaluates the complete rendered TPM assistance block (and all TPM-authored
+  fields in aggregate) with the shared `finished_code.py` evaluator while
+  preserving legitimate architecture, interface contracts, behavioural
+  requirements, and existing source anchors: `L3` and `L4` must never deliver
+  supplied implementation code through any field or cross-field combination.
+- Strictly requires a valid, matching, existing CEO D-319 `supplied-code`
+  approval in `.pipeline-exceptions.jsonl` for `L5` (never self-approved),
+  revalidated live at delivery time.
+- At delivery time, independently verifies exact active `spec_version`,
+  `task_id`, `file`, originating `escalation_id`, and `assignment_fingerprint`,
+  failing closed with actionable evidence on any mismatch or invalidated
+  approval rather than silently omitting or carrying stale assistance forward.
+- Legitimate TPM specification corrections continue through `refreeze.sh`;
+  advancing the frozen spec retires prior-spec runtime handoffs so any
+  assistance needed after refreeze must be explicitly rebound and revalidated.
 
 Applying a TPM response persists a bounded active handoff under
 `.pipeline-state/tpm-responses/<task-id>.json` so downstream corrective

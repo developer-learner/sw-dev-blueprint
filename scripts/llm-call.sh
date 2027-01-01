@@ -77,7 +77,11 @@ USER_FILE="$(mktemp -t swbp-user-XXXXXX)"
 trap 'rm -f "$USER_FILE"' EXIT
 cat > "$USER_FILE"
 
-PROFILES="$HOME/.config/sw-dev-blueprint/model-profiles.toml"
+PROFILES="${SWBP_MODEL_PROFILES:-$HOME/.config/sw-dev-blueprint/model-profiles.toml}"
+if [ -n "${SWBP_MODEL_PROFILES:-}" ] && [ ! -f "$SWBP_MODEL_PROFILES" ]; then
+  echo "llm-call FAIL: SWBP_MODEL_PROFILES points to missing file: $SWBP_MODEL_PROFILES" >&2
+  exit 1
+fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SWBP_LLM_URL="$URL" SWBP_LLM_MODEL="$MODEL" SWBP_LLM_SYS="$SYS_FILE" \

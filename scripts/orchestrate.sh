@@ -1085,6 +1085,7 @@ if [ "$FROZEN_V" != "$LAST_V" ]; then
   echo "frozen spec advanced v$LAST_V -> v$FROZEN_V"
   rm -f "$STATE_DIR"/diagnosis-*.json
   rm -rf "$ESC_DIR"; mkdir -p "$ESC_DIR"   # bundles answered by this delta are consumed
+  rm -rf "$STATE_DIR/tpm-responses"        # prior-spec TPM handoffs must be rebound for the new spec
 fi
 
 # Keep the last successful baseline for the whole in-progress milestone. After
@@ -1314,7 +1315,7 @@ em_call() {
   local em_structured="${EM_STRUCTURED_OUTPUT:-}"
   if [ -z "$em_structured" ]; then
     case "$em_stage" in
-      em_diagnosis) em_structured="${SWBP_EM_STRUCTURED_OUTPUT:-auto}" ;;
+      em_diagnosis|em_plan) em_structured="${SWBP_EM_STRUCTURED_OUTPUT:-auto}" ;;
       *) em_structured="backend" ;;
     esac
   fi
@@ -1390,9 +1391,18 @@ task_attempt_brief() {
     fi
   fi
   if [ -f "${PLANE_DIR:-.}/scripts/role_failure_log.py" ]; then
-    local _tpm_handoff
-    _tpm_handoff=$(python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" render-active \
-      --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" 2>/dev/null || true)
+    local _tpm_handoff _tpm_fp _tpm_err_file _tpm_err
+    _tpm_fp=$(python3 "$PLANE_DIR/scripts/validate-plan.py" --task "$id" --field fingerprint 2>/dev/null || cat "$TASK_STATE/$id.fp" 2>/dev/null || true)
+    _tpm_err_file=$(mktemp)
+    if ! _tpm_handoff=$(python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" render-active \
+      --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" \
+      ${_tpm_fp:+--fingerprint "$_tpm_fp"} 2>"$_tpm_err_file"); then
+      _tpm_err=$(cat "$_tpm_err_file")
+      rm -f "$_tpm_err_file"
+      echo "FAIL: TPM assistance delivery blocked for $id ($file): $_tpm_err" >&2
+      return 1
+    fi
+    rm -f "$_tpm_err_file"
     if [ -n "$_tpm_handoff" ]; then
       brief="$brief
 
@@ -1474,8 +1484,9 @@ if not model:
                 model = m.group(1).strip().strip("'\"")
     except OSError:
         pass
+profiles_file = os.environ.get("SWBP_MODEL_PROFILES") or os.path.join(cfg, "model-profiles.toml")
 try:
-    with open(os.path.join(cfg, "model-profiles.toml"), "rb") as fh:
+    with open(profiles_file, "rb") as fh:
         profile = tomllib.load(fh).get(model, {})
 except (OSError, tomllib.TOMLDecodeError):
     profile = {}

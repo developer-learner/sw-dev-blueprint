@@ -478,7 +478,7 @@ def test_progressive_intervention_levels_and_closed_loop_tpm_validation(tmp_path
         ),
     }
     l4_errs = role_failure_log.validate_tpm_response(repo, bad_l4, esc_meta)
-    assert any("L4 enhanced guidance" in e for e in l4_errs)
+    assert any("L4" in e and "implementation code" in e for e in l4_errs)
 
     # Clean L4 enhanced guidance passes and records L4.
     good_l4 = {
@@ -672,13 +672,13 @@ def test_l4_rejects_code_in_resolution_action_and_explanation(tmp_path: Path) ->
         "affected_scope": "src/app.js sidebar rendering",
     }
     errs = role_failure_log.validate_tpm_response(repo, resp_bypass, meta)
-    assert any("resolution_action" in e and "implementation code" in e for e in errs), errs
+    assert any("L4" in e and "implementation code" in e for e in errs), errs
 
     resp_expl_bypass = dict(resp_bypass)
     resp_expl_bypass["resolution_action"] = "Clarify the active-item filter requirement in behavioural terms."
     resp_expl_bypass["explanation"] = "Use const visible = items.filter((item) => item.active === true); in render."
     errs_expl = role_failure_log.validate_tpm_response(repo, resp_expl_bypass, meta)
-    assert any("explanation" in e and "implementation code" in e for e in errs_expl), errs_expl
+    assert any("L4" in e and "implementation code" in e for e in errs_expl), errs_expl
 
 
 def test_rejects_duplicate_stale_and_missing_evidence_tpm_responses(tmp_path: Path) -> None:
@@ -1058,3 +1058,212 @@ def test_swbp_cli_matches_documented_tpm_response_and_role_failures_commands(tmp
     assert summary2["reclassifications_count"] == 1
     assert summary2["failures_by_origin"]["TPM_DEFECT"] == 1
     assert summary2["failures_by_origin"]["EM_LIMITATION"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Consolidated TPM assistance authorship & delivery-time binding boundary
+# ---------------------------------------------------------------------------
+
+
+def _setup_escalation(repo: Path, *, task_id: str = "T1", spec_version: int = 1, fp: str = "fp-v1") -> tuple[Path, dict]:
+    esc_dir = repo / ".pipeline-state" / "escalations" / task_id
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    bundle = esc_dir / "bundle.md"
+    bundle.write_text("# Escalation evidence\nFailing acceptance check.\n")
+    meta = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="caps-exhausted",
+        task_id=task_id,
+        spec_version=spec_version,
+        file="src/app.js",
+        assignment_fingerprint=fp,
+        evidence_ref=str(bundle.relative_to(repo)),
+        em_recovery_attempted=True,
+        em_interventions_used=1,
+    )
+    return esc_dir / "escalation.json", meta
+
+
+def test_consolidated_boundary_blocks_l3_guidance_and_l4_affected_scope_code(tmp_path: Path) -> None:
+    """Codex Findings 1 & 2: L3 guidance code and L4 affected_scope code are rejected at submission AND delivery."""
+    repo = _init_repo(tmp_path)
+    esc_meta_path, meta = _setup_escalation(repo, task_id="T1", spec_version=1, fp="fp-bound")
+
+    # Finding 1: L3 TPM correction supplying executable code through `guidance`.
+    bad_l3 = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-bound",
+        "failure_origin": "TPM_DEFECT",
+        "explanation": "Contract omitted per-chat state guard.",
+        "assistance_level": "L3",
+        "resolution_action": "Clarify per-chat isolation requirement.",
+        "guidance": "const active = state.streams.get(chatId); if (!active) { return null; }",
+    }
+    l3_errs = role_failure_log.validate_tpm_response(repo, bad_l3, meta)
+    assert any("L3" in e and "implementation code" in e for e in l3_errs), l3_errs
+
+    # Finding 2: L4 enhanced guidance supplying executable code through `affected_scope`.
+    bad_l4_scope = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-bound",
+        "failure_origin": "CODER_LIMITATION",
+        "explanation": "Coder missed stream cancellation cleanup.",
+        "assistance_level": "L4",
+        "resolution_action": "Clarify stream cancellation lifecycle.",
+        "guidance": "Ensure aborting one chat leaves other active streams untouched.",
+        "why_ordinary_guidance_insufficient": "Two retries and EM recovery left cleanup incomplete.",
+        "affected_scope": "if (stream.chatId === activeId) { controller.abort(); }",
+    }
+    l4_errs = role_failure_log.validate_tpm_response(repo, bad_l4_scope, meta)
+    assert any("L4" in e and "implementation code" in e for e in l4_errs), l4_errs
+
+    # Aggregate cross-field code smuggling (distributed property assignments across fields).
+    bad_l4_agg = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-bound",
+        "failure_origin": "CODER_LIMITATION",
+        "explanation": "state.a = 1 and state.b = 2",
+        "assistance_level": "L4",
+        "resolution_action": "state.c = 3 and state.d = 4",
+        "guidance": "state.e = 5 and state.f = 6",
+        "why_ordinary_guidance_insufficient": "Previous attempts missed state fields.",
+        "affected_scope": "src/app.js state map",
+    }
+    agg_errs = role_failure_log.validate_tpm_response(repo, bad_l4_agg, meta)
+    assert any("implementation code" in e for e in agg_errs), agg_errs
+
+    # Even if a tampered handoff file is written directly on disk bypassing submission,
+    # independent delivery-time revalidation MUST fail closed.
+    handoff_path = role_failure_log._active_handoff_path(repo, "T1")
+    handoff_path.parent.mkdir(parents=True, exist_ok=True)
+    handoff_path.write_text(
+        json.dumps(
+            {
+                **bad_l3,
+                "escalation_meta_path": str(esc_meta_path.relative_to(repo)),
+                "verified": False,
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="TPM assistance delivery blocked.*L3.*implementation code"):
+        role_failure_log.render_active_tpm_response(
+            repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-bound"
+        )
+
+
+def test_delivery_fails_closed_on_spec_v1_to_v2_and_fingerprint_mismatch(tmp_path: Path) -> None:
+    """Codex Finding 3: Active v1 TPM response must NEVER be delivered under v2 or mismatched fingerprint."""
+    repo = _init_repo(tmp_path)
+    esc_meta_path, meta = _setup_escalation(repo, task_id="T1", spec_version=1, fp="fp-v1")
+
+    valid_l3 = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-v1",
+        "failure_origin": "TPM_DEFECT",
+        "explanation": "Spec v1 omitted the empty-state contract rule for alpha.",
+        "assistance_level": "L3",
+        "resolution_action": "Clarify that alpha returns the baseline status when no items exist.",
+        "guidance": "Preserve existing anchor `function alpha() {` and keep beta unchanged.",
+        "affected_scope": "src/app.js alpha empty-state handling",
+    }
+    resp_path = tmp_path / "valid_l3.json"
+    resp_path.write_text(json.dumps(valid_l3))
+    role_failure_log.apply_tpm_response(repo, resp_path, esc_meta_path)
+
+    # Exact v1 + matching fingerprint delivers cleanly (preserving existing source anchor).
+    delivered = role_failure_log.render_active_tpm_response(
+        repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-v1"
+    )
+    assert meta["escalation_id"] in delivered
+    assert "function alpha() {" in delivered
+
+    # Requesting the same task under spec v2 MUST fail closed (never deliver v1 assistance under v2).
+    with pytest.raises(ValueError, match="stale TPM assistance.*spec v1.*active spec is v2"):
+        role_failure_log.render_active_tpm_response(
+            repo, "T1", file="src/app.js", spec_version=2, assignment_fingerprint="fp-v1"
+        )
+
+    # Mismatched assignment_fingerprint MUST fail closed.
+    with pytest.raises(ValueError, match="mismatched assignment_fingerprint"):
+        role_failure_log.render_active_tpm_response(
+            repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-v1-revised"
+        )
+
+    # CLI `render-active` returns non-zero with actionable stderr (no silent empty output).
+    cli_res = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "role_failure_log.py"),
+            "--root",
+            str(repo),
+            "render-active",
+            "--task-id",
+            "T1",
+            "--file",
+            "src/app.js",
+            "--spec",
+            "2",
+            "--fingerprint",
+            "fp-v1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_res.returncode != 0
+    assert cli_res.stdout == ""
+    assert "stale TPM assistance" in cli_res.stderr
+
+
+def test_l5_revalidates_d319_approval_at_delivery_and_fails_closed_if_invalidated(tmp_path: Path) -> None:
+    """L5 assistance passes with valid D-319 approval and fails closed at delivery if approval is revoked."""
+    repo = _init_repo(tmp_path)
+    esc_meta_path, meta = _setup_escalation(repo, task_id="T1", spec_version=1, fp="fp-l5")
+    _seed_d319_approval(repo, "src/app.js", "CEO approved supplied code for app.js")
+
+    l5_resp = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-l5",
+        "failure_origin": "CODER_LIMITATION",
+        "explanation": "Repeated coder failures after L4 guidance.",
+        "assistance_level": "L5",
+        "affected_scope": "src/app.js alpha function",
+        "why_ordinary_guidance_insufficient": "L4 behavioural guidance did not resolve the bug.",
+        "resolution_action": "Apply CEO-approved supplied code snippet.",
+        "guidance": "const result = computeSafe(x); return result;",
+        "approval_ref": "CEO approved supplied code for app.js",
+    }
+    resp_path = tmp_path / "l5.json"
+    resp_path.write_text(json.dumps(l5_resp))
+    role_failure_log.apply_tpm_response(repo, resp_path, esc_meta_path)
+
+    # Delivery succeeds while D-319 approval is valid.
+    delivered = role_failure_log.render_active_tpm_response(
+        repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-l5"
+    )
+    assert "L5" in delivered
+    assert "computeSafe" in delivered
+
+    # Revoke/invalidate D-319 approval before delivery -> delivery MUST fail closed.
+    (repo / ".pipeline-exceptions.jsonl").unlink()
+    with pytest.raises(ValueError, match="TPM assistance delivery blocked.*D-319"):
+        role_failure_log.render_active_tpm_response(
+            repo, "T1", file="src/app.js", spec_version=1, assignment_fingerprint="fp-l5"
+        )
+

@@ -1135,3 +1135,134 @@ def test_corrective_brief_id_rejects_code_smuggling():
         errs = hr.validate_corrective_plan(diag, state, SAMPLE_SOURCE)
         assert any("simple identifier" in e for e in errs), (bad_id, errs)
 
+
+def test_muse_high_reasoning_all_five_stages_via_isolated_profile(tmp_path: Path) -> None:
+    """Verify effective outgoing payloads for all 5 Muse stages via SWBP_MODEL_PROFILES and extra_body override."""
+    isolated_profile = tmp_path / "muse-high-profiles.toml"
+    isolated_profile.write_text(
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit"]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        'structured_output = "auto"\n'
+        'strip_think_tags = true\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".extra_body]\n'
+        'reasoning_effort = "none"\n'
+        'thinking_budget = 0\n'
+        'top_p = 0.95\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_routine]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_repair]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.em_diagnosis]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        'structured_output = "auto"\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.coder_corrective]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        '["Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit".stages.em_plan]\n'
+        'temperature = 0.6\n'
+        'max_output_tokens = 20480\n'
+        'enable_thinking = true\n'
+        'reasoning_effort = "high"\n'
+        'thinking_budget = 8192\n'
+        'structured_output = "auto"\n'
+    )
+
+    model_id = "Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit"
+    stub_dir = tmp_path / "stub_pkg"
+    stub_dir.mkdir()
+    req_log = tmp_path / "requests.jsonl"
+    (stub_dir / "sitecustomize.py").write_text(
+        "import io, json, os, urllib.request\n"
+        "def _fake_urlopen(req, timeout=None):\n"
+        "    with open(os.environ['SWBP_TEST_REQ_LOG'], 'a') as f:\n"
+        "        f.write(req.data.decode() + '\\n')\n"
+        "    reply = {\n"
+        "        'id': 'call-muse',\n"
+        "        'model': 'Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit',\n"
+        "        'choices': [{'finish_reason': 'stop', 'message': {'content': '{\"ok\": true}'}}],\n"
+        "        'usage': {'prompt_tokens': 100, 'completion_tokens': 200, 'total_tokens': 300, 'completion_tokens_details': {'reasoning_tokens': 120}},\n"
+        "    }\n"
+        "    class _Resp:\n"
+        "        def __init__(self, b): self._buf = io.BytesIO(b)\n"
+        "        def read(self, *a): return self._buf.read(*a)\n"
+        "        def __enter__(self): return self\n"
+        "        def __exit__(self, *a): return False\n"
+        "    return _Resp(json.dumps(reply).encode())\n"
+        "urllib.request.urlopen = _fake_urlopen\n"
+    )
+    sys_file = tmp_path / "sys.md"
+    sys_file.write_text("System prompt")
+    diag_schema = SCRIPTS / "schemas" / "hierarchy-diagnosis.schema.json"
+    plan_schema = SCRIPTS / "schemas" / "plan.schema.json"
+
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),  # no persistent model-profiles.toml in HOME
+        "PYTHONPATH": str(stub_dir),
+        "SWBP_EM_MODEL": model_id,
+        "SWBP_CODER_MODEL": model_id,
+        "SWBP_MODEL_PROFILES": str(isolated_profile),
+        "SWBP_TEST_REQ_LOG": str(req_log),
+    }
+
+    calls = [
+        ("coder", "coder_routine", None, None),
+        ("coder", "coder_repair", None, None),
+        ("em", "em_diagnosis", diag_schema, "auto"),
+        ("coder", "coder_corrective", None, None),
+        ("em", "em_plan", plan_schema, "auto"),
+    ]
+    for role, stage, schema, struct_mode in calls:
+        cmd = [str(SCRIPTS / "llm-call.sh"), role, str(sys_file), "--stage", stage]
+        if schema is not None:
+            cmd += ["--schema", str(schema), "--structured-output", struct_mode]
+        subprocess.run(cmd, input="hello", text=True, capture_output=True, env=env, check=True)
+
+    reqs = [json.loads(ln) for ln in req_log.read_text().splitlines() if ln.strip()]
+    assert len(reqs) == 5
+    for idx, (_role, stage, schema, _struct) in enumerate(calls):
+        body = reqs[idx]
+        assert body["model"] == model_id, stage
+        assert body["temperature"] == 0.6, stage
+        assert body["max_tokens"] == 20480, stage
+        assert body["enable_thinking"] is True, stage
+        assert body["reasoning_effort"] == "high", stage
+        assert body["thinking_budget"] == 8192, stage
+        assert body["top_p"] == 0.95, stage
+        if schema is not None:
+            # Prompt-based JSON generation (no backend response_format) for reasoning-enabled EM calls.
+            assert "response_format" not in body, stage
+
+    # Fail closed if SWBP_MODEL_PROFILES points to a nonexistent path.
+    bad_env = {**env, "SWBP_MODEL_PROFILES": str(tmp_path / "does-not-exist.toml")}
+    bad_res = subprocess.run(
+        [str(SCRIPTS / "llm-call.sh"), "coder", str(sys_file), "--stage", "coder_routine"],
+        input="hello",
+        text=True,
+        capture_output=True,
+        env=bad_env,
+        check=False,
+    )
+    assert bad_res.returncode != 0
+    assert "missing file" in bad_res.stderr
+
+
