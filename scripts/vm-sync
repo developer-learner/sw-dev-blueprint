@@ -322,8 +322,29 @@ printf 'base=%s\nbranch=%s\n' $(q "$BASE") $(q "$BRANCH") > meta"
     esac
     cmd=""
     for a in "$@"; do cmd="$cmd $(q "$a")"; done
+    env_prefix=""
+    if [ -n "${SWBP_MODEL_PROFILES:-}" ]; then
+      case "$SWBP_MODEL_PROFILES" in
+        vm:*)
+          vm_profiles="${SWBP_MODEL_PROFILES#vm:}"
+          env_prefix="SWBP_MODEL_PROFILES=$(q "$vm_profiles") "
+          ;;
+        *)
+          [ -f "$SWBP_MODEL_PROFILES" ] || die "SWBP_MODEL_PROFILES not found on host: $SWBP_MODEL_PROFILES"
+          vm_profiles="$(dirname "$WS")/model-profiles.toml"
+          vm_put "$SWBP_MODEL_PROFILES" "$vm_profiles"
+          env_prefix="SWBP_MODEL_PROFILES=$(q "$vm_profiles") "
+          ;;
+      esac
+    fi
+    if [ -n "${SWBP_RUN_BUDGET:-}" ]; then
+      case "$SWBP_RUN_BUDGET" in
+        ''|*[!0-9]*) die "SWBP_RUN_BUDGET must be a non-negative integer (seconds), got '$SWBP_RUN_BUDGET'" ;;
+      esac
+      env_prefix="${env_prefix}SWBP_RUN_BUDGET=$(q "$SWBP_RUN_BUDGET") "
+    fi
     rc=0
-    vm_sh "cd $(q "$WS") &&$cmd" || rc=$?
+    vm_sh "cd $(q "$WS") && ${env_prefix}${cmd# }" || rc=$?
     # D-288: a stopped build may never be landed or discarded, so its record
     # comes home as soon as the build ends.
     case " $* " in *orchestrate*) pull_telemetry "$WS" || true ;; esac
