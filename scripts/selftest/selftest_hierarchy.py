@@ -1064,3 +1064,134 @@ def test_resume_spec_bump_preserves_completed_hierarchical_task(tmp_path, monkey
     assert "Edit only src/a.py." not in reqs[0].read_text()
 
 
+def test_preflight_catches_truncated_and_eof_omitted_regions_without_false_positives(tmp_path):
+    app_root = tmp_path / "app"
+    (app_root / "src/static").mkdir(parents=True)
+    # 1. JS file where closing brace sits on the final line (line 7).
+    js_src = (
+        "export function makePanel() {\n"
+        "  let open = false;\n"
+        "  function setOpen(v) {\n"
+        "    open = v;\n"
+        "  }\n"
+        "  return { setOpen };\n"
+        "}\n"
+    )
+    (app_root / "src/static/panel.js").write_text(js_src)
+    # 2. Multi-rule CSS file for legitimate partial region test.
+    css_lines = [f".r{i} {{ color: red; }}" for i in range(1, 61)]
+    (app_root / "src/static/base.css").write_text("\n".join(css_lines) + "\n")
+
+    # Bad handoff: panel.js region stops at line 6, omitting final closing `}`.
+    bad_dir = tmp_path / "bad_handoff"
+    bad_dir.mkdir()
+    bad_inv = {
+        "packets": [
+            {
+                "file": "src/static/panel.js",
+                "chunk": "panel",
+                "regions": {"body": [1, 6]},
+                "ac": [1],
+                "changes": [
+                    {
+                        "id": "c1",
+                        "region": "body",
+                        "phase": 1,
+                        "ac": [1],
+                        "after": [],
+                        "instruction": "Update setOpen behavior.",
+                    }
+                ],
+            }
+        ]
+    }
+    (bad_dir / "inventory.json").write_text(json.dumps(bad_inv))
+    findings = h.preflight_handoff(bad_dir, app_root=app_root)
+    assert any("src/static/panel.js" in f and "body" in f for f in findings), findings
+
+    # Good handoff: panel.js covers [1, 7] and base.css edits a legitimate partial region [10, 12].
+    good_dir = tmp_path / "good_handoff"
+    good_dir.mkdir()
+    good_inv = {
+        "packets": [
+            {
+                "file": "src/static/panel.js",
+                "chunk": "panel",
+                "regions": {"body": [1, 7]},
+                "ac": [1],
+                "changes": [
+                    {
+                        "id": "c1",
+                        "region": "body",
+                        "phase": 1,
+                        "ac": [1],
+                        "after": [],
+                        "instruction": "Update setOpen behavior.",
+                    }
+                ],
+            },
+            {
+                "file": "src/static/base.css",
+                "chunk": "css",
+                "regions": {"partial_rule": [10, 12]},
+                "ac": [1],
+                "changes": [
+                    {
+                        "id": "c2",
+                        "region": "partial_rule",
+                        "phase": 1,
+                        "ac": [1],
+                        "after": [],
+                        "instruction": "Update rule 10-12.",
+                    }
+                ],
+            },
+        ]
+    }
+    (good_dir / "inventory.json").write_text(json.dumps(good_inv))
+    assert h.preflight_handoff(good_dir, app_root=app_root) == []
+
+
+def test_preflight_catches_csp_inline_styles_and_respects_permissive_csp(tmp_path):
+    strict_app = tmp_path / "strict_app"
+    (strict_app / "src").mkdir(parents=True)
+    (strict_app / "src/main.py").write_text(
+        'response.headers["Content-Security-Policy"] = (\n'
+        '    "default-src \'self\'; script-src \'self\'; style-src \'self\';"\n'
+        ')\n'
+    )
+
+    permissive_app = tmp_path / "permissive_app"
+    (permissive_app / "src").mkdir(parents=True)
+    (permissive_app / "src/main.py").write_text(
+        'response.headers["Content-Security-Policy"] = (\n'
+        '    "default-src \'self\'; style-src \'self\' \'unsafe-inline\';"\n'
+        ')\n'
+    )
+
+    handoff = tmp_path / "handoff"
+    (handoff / "tests").mkdir(parents=True)
+    (handoff / "tests/test_ui.py").write_text(
+        'def test_pull(page):\n'
+        '    page.evaluate("""() => {\n'
+        '        document.body.innerHTML = \'<div style="height: 200px">hi</div>\';\n'
+        '    }""")\n'
+    )
+    strict_findings = h.preflight_handoff(handoff, app_root=strict_app)
+    assert any("style-src" in f and "test_ui.py" in f for f in strict_findings), strict_findings
+    assert h.preflight_handoff(handoff, app_root=permissive_app) == []
+
+    # CSSOM property access and class-only innerHTML must NOT trigger CSP findings.
+    clean_handoff = tmp_path / "clean_handoff"
+    (clean_handoff / "tests").mkdir(parents=True)
+    (clean_handoff / "tests/test_ui.py").write_text(
+        'def test_pull(page):\n'
+        '    page.evaluate("""() => {\n'
+        '        document.body.innerHTML = \'<div class="tall">hi</div>\';\n'
+        '        return document.body.firstChild.style.transform;\n'
+        '    }""")\n'
+    )
+    assert h.preflight_handoff(clean_handoff, app_root=strict_app) == []
+
+
+

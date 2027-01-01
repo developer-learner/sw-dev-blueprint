@@ -985,6 +985,248 @@ def step(action, path, file, failure_path=None):
     print("final" if final else "more")
 
 
+def _strip_js_comments_and_strings(text):
+    """Lightweight masker for bracket balance checks in preflight."""
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+        elif ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+        elif ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            while i < n and text[i] != quote:
+                if text[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _bracket_balance(text):
+    cleaned = _strip_js_comments_and_strings(text)
+    return (
+        cleaned.count("{") - cleaned.count("}"),
+        cleaned.count("(") - cleaned.count(")"),
+        cleaned.count("[") - cleaned.count("]"),
+    )
+
+
+def _extract_csp_policies(app_root):
+    """Extract Content-Security-Policy header/meta directive strings from app source."""
+    root = Path(app_root)
+    scan_root = root / "src" if (root / "src").is_dir() else root
+    policies = []
+    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"}
+    for dirpath, dirnames, filenames in os.walk(scan_root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for fname in filenames:
+            if not fname.endswith((".py", ".js", ".ts", ".mjs", ".cjs", ".html", ".htm")):
+                continue
+            fpath = Path(dirpath) / fname
+            try:
+                text = fpath.read_text(errors="replace")
+            except OSError:
+                continue
+            if "Content-Security-Policy" not in text:
+                continue
+            # Match Python/JS assignments like headers["Content-Security-Policy"] = ("..." "...")
+            for m in re.finditer(
+                r"""Content-Security-Policy['"]\s*\]?\s*[:=,]\s*(?:\(([^)]+)\)|(['"])([^'"]+)\2)""",
+                text,
+                re.DOTALL,
+            ):
+                if m.group(1) is not None:
+                    literals = re.findall(r"""(['"])((?:\\.|(?!\1).)*)\1""", m.group(1))
+                    joined = "".join(val for _, val in literals)
+                    if joined:
+                        policies.append(joined)
+                elif m.group(3):
+                    policies.append(m.group(3))
+            # Match HTML <meta http-equiv="Content-Security-Policy" content="...">
+            for m in re.finditer(
+                r"""<meta[^>]+http-equiv\s*=\s*['"]Content-Security-Policy['"][^>]+content\s*=\s*(['"])([^'"]+)\1""",
+                text,
+                re.IGNORECASE,
+            ):
+                policies.append(m.group(2))
+    return policies
+
+
+def _csp_blocks_inline_styles(policies):
+    """Return the first strict directive string if app CSP forbids inline styles, else None."""
+    if not policies:
+        return None
+    strict = []
+    for raw in policies:
+        directives = {}
+        for part in raw.split(";"):
+            tokens = part.strip().split()
+            if tokens:
+                directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
+        effective_key = None
+        for key in ("style-src-attr", "style-src", "default-src"):
+            if key in directives:
+                effective_key = key
+                break
+        if effective_key is None:
+            continue
+        vals = directives[effective_key]
+        if "'unsafe-inline'" not in vals:
+            strict.append(f"{effective_key} {' '.join(vals)}".strip())
+    # Prefer reporting explicit style-src / style-src-attr over fallback default-src.
+    explicit = [d for d in strict if d.startswith("style-src")]
+    return explicit[0] if explicit else (strict[0] if strict else None)
+
+
+def _preflight_inventory_packets(handoff_dir):
+    """Load packets from inventory.json (preferred) or ERD-DELTA.md in handoff_dir."""
+    inv_path = handoff_dir / "inventory.json"
+    if inv_path.is_file():
+        raw = parse(inv_path.read_text(errors="replace"))
+        if isinstance(raw, dict) and "packets" in raw:
+            return raw.get("packets") or []
+        if isinstance(raw, list):
+            return raw
+        return []
+    delta_path = handoff_dir / "ERD-DELTA.md"
+    if delta_path.is_file():
+        frozen = load_frozen_contracts(staged_dir=handoff_dir)
+        return list(inventories(delta_path.read_text(errors="replace"), frozen=frozen))
+    return []
+
+
+def preflight_handoff(handoff_dir, app_root=None):
+    """Run lightweight local TPM handoff checks before expensive VM execution.
+
+    Returns a list of human-readable finding strings (empty list means clean).
+    """
+    handoff_dir = Path(handoff_dir)
+    app_root = Path(app_root) if app_root is not None else Path(".")
+    findings = []
+
+    # 1. Inventory region-bound and EOF-omission checks.
+    try:
+        packets = _preflight_inventory_packets(handoff_dir)
+    except ValueError as exc:
+        findings.append(f"PREFLIGHT inventory: {exc}")
+        packets = []
+
+    for pkt in packets:
+        if not isinstance(pkt, dict) or not pkt.get("file"):
+            continue
+        rel_file = pkt["file"]
+        src_path = app_root / rel_file
+        if not src_path.is_file():
+            findings.append(f"PREFLIGHT region ({rel_file}): source file not found")
+            continue
+        src_text = src_path.read_text(errors="replace")
+        src_lines = src_text.splitlines()
+        total_lines = len(src_lines)
+        regions = pkt.get("regions") or {}
+        if not isinstance(regions, dict) or not regions:
+            findings.append(f"PREFLIGHT region ({rel_file}): missing regions")
+            continue
+
+        # Validate region bounds and ordering against actual source line count.
+        ordered = []
+        for name, bounds in regions.items():
+            if (
+                not isinstance(bounds, list)
+                or len(bounds) != 2
+                or type(bounds[0]) is not int
+                or type(bounds[1]) is not int
+                or bounds[0] < 1
+                or bounds[0] > bounds[1]
+            ):
+                findings.append(
+                    f"PREFLIGHT region ({rel_file} / {name}): invalid bounds {bounds!r}"
+                )
+                continue
+            start, stop = bounds
+            if stop > total_lines:
+                findings.append(
+                    f"PREFLIGHT region ({rel_file} / {name}): end line {stop} exceeds file length {total_lines}"
+                )
+                continue
+            ordered.append((start, stop, name))
+
+        ordered.sort()
+        for prev, curr in zip(ordered, ordered[1:]):
+            if curr[0] <= prev[1]:
+                findings.append(
+                    f"PREFLIGHT region ({rel_file}): overlapping regions {prev[2]} [{prev[0]}, {prev[1]}] and {curr[2]} [{curr[0]}, {curr[1]}]"
+                )
+
+        # Detect unintended omission of final source lines without flagging
+        # legitimate partial regions.
+        if ordered:
+            last_start, last_stop, last_name = ordered[-1]
+            if last_stop < total_lines:
+                tail_lines = src_lines[last_stop:]
+                tail_text = "\n".join(tail_lines)
+                tail_stripped = tail_text.strip()
+                gap = total_lines - last_stop
+                pure_closers = bool(tail_stripped) and bool(
+                    re.fullmatch(r"[\s\}\)\];,]+", tail_stripped)
+                )
+                reg_bal = _bracket_balance("\n".join(src_lines[last_start - 1 : last_stop]))
+                tail_bal = _bracket_balance(tail_text)
+                closes_open_block = any(
+                    rb > 0 and tb < 0 for rb, tb in zip(reg_bal, tail_bal)
+                )
+                if pure_closers or (gap <= 3 and closes_open_block):
+                    findings.append(
+                        f"PREFLIGHT region ({rel_file} / {last_name}): ends at line {last_stop} of {total_lines}, "
+                        f"omitting final closing lines ({last_stop + 1}-{total_lines})"
+                    )
+
+    # 2. Browser test inline-style vs. actual app CSP check.
+    strict_directive = _csp_blocks_inline_styles(_extract_csp_policies(app_root))
+    tests_dir = handoff_dir / "tests"
+    if strict_directive and tests_dir.is_dir():
+        browser_marker = re.compile(
+            r"\b(?:page|playwright|document|innerHTML|insertAdjacentHTML|setAttribute|locator|evaluate)\b"
+        )
+        inline_attr = re.compile(r"<[A-Za-z][^>]*\sstyle\s*=\s*\\?['\"]", re.IGNORECASE)
+        set_attr_style = re.compile(r"""setAttribute\s*\(\s*\\?['"]style\\?['"]""")
+        for test_file in sorted(tests_dir.glob("*.py")):
+            try:
+                content = test_file.read_text(errors="replace")
+            except OSError:
+                continue
+            if not browser_marker.search(content):
+                continue
+            for lineno, line in enumerate(content.splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                if inline_attr.search(line) or set_attr_style.search(line):
+                    findings.append(
+                        f"PREFLIGHT csp (tests/{test_file.name}:{lineno}): inline style attribute in browser test "
+                        f"conflicts with app CSP ({strict_directive})"
+                    )
+
+    return findings
+
+
 def _parse_render_args(args):
     contracts_path = None
     positional = []
@@ -1006,6 +1248,27 @@ def _parse_render_args(args):
     return Path(positional[0]), contracts_path
 
 
+def _parse_preflight_args(args):
+    app_root = None
+    positional = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--app-root":
+            require(i + 1 < len(args), "--app-root requires a path")
+            app_root = args[i + 1]
+            i += 2
+        elif arg.startswith("--app-root="):
+            app_root = arg.split("=", 1)[1]
+            require(bool(app_root), "--app-root requires a path")
+            i += 1
+        else:
+            positional.append(arg)
+            i += 1
+    require(len(positional) == 1, "preflight expects [--app-root PATH] <handoff_dir>")
+    return Path(positional[0]), Path(app_root) if app_root is not None else Path(".")
+
+
 def main(action, *args):
     if action == "render":
         inv_path, contracts_path = _parse_render_args(args)
@@ -1015,12 +1278,19 @@ def main(action, *args):
             else load_frozen_contracts(staged_dir=inv_path.parent)
         )
         print(render(parse(inv_path.read_text()), frozen=frozen))
+    elif action == "preflight":
+        handoff_dir, app_root = _parse_preflight_args(args)
+        issues = preflight_handoff(handoff_dir, app_root=app_root)
+        if issues:
+            for issue in issues:
+                print(issue, file=sys.stderr)
+            sys.exit(1)
     elif action == "prepare":
         prepare(Path(args[0]).read_text(), parse(sys.stdin.read()), *args[1:])
     elif action in ("brief", "check", "accepted"):
         step(action, Path(args[0]), args[1], args[2] if len(args) > 2 else None)
     else:
-        raise ValueError("expected render, prepare, brief, check or accepted")
+        raise ValueError("expected render, preflight, prepare, brief, check or accepted")
 
 
 if __name__ == "__main__":
