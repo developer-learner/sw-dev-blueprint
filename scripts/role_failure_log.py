@@ -36,6 +36,20 @@ import role_exceptions
 
 SCHEMA_VERSION = 1
 LOG_REL = Path(".measurement") / "role-failures.jsonl"
+ACTIVE_TPM_DIR_REL = Path(".pipeline-state") / "tpm-responses"
+
+EM_VERDICT_TO_ORIGIN = {
+    "coder_error": "CODER_LIMITATION",
+    "brief_wrong": "EM_LIMITATION",
+    "decomposition_wrong": "EM_LIMITATION",
+    "contract_or_test_wrong": "TPM_DEFECT",
+    "transient_or_environmental": "ENVIRONMENT_FAILURE",
+}
+
+
+def origin_for_em_verdict(verdict: str) -> str:
+    """Map an EM diagnosis verdict to its failure-origin classification without defaulting to coder blame."""
+    return EM_VERDICT_TO_ORIGIN.get((verdict or "").strip(), "UNRESOLVED")
 
 FAILURE_ORIGINS = (
     "TPM_DEFECT",
@@ -381,6 +395,44 @@ def _matching_d319_approval(root: Path, file: str, approval_ref: str) -> bool:
     return False
 
 
+def _evidence_file_exists(root: Path, evidence_ref: str) -> bool:
+    ref = (evidence_ref or "").strip()
+    if not ref:
+        return False
+    path = Path(ref)
+    if not path.is_absolute():
+        path = root / path
+    try:
+        return path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _current_frozen_spec_version(root: Path) -> int | None:
+    vpath = root / "scripts" / ".approved" / "VERSION"
+    if not vpath.is_file():
+        return None
+    raw = vpath.read_text(errors="replace").strip().lstrip("vV")
+    return int(raw) if raw.isdigit() else None
+
+
+def _active_plan_task(root: Path, task_id: str) -> dict[str, Any] | None:
+    plan_path = root / "tasks" / "plan.json"
+    if not plan_path.is_file():
+        return None
+    try:
+        plan = json.loads(plan_path.read_text(errors="replace"))
+    except ValueError:
+        return None
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list):
+        return None
+    for item in tasks:
+        if isinstance(item, dict) and str(item.get("id") or "") == task_id:
+            return item
+    return {}
+
+
 def validate_tpm_response(
     root: Path,
     response: Any,
@@ -393,6 +445,51 @@ def validate_tpm_response(
     if not isinstance(response, dict):
         return ["TPM escalation response must be a JSON object"]
 
+    esc_id = str(escalation_meta.get("escalation_id") or "")
+    task_id = str(escalation_meta.get("task_id") or "")
+    target_file = str(escalation_meta.get("file") or "")
+
+    # 0. Reject duplicate responses for an already-answered escalation.
+    if escalation_meta.get("tpm_response_recorded") is True:
+        errors.append(
+            f"duplicate TPM response: escalation {esc_id!r} already has a recorded TPM response"
+        )
+    elif esc_id:
+        prior = load_events(root)
+        if any(
+            str(e.get("escalation_id") or "") == esc_id
+            and str(e.get("resolution_status") or "") == "tpm_responded"
+            for e in prior
+        ):
+            errors.append(
+                f"duplicate TPM response: escalation {esc_id!r} is already recorded in {LOG_REL}"
+            )
+
+    # 0b. Reject stale escalations superseded by a newer spec or completed/changed task.
+    exp_spec = escalation_meta.get("spec_version")
+    cur_spec = _current_frozen_spec_version(root)
+    if isinstance(exp_spec, int) and exp_spec > 0 and cur_spec is not None and cur_spec > exp_spec:
+        errors.append(
+            f"stale escalation: escalation targets spec v{exp_spec}, but active frozen spec is v{cur_spec}"
+        )
+    if task_id and task_id not in ("DRIFT", "SPEC-DEFECT"):
+        plan_task = _active_plan_task(root, task_id)
+        if plan_task is not None:
+            if not plan_task:
+                errors.append(
+                    f"stale escalation: task {task_id!r} is not present in active tasks/plan.json"
+                )
+            elif target_file and str(plan_task.get("file") or "") != target_file:
+                errors.append(
+                    f"stale escalation: task {task_id!r} targets {plan_task.get('file')!r} in active plan, "
+                    f"not {target_file!r}"
+                )
+        status_path = root / ".pipeline-state" / "tasks" / f"{task_id}.status"
+        if status_path.is_file() and status_path.read_text(errors="replace").strip() == "done":
+            errors.append(
+                f"stale escalation: task {task_id!r} is already marked done in .pipeline-state/tasks/"
+            )
+
     # 1. Exact binding to originating escalation (rejects stale or unrelated responses).
     for field in ("escalation_id", "task_id", "file", "assignment_fingerprint"):
         expected = str(escalation_meta.get(field) or "")
@@ -401,7 +498,6 @@ def validate_tpm_response(
             errors.append(
                 f"stale or mismatched {field}: expected {expected!r}, got {got!r}"
             )
-    exp_spec = escalation_meta.get("spec_version")
     got_spec = response.get("spec_version")
     if exp_spec and got_spec != exp_spec:
         errors.append(
@@ -434,9 +530,14 @@ def validate_tpm_response(
     if not isinstance(action, str) or not action.strip():
         errors.append("resolution_action must be a non-empty string")
 
-    # 4. Controlled implementation assistance gates for L4 and L5.
+    # 4. Downstream evidence file check and controlled implementation assistance gates.
+    evidence_ref = str(escalation_meta.get("evidence_ref") or "").strip()
+    if evidence_ref and not _evidence_file_exists(root, evidence_ref):
+        errors.append(
+            f"escalation evidence_ref does not exist or is empty on disk: {evidence_ref!r}"
+        )
     if level in ("L4", "L5"):
-        if not escalation_meta.get("evidence_ref"):
+        if not evidence_ref:
             errors.append(f"{level} requires recorded downstream failure evidence in escalation metadata")
         em_attempted = bool(escalation_meta.get("em_recovery_attempted"))
         bypass_reason = response.get("em_recovery_bypass_reason")
@@ -453,24 +554,36 @@ def validate_tpm_response(
         if not isinstance(affected_scope, str) or not affected_scope.strip():
             errors.append(f"{level} requires non-empty affected_scope")
 
-    guidance_text = str(response.get("guidance") or response.get("resolution_action") or "")
     if level == "L4":
-        # L4 is enhanced engineering guidance — must NOT supply implementation code.
-        why_code = finished_code.finding(guidance_text, source_text)
-        if why_code:
-            errors.append(
-                f"L4 enhanced guidance must not supply implementation code ({why_code}); "
-                "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
+        # L4 is enhanced engineering guidance — inspect EVERY free-text field so
+        # implementation code cannot bypass validation through resolution_action or explanation.
+        l4_fields = [
+            (name, str(response.get(name) or ""))
+            for name in (
+                "guidance",
+                "resolution_action",
+                "explanation",
+                "why_ordinary_guidance_insufficient",
             )
-        for sev, _cat, msg in finished_code.hierarchical_findings(
-            [("change L4", guidance_text)], known=source_text
-        ):
-            if sev == "reject":
+            if isinstance(response.get(name), str) and str(response.get(name)).strip()
+        ]
+        for field_name, field_text in l4_fields:
+            why_code = finished_code.finding(field_text, source_text)
+            if why_code:
                 errors.append(
-                    f"L4 enhanced guidance contains implementation code ({msg}); "
+                    f"L4 enhanced guidance field {field_name!r} must not supply implementation code ({why_code}); "
                     "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
                 )
-                break
+                continue
+            for sev, _cat, msg in finished_code.hierarchical_findings(
+                [(f"change L4 {field_name}", field_text)], known=source_text
+            ):
+                if sev == "reject":
+                    errors.append(
+                        f"L4 enhanced guidance field {field_name!r} contains implementation code ({msg}); "
+                        "use L5 with prior D-319 CEO approval if supplied code is genuinely required"
+                    )
+                    break
 
     if level == "L5":
         # L5 supplied implementation code strictly requires prior D-319 CEO approval
@@ -478,14 +591,140 @@ def validate_tpm_response(
         if response.get("self_approved") is True:
             errors.append("L5 supplied-code assistance cannot be self-approved; CEO D-319 approval is required")
         approval_ref = str(response.get("approval_ref") or "")
-        target_file = str(escalation_meta.get("file") or response.get("file") or "")
-        if not _matching_d319_approval(root, target_file, approval_ref):
+        file_for_d319 = str(escalation_meta.get("file") or response.get("file") or "")
+        if not _matching_d319_approval(root, file_for_d319, approval_ref):
             errors.append(
-                f"L5 supplied-code assistance for {target_file!r} requires a prior CEO D-319 "
+                f"L5 supplied-code assistance for {file_for_d319!r} requires a prior CEO D-319 "
                 "`supplied-code` approval in .pipeline-exceptions.jsonl matching approval_ref"
             )
 
     return errors
+
+
+def _active_handoff_path(root: Path, task_id: str) -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in task_id.strip())
+    return root / ACTIVE_TPM_DIR_REL / f"{safe}.json"
+
+
+def active_tpm_response(
+    root: Path,
+    task_id: str,
+    *,
+    file: str = "",
+    spec_version: int | str | None = None,
+) -> dict[str, Any] | None:
+    """Return the active unverified TPM response handoff for `task_id`, if any."""
+    if not task_id:
+        return None
+    path = _active_handoff_path(root, task_id)
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text(errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("verified") is True:
+        return None
+    if file and data.get("file") and str(data.get("file")) != file:
+        return None
+    if spec_version is not None:
+        raw = str(spec_version).lstrip("vV")
+        cur_spec = int(raw) if raw.isdigit() else 0
+        handoff_spec = int(data.get("spec_version") or 0)
+        if cur_spec and handoff_spec and cur_spec < handoff_spec:
+            return None
+    return data
+
+
+def render_active_tpm_response(
+    root: Path,
+    task_id: str,
+    *,
+    file: str = "",
+    spec_version: int | str | None = None,
+) -> str:
+    """Render a bounded prompt block delivering an active TPM response to downstream execution."""
+    handoff = active_tpm_response(root, task_id, file=file, spec_version=spec_version)
+    if not handoff:
+        return ""
+    lines = [
+        f"### TPM escalation response ({handoff.get('assistance_level', '')}, {handoff.get('escalation_id', '')})",
+        f"- Failure origin: `{handoff.get('failure_origin', 'UNRESOLVED')}`",
+        f"- Resolution action: {handoff.get('resolution_action', '')}",
+    ]
+    if handoff.get("affected_scope"):
+        lines.append(f"- Affected scope: {handoff['affected_scope']}")
+    if handoff.get("guidance"):
+        lines.append(f"- Guidance: {handoff['guidance']}")
+    if handoff.get("explanation"):
+        lines.append(f"- Root cause summary: {handoff['explanation']}")
+    return "\n".join(lines)
+
+
+def record_tpm_verification(
+    root: Path,
+    *,
+    task_id: str,
+    status: str,
+    verification_result: str = "",
+    file: str = "",
+    spec_version: int | str = 0,
+    run_id: str = "",
+) -> dict[str, Any] | None:
+    """Link subsequent task verification (`verified_pass`/`verified_fail`) to the active TPM response."""
+    if status not in ("verified_pass", "verified_fail"):
+        raise ValueError("status must be 'verified_pass' or 'verified_fail'")
+    handoff = active_tpm_response(root, task_id, file=file)
+    if not handoff:
+        return None
+    esc_id = str(handoff.get("escalation_id") or "")
+    resp_event_id = str(handoff.get("tpm_response_event_id") or "")
+    spec_val = spec_version or handoff.get("spec_version") or 0
+    ev = record_event(
+        root,
+        spec_version=spec_val,
+        run_id=run_id or str(handoff.get("run_id") or ""),
+        task_id=task_id,
+        file=file or str(handoff.get("file") or ""),
+        assignment_ref=esc_id,
+        assignment_fingerprint=str(handoff.get("assignment_fingerprint") or ""),
+        evidence_ref=str(handoff.get("evidence_ref") or ""),
+        diagnosing_role="pipeline",
+        failure_origin=str(handoff.get("failure_origin") or "UNRESOLVED"),
+        explanation=f"Verification after TPM {handoff.get('assistance_level', '')} response ({esc_id}): {status}",
+        tpm_intervention={
+            "escalation_id": esc_id,
+            "tpm_response_event_id": resp_event_id,
+            "verification_status": status,
+        },
+        assistance_level=str(handoff.get("assistance_level") or "L3"),
+        approval_ref=str(handoff.get("approval_ref") or ""),
+        verification_result=verification_result or status,
+        resolution_status=status,
+        escalation_id=esc_id,
+    )
+    updated = dict(handoff)
+    updated["last_verification_status"] = status
+    updated["last_verification_event_id"] = ev["event_id"]
+    if status == "verified_pass":
+        updated["verified"] = True
+    _atomic_write_json(_active_handoff_path(root, task_id), updated)
+
+    esc_meta_path_str = str(handoff.get("escalation_meta_path") or "")
+    if esc_meta_path_str:
+        esc_meta_path = Path(esc_meta_path_str)
+        if not esc_meta_path.is_absolute():
+            esc_meta_path = root / esc_meta_path
+        if esc_meta_path.is_file():
+            try:
+                meta = json.loads(esc_meta_path.read_text(errors="replace"))
+                if isinstance(meta, dict) and str(meta.get("escalation_id") or "") == esc_id:
+                    meta["verification_status"] = status
+                    meta["verification_event_id"] = ev["event_id"]
+                    _atomic_write_json(esc_meta_path, meta)
+            except (OSError, ValueError):
+                pass
+    return ev
 
 
 def apply_tpm_response(
@@ -542,6 +781,36 @@ def apply_tpm_response(
     updated_meta["tpm_assistance_level"] = event["assistance_level"]
     updated_meta["tpm_failure_origin"] = event["failure_origin"]
     _atomic_write_json(escalation_meta_path, updated_meta)
+
+    task_id = str(escalation_meta.get("task_id") or "")
+    if task_id:
+        try:
+            rel_meta = str(escalation_meta_path.resolve().relative_to(root.resolve()))
+        except ValueError:
+            rel_meta = str(escalation_meta_path)
+        handoff = {
+            "schema_version": SCHEMA_VERSION,
+            "escalation_id": str(escalation_meta.get("escalation_id") or ""),
+            "tpm_response_event_id": event["event_id"],
+            "escalation_meta_path": rel_meta,
+            "spec_version": escalation_meta.get("spec_version") or 0,
+            "run_id": str(escalation_meta.get("run_id") or ""),
+            "task_id": task_id,
+            "file": target_file,
+            "assignment_fingerprint": str(escalation_meta.get("assignment_fingerprint") or ""),
+            "evidence_ref": str(escalation_meta.get("evidence_ref") or ""),
+            "assistance_level": event["assistance_level"],
+            "failure_origin": event["failure_origin"],
+            "resolution_action": str(response.get("resolution_action") or "")[:600],
+            "guidance": str(response.get("guidance") or "")[:1500],
+            "affected_scope": str(response.get("affected_scope") or "")[:300],
+            "explanation": str(response.get("explanation") or "")[:600],
+            "approval_ref": str(response.get("approval_ref") or "")[:240],
+            "applied_at": _utc_now(),
+            "verified": False,
+        }
+        _atomic_write_json(_active_handoff_path(root, task_id), handoff)
+
     return event
 
 
@@ -566,6 +835,9 @@ def summarize_role_failures(
                 "l4_enhanced_guidance": 0,
                 "l5_supplied_code": 0,
                 "compensating_total": 0,
+                "verified_pass": 0,
+                "verified_fail": 0,
+                "pending_verification": 0,
             },
             "failures_by_origin": {k: 0 for k in FAILURE_ORIGINS},
             "reclassifications_count": 0,
@@ -588,6 +860,7 @@ def summarize_role_failures(
     em_recovered = 0
     em_failed = 0
     l3 = l4 = l5 = 0
+    tpm_verif_by_esc: dict[str, str] = {}
     by_origin = {k: 0 for k in FAILURE_ORIGINS}
     candidates: list[dict[str, Any]] = []
     seen_candidates: set[tuple[str, str, str]] = set()
@@ -597,15 +870,24 @@ def summarize_role_failures(
         lvl = str(ev.get("assistance_level") or "L0")
         status = str(ev.get("resolution_status") or "")
         origin = str(ev.get("failure_origin") or "UNRESOLVED")
+        tpm = ev.get("tpm_intervention") or {}
+        is_linked_tpm_verif = (
+            isinstance(tpm, dict)
+            and bool(tpm.get("tpm_response_event_id"))
+            and status in ("verified_pass", "verified_fail")
+        )
 
-        # Count origin only for non-superseded failure/diagnosis events (skip pure L0 pass rows).
+        # Count origin only for non-superseded failure/diagnosis events (skip pure L0 pass
+        # rows and linked TPM verification rows whose origin was already counted at response time).
         is_failure_record = (
-            lvl != "L0"
-            or status in ("open", "escalated_to_tpm", "verified_fail", "reclassified")
-            or origin != "UNRESOLVED"
+            not is_linked_tpm_verif
+            and (
+                lvl != "L0"
+                or status in ("open", "escalated_to_tpm", "verified_fail", "reclassified")
+                or origin != "UNRESOLVED"
+            )
         )
         if is_failure_record and eid not in superseded_ids and origin in by_origin:
-            # Avoid double-counting a pure verification pass event whose origin is UNRESOLVED.
             if not (status == "verified_pass" and origin == "UNRESOLVED"):
                 by_origin[origin] += 1
 
@@ -625,6 +907,7 @@ def summarize_role_failures(
             elif em.get("outcome") in ("failed", "escalated_to_tpm", "invalid_diagnosis"):
                 em_failed += 1
 
+        esc_id = str(ev.get("escalation_id") or (tpm.get("escalation_id") if isinstance(tpm, dict) else "") or "")
         if ev.get("diagnosing_role") == "tpm" and status == "tpm_responded":
             if lvl == "L3":
                 l3 += 1
@@ -632,6 +915,10 @@ def summarize_role_failures(
                 l4 += 1
             elif lvl == "L5":
                 l5 += 1
+            if esc_id:
+                tpm_verif_by_esc.setdefault(esc_id, "pending")
+        elif is_linked_tpm_verif and esc_id:
+            tpm_verif_by_esc[esc_id] = status
 
         cand_text = str(ev.get("revision_candidate") or "").strip()
         if cand_text and eid not in superseded_ids:
@@ -650,6 +937,9 @@ def summarize_role_failures(
                 )
 
     tpm_total = l3 + l4 + l5
+    tpm_v_pass = sum(1 for v in tpm_verif_by_esc.values() if v == "verified_pass")
+    tpm_v_fail = sum(1 for v in tpm_verif_by_esc.values() if v == "verified_fail")
+    tpm_v_pending = max(0, tpm_total - tpm_v_pass - tpm_v_fail)
     return {
         "events_count": len(events),
         "highest_intervention_level": hi_level,
@@ -671,6 +961,9 @@ def summarize_role_failures(
             "l4_enhanced_guidance": l4,
             "l5_supplied_code": l5,
             "compensating_total": l4 + l5,
+            "verified_pass": tpm_v_pass,
+            "verified_fail": tpm_v_fail,
+            "pending_verification": tpm_v_pending,
         },
         "failures_by_origin": by_origin,
         "reclassifications_count": reclassifications,
@@ -735,6 +1028,22 @@ def _cli(argv: list[str] | None = None) -> int:
     aresp = sub.add_parser("apply-tpm-response")
     aresp.add_argument("response", type=Path)
     aresp.add_argument("escalation_meta", type=Path)
+
+    ract = sub.add_parser("render-active")
+    ract.add_argument("--task-id", required=True)
+    ract.add_argument("--file", default="")
+    ract.add_argument("--spec", default=None)
+
+    rver = sub.add_parser("record-verification")
+    rver.add_argument("--task-id", required=True)
+    rver.add_argument("--status", required=True, choices=("verified_pass", "verified_fail"))
+    rver.add_argument("--file", default="")
+    rver.add_argument("--spec", default="0")
+    rver.add_argument("--run-id", default="")
+    rver.add_argument("--verification", default="")
+
+    over = sub.add_parser("origin-for-verdict")
+    over.add_argument("verdict")
 
     summ = sub.add_parser("summary")
     summ.add_argument("--spec", type=int, default=None)
@@ -816,6 +1125,29 @@ def _cli(argv: list[str] | None = None) -> int:
         if args.cmd == "apply-tpm-response":
             ev = apply_tpm_response(args.root, args.response, args.escalation_meta)
             print(json.dumps({"event_id": ev["event_id"], "assistance_level": ev["assistance_level"], "failure_origin": ev["failure_origin"]}))
+            return 0
+        if args.cmd == "render-active":
+            text = render_active_tpm_response(
+                args.root, args.task_id, file=args.file, spec_version=args.spec
+            )
+            if text:
+                print(text)
+            return 0
+        if args.cmd == "record-verification":
+            ev = record_tpm_verification(
+                args.root,
+                task_id=args.task_id,
+                status=args.status,
+                verification_result=args.verification,
+                file=args.file,
+                spec_version=args.spec,
+                run_id=args.run_id,
+            )
+            if ev:
+                print(ev["event_id"])
+            return 0
+        if args.cmd == "origin-for-verdict":
+            print(origin_for_em_verdict(args.verdict))
             return 0
         if args.cmd == "summary":
             print(json.dumps(summarize_role_failures(args.root, spec=args.spec, after=args.after), indent=2))

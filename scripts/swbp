@@ -22,8 +22,8 @@ die() { echo "swbp: $*" >&2; exit 1; }
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
   echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence report tpm-response role-failures" >&2
-  echo "       tpm-response -- <response.json> <escalation.json>  (validate and record an external TPM escalation response)" >&2
-  echo "       role-failures [-- --spec N]                    (summarize durable role-failure and intervention log)" >&2
+  echo "       tpm-response -- [validate|apply] <response.json> <escalation.json>  (validate or record an external TPM escalation response)" >&2
+  echo "       role-failures [-- [summary|reclassify|record] ...]  (inspect or append to durable role-failure and intervention log)" >&2
   echo "       bump-release [--dry-run] [--to V] [--json]  (deterministic automated release numbering, 0 LLM calls)" >&2
   echo "       release-check [--require-origin-main] [--deploy-dir DIR] [--json]  (shared fail-closed release eligibility gate)" >&2
   echo "       approve-release --approved-by NAME --words TEXT [--json] (HMAC-signed commit-bound CEO release authorization)" >&2
@@ -72,12 +72,20 @@ top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null || true)"
 
 # D-258: hold this worktree's writer lock through exec, including cancellation.
 # The durable lock is the refreeze commit, then the runtime checkpoint.
+_needs_writer_lock=0
 case "$CMD" in
-  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report|tpm-response|bump-release|deploy)
-    exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
-    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
-      || die "another milestone command is active in this worktree" ;;
+  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report|bump-release|deploy)
+    _needs_writer_lock=1 ;;
+  tpm-response)
+    [ "${1:-}" = validate ] || _needs_writer_lock=1 ;;
+  role-failures)
+    case "${1:-}" in reclassify|record) _needs_writer_lock=1 ;; esac ;;
 esac
+if [ "$_needs_writer_lock" = 1 ]; then
+  exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+    || die "another milestone command is active in this worktree"
+fi
 selection=$(python3 "$BUILDER/scripts/milestone_plane.py" "$APP" "$CMD" "$REF" "$@") || exit 1
 if [ "$CMD" = cancel ]; then echo "milestone cancelled; committed work retained"; exit 0; fi
 SHA=${selection%% *}
@@ -177,8 +185,26 @@ if [ "$CMD" = readiness ]; then
 fi
 if [ "$CMD" = role-failures ]; then
   cd "$APP"
+  export SWBP_PLANE_SHA="$SHA"
+  case "${1:-}" in
+    summary)
+      shift
+      export GIT_OPTIONAL_LOCKS=0
+      exec python3 "$SCRIPT" --root "$APP" summary "$@" ;;
+    reclassify|record)
+      exec python3 "$SCRIPT" --root "$APP" "$@" ;;
+    ""|--*)
+      export GIT_OPTIONAL_LOCKS=0
+      exec python3 "$SCRIPT" --root "$APP" summary "$@" ;;
+    *)
+      die "role-failures subcommand must be summary, reclassify, or record (got '$1')" ;;
+  esac
+fi
+if [ "$CMD" = tpm-response ] && [ "${1:-}" = validate ]; then
+  shift
+  cd "$APP"
   export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
-  exec python3 "$SCRIPT" --root "$APP" summary "$@"
+  exec python3 "$SCRIPT" --root "$APP" validate-tpm-response "$@"
 fi
 if [ "$CMD" = iphone-check ] || [ "$CMD" = release-check ]; then
   cd "$APP"
@@ -259,7 +285,11 @@ case "$CMD" in
   guard|adherence|deploy)
     exec python3 "$SCRIPT" "$@" ;;
   tpm-response)
-    exec python3 "$SCRIPT" --root "$APP" apply-tpm-response "$@" ;;
+    case "${1:-}" in
+      apply) shift; exec python3 "$SCRIPT" --root "$APP" apply-tpm-response "$@" ;;
+      validate) shift; exec python3 "$SCRIPT" --root "$APP" validate-tpm-response "$@" ;;
+      *) exec python3 "$SCRIPT" --root "$APP" apply-tpm-response "$@" ;;
+    esac ;;
   bump-release)
     exec python3 "$SCRIPT" --root "$APP" bump "$@" ;;
   approve-release)

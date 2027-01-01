@@ -4,6 +4,7 @@ role accountability, closed-loop TPM escalation, and durable role-failure metric
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import sys
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+ROOT = SCRIPTS.parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
@@ -416,6 +418,8 @@ def test_progressive_intervention_levels_and_closed_loop_tpm_validation(tmp_path
         resolution_status="escalated_to_tpm",
     )
     esc_dir = repo / ".pipeline-state" / "escalations" / "T2"
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    (esc_dir / "bundle.md").write_text("# Escalation evidence\nFailing test output.\n")
     esc_meta = role_failure_log.write_escalation_metadata(
         repo,
         esc_dir,
@@ -492,13 +496,26 @@ def test_progressive_intervention_levels_and_closed_loop_tpm_validation(tmp_path
     updated_meta = json.loads((esc_dir / "escalation.json").read_text())
     assert updated_meta["tpm_response_recorded"] is True
 
-    # L5 without prior D-319 CEO approval is rejected; self_approved is rejected.
+    # Subsequent escalation after L4 failure: L5 without prior D-319 CEO approval or with self_approved is rejected.
+    esc_meta_l5 = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="caps-exhausted-post-l4",
+        task_id="T2",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-abc123-l5",
+        evidence_ref=".pipeline-state/escalations/T2/bundle.md",
+        em_verdict="coder_error",
+        em_recovery_attempted=True,
+        em_interventions_used=2,
+    )
     l5_base = {
-        "escalation_id": esc_meta["escalation_id"],
+        "escalation_id": esc_meta_l5["escalation_id"],
         "spec_version": 1,
         "task_id": "T2",
         "file": "src/app.js",
-        "assignment_fingerprint": "fp-abc123",
+        "assignment_fingerprint": "fp-abc123-l5",
         "failure_origin": "CODER_LIMITATION",
         "explanation": "Coder failed after L4 guidance.",
         "assistance_level": "L5",
@@ -507,17 +524,17 @@ def test_progressive_intervention_levels_and_closed_loop_tpm_validation(tmp_path
         "resolution_action": "Supply approved code under D-319.",
         "approval_ref": "CEO approved supplied code for app.js",
     }
-    assert any("D-319" in e for e in role_failure_log.validate_tpm_response(repo, l5_base, esc_meta))
+    assert any("D-319" in e for e in role_failure_log.validate_tpm_response(repo, l5_base, esc_meta_l5))
     assert any(
         "self-approved" in e
         for e in role_failure_log.validate_tpm_response(
-            repo, {**l5_base, "self_approved": True}, esc_meta
+            repo, {**l5_base, "self_approved": True}, esc_meta_l5
         )
     )
 
     # Seed prior CEO D-319 approval -> L5 passes!
     _seed_d319_approval(repo, "src/app.js", "CEO approved supplied code for app.js")
-    assert role_failure_log.validate_tpm_response(repo, l5_base, esc_meta) == []
+    assert role_failure_log.validate_tpm_response(repo, l5_base, esc_meta_l5) == []
 
     # Append-only reclassification preserves original history without mutating it.
     before_lines = (repo / role_failure_log.LOG_REL).read_text().splitlines()
@@ -619,3 +636,425 @@ def test_metrics_report_preserves_highest_intervention_after_teardown_and_flat_c
         "retry_runs", "human_edits", "post_success_fixes", "legacy_regressions",
         "coded_independent", "coded_guided", "coded_supplied",
     ]
+
+
+def test_l4_rejects_code_in_resolution_action_and_explanation(tmp_path: Path) -> None:
+    """Finding 2: L4 authorship check must inspect resolution_action and explanation even when guidance is clean."""
+    repo = _init_repo(tmp_path)
+    esc_dir = repo / ".pipeline-state" / "escalations" / "T1"
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    bundle = esc_dir / "bundle.md"
+    bundle.write_text("# Escalation bundle\nfailing test details\n")
+    meta = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-l4-bypass",
+        evidence_ref=str(bundle.relative_to(repo)),
+        em_recovery_attempted=True,
+    )
+
+    resp_bypass = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-l4-bypass",
+        "failure_origin": "CODER_LIMITATION",
+        "explanation": "Coder missed active-item filtering before rendering the sidebar list.",
+        "assistance_level": "L4",
+        "guidance": "Filter out inactive entries before updating the sidebar DOM list.",
+        "resolution_action": "Apply const visible = items.filter((item) => item.active === true); before render.",
+        "why_ordinary_guidance_insufficient": "Two coder retries and one EM corrective brief failed.",
+        "affected_scope": "src/app.js sidebar rendering",
+    }
+    errs = role_failure_log.validate_tpm_response(repo, resp_bypass, meta)
+    assert any("resolution_action" in e and "implementation code" in e for e in errs), errs
+
+    resp_expl_bypass = dict(resp_bypass)
+    resp_expl_bypass["resolution_action"] = "Clarify the active-item filter requirement in behavioural terms."
+    resp_expl_bypass["explanation"] = "Use const visible = items.filter((item) => item.active === true); in render."
+    errs_expl = role_failure_log.validate_tpm_response(repo, resp_expl_bypass, meta)
+    assert any("explanation" in e and "implementation code" in e for e in errs_expl), errs_expl
+
+
+def test_rejects_duplicate_stale_and_missing_evidence_tpm_responses(tmp_path: Path) -> None:
+    """Finding 3: Reject duplicate submissions, nonexistent evidence_ref, and stale escalations."""
+    repo = _init_repo(tmp_path)
+    (repo / "scripts" / ".approved").mkdir(parents=True, exist_ok=True)
+    (repo / "scripts" / ".approved" / "VERSION").write_text("1\n")
+    (repo / "tasks").mkdir(parents=True, exist_ok=True)
+    (repo / "tasks" / "plan.json").write_text(
+        json.dumps({"tasks": [{"id": "T1", "file": "src/app.js"}]})
+    )
+    esc_dir = repo / ".pipeline-state" / "escalations" / "T1"
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    esc_meta_path = esc_dir / "escalation.json"
+
+    # 1. Nonexistent evidence_ref is rejected.
+    meta_missing_ev = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-dup",
+        evidence_ref=".pipeline-state/escalations/T1/does-not-exist.md",
+        em_recovery_attempted=True,
+    )
+    base_resp = {
+        "escalation_id": meta_missing_ev["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-dup",
+        "failure_origin": "CODER_LIMITATION",
+        "explanation": "Coder omitted state synchronization on reset.",
+        "assistance_level": "L4",
+        "guidance": "Reset both list and selection state together when the reset action runs.",
+        "resolution_action": "Deliver enhanced behavioural guidance for reset state handling.",
+        "why_ordinary_guidance_insufficient": "Prior EM corrective brief did not resolve the reset bug.",
+        "affected_scope": "src/app.js reset handler",
+    }
+    errs_missing = role_failure_log.validate_tpm_response(repo, base_resp, meta_missing_ev)
+    assert any("evidence_ref does not exist" in e for e in errs_missing), errs_missing
+
+    # Create real evidence file and apply once — succeeds.
+    bundle = esc_dir / "bundle.md"
+    bundle.write_text("# Escalation evidence\nReset test failed.\n")
+    meta = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-dup",
+        evidence_ref=str(bundle.relative_to(repo)),
+        em_recovery_attempted=True,
+    )
+    base_resp["escalation_id"] = meta["escalation_id"]
+    resp_path = tmp_path / "resp.json"
+    resp_path.write_text(json.dumps(base_resp))
+    first_ev = role_failure_log.apply_tpm_response(repo, resp_path, esc_meta_path)
+    assert first_ev["resolution_status"] == "tpm_responded"
+
+    # 2. Duplicate submission against updated escalation.json fails.
+    with pytest.raises(ValueError, match="duplicate TPM response"):
+        role_failure_log.apply_tpm_response(repo, resp_path, esc_meta_path)
+
+    # 2b. Duplicate submission against a stale copy with tpm_response_recorded=False ALSO fails.
+    stale_copy = tmp_path / "stale_escalation.json"
+    stale_copy.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="duplicate TPM response"):
+        role_failure_log.apply_tpm_response(repo, resp_path, stale_copy)
+
+    # 3. Stale escalation when spec version advanced or task already marked done.
+    meta2 = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-stale",
+        evidence_ref=str(bundle.relative_to(repo)),
+        em_recovery_attempted=True,
+    )
+    resp2 = dict(base_resp, escalation_id=meta2["escalation_id"], assignment_fingerprint="fp-stale")
+    (repo / "scripts" / ".approved" / "VERSION").write_text("2\n")
+    errs_spec = role_failure_log.validate_tpm_response(repo, resp2, meta2)
+    assert any("stale escalation" in e and "v2" in e for e in errs_spec), errs_spec
+
+    (repo / "scripts" / ".approved" / "VERSION").write_text("1\n")
+    (repo / ".pipeline-state" / "tasks").mkdir(parents=True, exist_ok=True)
+    (repo / ".pipeline-state" / "tasks" / "T1.status").write_text("done\n")
+    errs_done = role_failure_log.validate_tpm_response(repo, resp2, meta2)
+    assert any("already marked done" in e for e in errs_done), errs_done
+
+
+def test_tpm_response_delivery_and_verification_linkage(tmp_path: Path) -> None:
+    """Finding 1: Applied TPM response is delivered to downstream execution and linked to verified_pass/fail."""
+    repo = _init_repo(tmp_path)
+    esc_dir = repo / ".pipeline-state" / "escalations" / "T1"
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    bundle = esc_dir / "bundle.md"
+    bundle.write_text("# Escalation evidence\nMissing state sync.\n")
+    meta = role_failure_log.write_escalation_metadata(
+        repo,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-loop",
+        evidence_ref=str(bundle.relative_to(repo)),
+        em_recovery_attempted=True,
+    )
+    resp = {
+        "escalation_id": meta["escalation_id"],
+        "spec_version": 1,
+        "task_id": "T1",
+        "file": "src/app.js",
+        "assignment_fingerprint": "fp-loop",
+        "failure_origin": "EM_LIMITATION",
+        "explanation": "EM corrective brief missed clearing stale selection state.",
+        "assistance_level": "L4",
+        "guidance": "Ensure selection state is cleared whenever the active list reloads.",
+        "resolution_action": "Provide explicit behavioural guidance for reload state cleanup.",
+        "why_ordinary_guidance_insufficient": "Two EM corrective attempts did not resolve the reload race.",
+        "affected_scope": "src/app.js reload flow",
+    }
+    resp_path = tmp_path / "resp.json"
+    resp_path.write_text(json.dumps(resp))
+    applied = role_failure_log.apply_tpm_response(repo, resp_path, esc_dir / "escalation.json")
+
+    # Active handoff is rendered for downstream execution.
+    rendered = role_failure_log.render_active_tpm_response(repo, "T1", file="src/app.js", spec_version=1)
+    assert meta["escalation_id"] in rendered
+    assert "L4" in rendered
+    assert "Ensure selection state is cleared" in rendered
+
+    # Before verification, summary shows pending_verification == 1.
+    s_pending = role_failure_log.summarize_role_failures(repo, spec=1)
+    assert s_pending["tpm_interventions"]["pending_verification"] == 1
+    assert s_pending["tpm_interventions"]["verified_pass"] == 0
+
+    # First verification fails -> recorded and linked to escalation_id + tpm_response_event_id.
+    v_fail = role_failure_log.record_tpm_verification(
+        repo,
+        task_id="T1",
+        status="verified_fail",
+        verification_result="test_reload failed",
+        file="src/app.js",
+        spec_version=1,
+    )
+    assert v_fail is not None
+    assert v_fail["escalation_id"] == meta["escalation_id"]
+    assert v_fail["tpm_intervention"]["tpm_response_event_id"] == applied["event_id"]
+    s_fail = role_failure_log.summarize_role_failures(repo, spec=1)
+    assert s_fail["tpm_interventions"]["verified_fail"] == 1
+    assert s_fail["tpm_interventions"]["verified_pass"] == 0
+
+    # Subsequent retry passes -> linked as verified_pass, clears active handoff, updates escalation.json.
+    v_pass = role_failure_log.record_tpm_verification(
+        repo,
+        task_id="T1",
+        status="verified_pass",
+        verification_result="acceptance_pass",
+        file="src/app.js",
+        spec_version=1,
+    )
+    assert v_pass is not None
+    assert v_pass["escalation_id"] == meta["escalation_id"]
+    assert v_pass["tpm_intervention"]["tpm_response_event_id"] == applied["event_id"]
+    assert role_failure_log.render_active_tpm_response(repo, "T1", file="src/app.js", spec_version=1) == ""
+    updated_meta = json.loads((esc_dir / "escalation.json").read_text())
+    assert updated_meta["verification_status"] == "verified_pass"
+    assert updated_meta["verification_event_id"] == v_pass["event_id"]
+
+    s_pass = role_failure_log.summarize_role_failures(repo, spec=1)
+    assert s_pass["tpm_interventions"]["verified_pass"] == 1
+    assert s_pass["tpm_interventions"]["verified_fail"] == 0
+    assert s_pass["tpm_interventions"]["pending_verification"] == 0
+    # Failure origin counted once (not double-counted by verification events).
+    assert s_pass["failures_by_origin"]["EM_LIMITATION"] == 1
+
+
+def test_em_recovery_attribution_follows_verdict_not_coder_default() -> None:
+    """Finding 4: EM recovery attribution must reflect the EM diagnosis verdict, not hardcode CODER_LIMITATION."""
+    assert role_failure_log.origin_for_em_verdict("coder_error") == "CODER_LIMITATION"
+    assert role_failure_log.origin_for_em_verdict("brief_wrong") == "EM_LIMITATION"
+    assert role_failure_log.origin_for_em_verdict("decomposition_wrong") == "EM_LIMITATION"
+    assert role_failure_log.origin_for_em_verdict("contract_or_test_wrong") == "TPM_DEFECT"
+    assert role_failure_log.origin_for_em_verdict("transient_or_environmental") == "ENVIRONMENT_FAILURE"
+    assert role_failure_log.origin_for_em_verdict("insufficient_evidence") == "UNRESOLVED"
+    assert role_failure_log.origin_for_em_verdict("") == "UNRESOLVED"
+
+    orch_text = (ROOT / "scripts" / "orchestrate.sh").read_text()
+    assert "origin-for-verdict" in orch_text
+    assert "--role em --origin CODER_LIMITATION" not in orch_text
+
+
+def test_swbp_cli_matches_documented_tpm_response_and_role_failures_commands(tmp_path: Path) -> None:
+    """Finding 5: Documented `swbp tpm-response validate|apply` and `swbp role-failures summary|reclassify` work."""
+    builder = tmp_path / "builder"
+    builder.mkdir()
+    _git(builder, "init", "-b", "main")
+    _git(builder, "config", "user.name", "Test")
+    _git(builder, "config", "user.email", "test@example.com")
+    (builder / "scripts").mkdir()
+    (builder / ".githooks").mkdir()
+    for name in ("swbp", "milestone_plane.py", "role_failure_log.py", "finished_code.py", "role_exceptions.py"):
+        src = ROOT / "scripts" / name
+        dst = builder / "scripts" / name
+        dst.write_bytes(src.read_bytes())
+        dst.chmod(src.stat().st_mode)
+    hook = builder / ".githooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    _git(builder, "add", ".")
+    _git(builder, "commit", "-m", "init builder")
+    sha = _git(builder, "rev-parse", "HEAD")
+
+    app = _init_repo(tmp_path)
+    (app / ".swbp").write_text(f"builder={builder}\nref={sha}\n")
+    esc_dir = app / ".pipeline-state" / "escalations" / "T1"
+    esc_dir.mkdir(parents=True, exist_ok=True)
+    bundle = esc_dir / "bundle.md"
+    bundle.write_text("# Escalation bundle\nFailure trace.\n")
+    meta = role_failure_log.write_escalation_metadata(
+        app,
+        esc_dir,
+        kind="coder_error",
+        task_id="T1",
+        spec_version=1,
+        file="src/app.js",
+        assignment_fingerprint="fp-cli",
+        evidence_ref=str(bundle.relative_to(app)),
+        em_recovery_attempted=True,
+    )
+    resp_path = tmp_path / "cli_resp.json"
+    resp_path.write_text(
+        json.dumps(
+            {
+                "escalation_id": meta["escalation_id"],
+                "spec_version": 1,
+                "task_id": "T1",
+                "file": "src/app.js",
+                "assignment_fingerprint": "fp-cli",
+                "failure_origin": "EM_LIMITATION",
+                "explanation": "EM omitted a behavioural constraint from the brief.",
+                "assistance_level": "L3",
+                "resolution_action": "Clarify the missing constraint in the next refreeze.",
+            }
+        )
+    )
+
+    env = dict(os.environ)
+    env["XDG_CACHE_HOME"] = str(tmp_path / "cache")
+
+    # 1. `swbp tpm-response --app APP -- validate ...` succeeds without mutating state.
+    r_val = subprocess.run(
+        [
+            str(builder / "scripts" / "swbp"),
+            "tpm-response",
+            "--app",
+            str(app),
+            "--ref",
+            sha,
+            "--",
+            "validate",
+            str(resp_path),
+            str(esc_dir / "escalation.json"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert r_val.returncode == 0, r_val.stderr
+    assert "valid:L3:EM_LIMITATION" in r_val.stdout
+    assert json.loads((esc_dir / "escalation.json").read_text())["tpm_response_recorded"] is False
+
+    # 2. `swbp tpm-response --app APP -- apply ...` records the response.
+    r_app = subprocess.run(
+        [
+            str(builder / "scripts" / "swbp"),
+            "tpm-response",
+            "--app",
+            str(app),
+            "--ref",
+            sha,
+            "--",
+            "apply",
+            str(resp_path),
+            str(esc_dir / "escalation.json"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert r_app.returncode == 0, r_app.stderr
+    applied_info = json.loads(r_app.stdout)
+    assert applied_info["assistance_level"] == "L3"
+    assert json.loads((esc_dir / "escalation.json").read_text())["tpm_response_recorded"] is True
+
+    # 3. `swbp role-failures --app APP -- summary` returns JSON summary.
+    r_sum = subprocess.run(
+        [
+            str(builder / "scripts" / "swbp"),
+            "role-failures",
+            "--app",
+            str(app),
+            "--ref",
+            sha,
+            "--",
+            "summary",
+            "--spec",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert r_sum.returncode == 0, r_sum.stderr
+    summary = json.loads(r_sum.stdout)
+    assert summary["tpm_interventions"]["l3_corrections"] == 1
+    assert summary["failures_by_origin"]["EM_LIMITATION"] == 1
+
+    # 4. `swbp role-failures --app APP -- reclassify ...` appends reclassification.
+    r_rec = subprocess.run(
+        [
+            str(builder / "scripts" / "swbp"),
+            "role-failures",
+            "--app",
+            str(app),
+            "--ref",
+            sha,
+            "--",
+            "reclassify",
+            "--event-id",
+            applied_info["event_id"],
+            "--origin",
+            "TPM_DEFECT",
+            "--explanation",
+            "Spec contract itself was contradictory.",
+            "--evidence-ref",
+            str(bundle.relative_to(app)),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert r_rec.returncode == 0, r_rec.stderr
+    r_sum2 = subprocess.run(
+        [
+            str(builder / "scripts" / "swbp"),
+            "role-failures",
+            "--app",
+            str(app),
+            "--ref",
+            sha,
+            "--",
+            "summary",
+            "--spec",
+            "1",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert r_sum2.returncode == 0, r_sum2.stderr
+    summary2 = json.loads(r_sum2.stdout)
+    assert summary2["reclassifications_count"] == 1
+    assert summary2["failures_by_origin"]["TPM_DEFECT"] == 1
+    assert summary2["failures_by_origin"]["EM_LIMITATION"] == 0

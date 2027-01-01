@@ -1389,6 +1389,16 @@ task_attempt_brief() {
       brief=$(python3 "$HIERARCHY" brief "$hstate" "$file") || return 1
     fi
   fi
+  if [ -f "${PLANE_DIR:-.}/scripts/role_failure_log.py" ]; then
+    local _tpm_handoff
+    _tpm_handoff=$(python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" render-active \
+      --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" 2>/dev/null || true)
+    if [ -n "$_tpm_handoff" ]; then
+      brief="$brief
+
+$_tpm_handoff"
+    fi
+  fi
   attempt_brief="$brief
 
 Write EXACTLY one file: $file — the gate rejects any other change, including new files. Before answering, check your change against the file content already in this message and confirm it satisfies every acceptance condition in this brief. You have no tools — do not emit tool calls."
@@ -3268,7 +3278,7 @@ PYEOF
         echo "- Assignment fingerprint: \`${_esc_fp:-none}\`"
         echo "- Classify failure origin before intervening: \`TPM_DEFECT\`, \`EM_LIMITATION\`, \`CODER_LIMITATION\`, \`BP_LIMITATION\`, \`ENVIRONMENT_FAILURE\`, or \`UNRESOLVED\` (plus optional \`contributing_factors\`)."
         echo "- Choose assistance level: \`L3\` (TPM handoff correction), \`L4\` (enhanced engineering guidance, no implementation code), or \`L5\` (supplied implementation code, strictly requiring prior CEO D-319 approval via \`scripts/swbp exception --kind supplied-code\`)."
-        echo "- Validate & record response: \`scripts/swbp tpm-response --app <app> -- <response.json> $dir/escalation.json\`"
+        echo "- Validate & record response: \`scripts/swbp tpm-response --app <app> -- validate <response.json> $dir/escalation.json\` then \`scripts/swbp tpm-response --app <app> -- apply <response.json> $dir/escalation.json\`"
         echo
         python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" record \
           --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$_esc_file" \
@@ -4297,17 +4307,24 @@ while :; do
       python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-succeeded "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true
     fi
     if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+      python3 "$PLANE_DIR/scripts/role_failure_log.py" record-verification \
+        --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" \
+        --status verified_pass --verification "acceptance_pass" >/dev/null 2>&1 || true
       _rf_em_int=0
+      _rf_em_verdict=""
       if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
         _rf_em_int=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || echo 0)
+        _rf_em_verdict=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); h=d.get('recovery_history') or []; print((d.get('corrective_plan') or {}).get('verdict') or (h[-1].get('verdict') if h else ''))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true)
       fi
       _rf_strikes=$(counter "$id" strikes)
       if [ "$_rf_em_int" -gt 0 ]; then
+        _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$_rf_em_verdict" 2>/dev/null || echo UNRESOLVED)
+        _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'recovered', 'verdict': sys.argv[1]}))" "$_rf_em_verdict" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
         python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
           --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
-          --role em --origin CODER_LIMITATION --explanation "Task passed after bounded EM corrective recovery" \
+          --role em --origin "$_rf_origin" --explanation "Task passed after bounded EM corrective recovery (${_rf_em_verdict:-unknown})" \
           --level L2 --verification "acceptance_pass" --status verified_pass \
-          --em-intervention-json '{"attempted":true,"outcome":"recovered"}' >/dev/null 2>&1 || true
+          --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
       elif [ "$_rf_strikes" -gt 0 ]; then
         python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
           --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
@@ -4329,6 +4346,11 @@ while :; do
   if [ "$recheck" = 1 ]; then set_tstat "$id" pending; fi
   echo "task $id: FAIL — $evidence"
   mark "task $id FAIL (strike $((strikes + 1)))"
+  if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+    python3 "$PLANE_DIR/scripts/role_failure_log.py" record-verification \
+      --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" \
+      --status verified_fail --verification "${evidence:0:240}" >/dev/null 2>&1 || true
+  fi
   # D-210: what this failure looks like, for the no-repeat / progress rules.
   if [ "$task_catch" = "test-verdict" ]; then
     fail_sig="tests:$FAILING"
@@ -4420,13 +4442,15 @@ while :; do
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" start "$group_state" "$DIAG_FILE" \
               || die "cannot checkpoint EM corrective plan for $id"
             if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+              _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$DIAG_VERDICT" 2>/dev/null || echo UNRESOLVED)
+              _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'in_progress', 'verdict': sys.argv[1]}))" "$DIAG_VERDICT" 2>/dev/null || echo '{"attempted":true,"outcome":"in_progress"}')
               python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
                 --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
-                --evidence-ref "$DIAG_FILE" --role em --origin CODER_LIMITATION \
+                --evidence-ref "$DIAG_FILE" --role em --origin "$_rf_origin" \
                 --explanation "EM corrective recovery started ($DIAG_VERDICT)" \
                 --level L2 --status in_progress \
                 --coder-recovery-json '{"attempted":true,"outcome":"failed"}' \
-                --em-intervention-json '{"attempted":true,"outcome":"in_progress"}' >/dev/null 2>&1 || true
+                --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
             fi
             set_counter "$id" strikes 0
             rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}

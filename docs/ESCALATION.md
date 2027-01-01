@@ -229,12 +229,23 @@ scripts/swbp tpm-response --app APP -- validate path/to/response.json .pipeline-
 scripts/swbp tpm-response --app APP -- apply path/to/response.json .pipeline-state/escalations/<task-id>/escalation.json
 ```
 
-Mechanical validation rejects stale or mismatched `escalation_id`,
-`spec_version`, `task_id`, `file`, or `assignment_fingerprint`, requires a
-valid `failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
+Mechanical validation rejects duplicate or stale responses (including
+escalations superseded by a newer spec, missing/reassigned tasks, or already
+completed tasks), verifies that `evidence_ref` points to an existing non-empty
+file on disk, checks exact binding to `escalation_id`, `spec_version`,
+`task_id`, `file`, and `assignment_fingerprint`, requires a valid
+`failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
 `BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`), rejects
-implementation code in `L4` guidance, and rejects `L5` without a matching
-prior CEO D-319 approval.
+implementation code across all `L4` text fields (`guidance`,
+`resolution_action`, `explanation`, and `why_ordinary_guidance_insufficient`),
+and rejects `L5` without a matching prior CEO D-319 approval.
+
+Applying a TPM response persists a bounded active handoff under
+`.pipeline-state/tpm-responses/<task-id>.json` so downstream corrective
+execution automatically receives the TPM response, and links subsequent
+acceptance verification (`verified_pass` / `verified_fail`) back to the
+originating `escalation_id` and `tpm_response_event_id` in
+`.measurement/role-failures.jsonl`.
 
 All intervention and failure-origin events are appended to durable
 `.measurement/role-failures.jsonl` (which survives success teardown). Earlier
