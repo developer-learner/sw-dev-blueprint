@@ -568,6 +568,7 @@ def prepare(delta, plan, version, timeout):
                 original_regions={k: list(v) for k, v in packet["regions"].items()},
                 stage="coding",
                 em_interventions=0,
+                corrective_touched_regions=[],
             ),
         )
         print(f"{packet['chunk']} {path.name} — {len(groups)} coder groups ({mode})")
@@ -824,14 +825,21 @@ def step(action, path, file, failure_path=None):
             not suffix or not middle or middle.endswith(b"\n"),
             f"edit outside {region}: missing trailing newline before line {end + 1}",
         )
-        require(current != before, "missing edit")
+        touched = set(state.get("corrective_touched_regions") or [])
+        allow_recovery_no_changes = (
+            int(state.get("em_interventions") or 0) > 0 and region in touched
+        )
+        require(current != before or allow_recovery_no_changes, "missing edit")
         shift = len(current.splitlines()) - len(lines)
         state["regions"] = {k: list(v) for k, v in state["regions"].items()}
-        for bounds in state["regions"].values():
-            if bounds[0] > end:
-                bounds[0] += shift
-            if bounds[1] >= end:
-                bounds[1] += shift
+        if shift:
+            for bounds in state["regions"].values():
+                if bounds[0] > end:
+                    bounds[0] += shift
+                if bounds[1] >= end:
+                    bounds[1] += shift
+        if region in touched and not any(r == region for r, _ in groups[index + 1 :]):
+            state["corrective_touched_regions"] = sorted(touched - {region})
     state["sha"] = digest(current)
     final = index == len(groups) - 1
     if not final:

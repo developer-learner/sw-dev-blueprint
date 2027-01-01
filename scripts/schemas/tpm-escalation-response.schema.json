@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TPM Escalation Response (H-BP Progressive Intervention)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "escalation_id",
+    "spec_version",
+    "task_id",
+    "file",
+    "assignment_fingerprint",
+    "failure_origin",
+    "explanation",
+    "assistance_level",
+    "resolution_action"
+  ],
+  "properties": {
+    "escalation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "spec_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file": {
+      "type": "string"
+    },
+    "assignment_fingerprint": {
+      "type": "string"
+    },
+    "failure_origin": {
+      "type": "string",
+      "enum": [
+        "TPM_DEFECT",
+        "EM_LIMITATION",
+        "CODER_LIMITATION",
+        "BP_LIMITATION",
+        "ENVIRONMENT_FAILURE",
+        "UNRESOLVED"
+      ]
+    },
+    "contributing_factors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "TPM_DEFECT",
+          "EM_LIMITATION",
+          "CODER_LIMITATION",
+          "BP_LIMITATION",
+          "ENVIRONMENT_FAILURE",
+          "UNRESOLVED"
+        ]
+      }
+    },
+    "explanation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "assistance_level": {
+      "type": "string",
+      "enum": ["L3", "L4", "L5"]
+    },
+    "resolution_action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "affected_scope": {
+      "type": "string"
+    },
+    "why_ordinary_guidance_insufficient": {
+      "type": "string"
+    },
+    "em_recovery_bypass_reason": {
+      "type": "string"
+    },
+    "guidance": {
+      "type": "string"
+    },
+    "approval_ref": {
+      "type": "string"
+    },
+    "obligation_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "revision_candidate": {
+      "type": "string"
+    }
+  }
+}

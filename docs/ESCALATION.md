@@ -200,3 +200,56 @@ It refuses to discard intervening work, delete new files or roll back past
 a later acceptance. Failed attempts remain in Git. Reuse unchanged task
 entries for finished work so the new freeze reruns their checks without a
 model call. A changed task fingerprint requires fresh processing.
+
+## Progressive intervention (`L0`–`L5`) and closed-loop TPM handoff
+
+Each tier must attempt its own assigned work before a higher tier intervenes:
+
+| Level | Actor | Meaning | Gate / Record |
+|------|-------|---------|---------------|
+| `L0` | Coder | Routine independent execution (zero extra calls) | Default path |
+| `L1` | Coder | Self-repair from validation/test failure evidence | `MAX_TASK_STRIKES` |
+| `L2` | EM | Bounded diagnosis + behavioural corrective briefs (no code) | `SWBP_HIERARCHY_MAX_EM_INTERVENTIONS`, `finished_code.py` |
+| `L3` | TPM | Specification, contract, test, or decomposition correction | `escalation.json` + `scripts/swbp tpm-response` + `refreeze.sh` |
+| `L4` | TPM | Enhanced engineering guidance after demonstrated downstream failure | Requires failure evidence, prior EM recovery (or explicit bypass reason), and no implementation code (`finished_code.py`) |
+| `L5` | TPM | Supplied implementation code | Strictly requires prior CEO D-319 `supplied-code` approval in `.pipeline-exceptions.jsonl`; never self-approved |
+
+### Structured escalation metadata and response validation
+
+Alongside `.pipeline-state/escalations/<task-id>/bundle.md`, the orchestrator
+writes a machine-readable `escalation.json` containing the exact
+`escalation_id`, `spec_version`, `task_id`, `file`, `assignment_fingerprint`,
+`evidence_ref`, EM recovery state, and current D-319 approval status.
+
+Before resuming work after a TPM escalation, validate and record the TPM's
+structured response (matching `scripts/schemas/tpm-escalation-response.schema.json`):
+
+```bash
+scripts/swbp tpm-response --app APP -- validate path/to/response.json .pipeline-state/escalations/<task-id>/escalation.json
+scripts/swbp tpm-response --app APP -- apply path/to/response.json .pipeline-state/escalations/<task-id>/escalation.json
+```
+
+Mechanical validation rejects stale or mismatched `escalation_id`,
+`spec_version`, `task_id`, `file`, or `assignment_fingerprint`, requires a
+valid `failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
+`BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`), rejects
+implementation code in `L4` guidance, and rejects `L5` without a matching
+prior CEO D-319 approval.
+
+All intervention and failure-origin events are appended to durable
+`.measurement/role-failures.jsonl` (which survives success teardown). Earlier
+classifications may be updated only by appending an evidence-backed
+reclassification (`scripts/swbp role-failures --app APP -- reclassify ...`),
+preserving history. Inspect milestone summaries with
+`scripts/swbp role-failures --app APP -- summary`.
+
+### Minimal Night Manager follow-up (deferred to H-NM)
+
+Night Manager is not modified by this Blueprint change. When Night Manager
+later integrates closed-loop TPM escalation, only minimal orchestration wiring
+is needed: surface `.pipeline-state/escalations/<task-id>/escalation.json`
+alongside `bundle.md` on exit code 2, accept an external TPM response artifact
+for that escalation, run `scripts/swbp tpm-response ... apply` before
+refreeze/resume, and display the `role_failures` block from
+`assessment-v<N>.json` in job summaries. Blueprint remains the sole
+validation and enforcement authority.

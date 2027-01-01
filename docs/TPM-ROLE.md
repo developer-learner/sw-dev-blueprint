@@ -856,6 +856,38 @@ If two merged branches accepted work under that number, add `--work` with the `[
 The check cannot see everything (docs/PROVENANCE.md). Passing it does not make a
 brief that dictates the code acceptable.
 
+## TPM escalation mode and progressive intervention (`L3`–`L5`)
+
+When the pipeline escalates to you (`.pipeline-state/escalations/<task-id>/bundle.md`
+and `escalation.json`), do not default to blaming downstream roles or jumping
+straight to implementation hints:
+
+1. **Classify failure origin first:** Inspect the frozen handoff, contracts,
+   tests, EM diagnosis, and failure evidence, then assign one primary
+   `failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
+   `BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`) plus optional
+   `contributing_factors`. Check your own spec, contracts, tests, and region
+   definitions for defects first.
+2. **Choose the minimal justified intervention level:**
+   - **`L3` (`tpm_correction`):** Fix a defective spec, contract, test, or
+     decomposition via a normal refreeze delta.
+   - **`L4` (`enhanced_guidance`):** Only after recorded downstream failure
+     evidence and prior EM recovery (or an explicit bypass reason), provide
+     clearer architectural invariants, state transitions, or edge-case
+     clarifications scoped to the failing area — **never** implementation
+     statements, patches, or copyable code (`scripts/finished_code.py`
+     enforces this mechanically).
+   - **`L5` (`supplied_code`):** Strictly gated on a prior CEO D-319
+     `supplied-code` exception recorded in `.pipeline-exceptions.jsonl`. You
+     may never self-approve `L5`.
+3. **Record the closed-loop response:** Deliver a response matching
+   `scripts/schemas/tpm-escalation-response.schema.json` bound to the exact
+   `escalation_id`, `spec_version`, `task_id`, `file`, and
+   `assignment_fingerprint` from `escalation.json`, validated via
+   `scripts/swbp tpm-response`. Every intervention remains visible in
+   `.measurement/role-failures.jsonl` and the closing report even if the
+   milestone later passes.
+
 ## Agent mode (annex)
 
 **Agent mode (D-39, launched via `scripts/tpm-agent.sh`):** you have direct

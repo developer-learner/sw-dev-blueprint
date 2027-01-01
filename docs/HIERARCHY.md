@@ -235,8 +235,34 @@ server-reported `reasoning_tokens`, and `reasoning_verified` (`true`
 only when backend usage reports `reasoning_tokens > 0`). Private
 `reasoning_content` text is never persisted. `scripts/metrics-report.py`
 preserves existing aggregate `model_usage` and TSV columns for Night
-Manager compatibility while adding `stage_usage` and
-`hierarchy_recovery` summaries.
+Manager compatibility while adding `stage_usage`, `hierarchy_recovery`,
+and durable `role_failures` summaries.
+
+## Progressive intervention, role accountability, and durable logging
+
+1. **Recovery `NO CHANGES` safety:** When corrective recovery resumes
+   normal group execution, `scripts/hierarchy.py` accepts `=== NO CHANGES ===`
+   (or an unchanged file) for an unfinished group **only** when
+   `em_interventions > 0` and an applied corrective edit (`status == "applied"`)
+   modified that exact group's region. Remaining groups are never skipped,
+   and ordinary runs or groups whose region was not touched by corrective
+   recovery still fail closed with `"missing edit"`.
+2. **Intervention ladder (`L0`–`L5`):** Every task starts at `L0` (normal
+   independent execution, zero extra model calls) and escalates only after
+   demonstrated downstream failure: `L1` coder self-repair, `L2` bounded EM
+   diagnosis and behavioural corrective recovery, `L3` TPM handoff
+   correction, `L4` TPM enhanced engineering guidance (mechanically checked
+   for no implementation code via `scripts/finished_code.py`), and `L5`
+   TPM-supplied implementation code (strictly gated on prior CEO D-319
+   approval in `.pipeline-exceptions.jsonl`, never self-approved).
+3. **Durable role-failure log:** `.measurement/role-failures.jsonl`
+   survives success teardown (`rm -rf .pipeline-state`) and records
+   structured failure origins (`TPM_DEFECT`, `EM_LIMITATION`,
+   `CODER_LIMITATION`, `BP_LIMITATION`, `ENVIRONMENT_FAILURE`,
+   `UNRESOLVED`), append-only reclassifications, intervention levels, and
+   revision candidates. The highest intervention level reached remains
+   visible in `scripts/metrics-report.py` and the closing report even when
+   the milestone eventually passes.
 
 Judge a run by first-pass success, retries and escalations, observed
 behavior against the original request, then elapsed time and model usage.

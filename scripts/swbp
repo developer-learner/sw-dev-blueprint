@@ -21,7 +21,9 @@ die() { echo "swbp: $*" >&2; exit 1; }
 
 usage() {
   echo "usage: swbp <cmd> --app <path> [--ref <sha>] [-- <args>...]" >&2
-  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence report" >&2
+  echo "  cmd: orchestrate refreeze tpm-pack tpm-unpack tpm-view tpm-agent em-bench status readiness restore-rejected exception adherence report tpm-response role-failures" >&2
+  echo "       tpm-response -- <response.json> <escalation.json>  (validate and record an external TPM escalation response)" >&2
+  echo "       role-failures [-- --spec N]                    (summarize durable role-failure and intervention log)" >&2
   echo "       bump-release [--dry-run] [--to V] [--json]  (deterministic automated release numbering, 0 LLM calls)" >&2
   echo "       release-check [--require-origin-main] [--deploy-dir DIR] [--json]  (shared fail-closed release eligibility gate)" >&2
   echo "       approve-release --approved-by NAME --words TEXT [--json] (HMAC-signed commit-bound CEO release authorization)" >&2
@@ -47,7 +49,7 @@ BUILDER="$(cd "$(dirname "$self")/.." && pwd -P)"
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 case "$CMD" in
-  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report|bump-release|release-check|approve-release|approve-design|deploy) ;;
+  cancel|orchestrate|refreeze|tpm-pack|tpm-unpack|tpm-view|tpm-agent|em-bench|status|readiness|iphone-check|guard|restore-rejected|commit|exception|adherence|report|tpm-response|role-failures|bump-release|release-check|approve-release|approve-design|deploy) ;;
   -h|--help) usage ;;
   *) die "unknown command: $CMD" ;;
 esac
@@ -71,7 +73,7 @@ top="$(git -C "$APP" rev-parse --show-toplevel 2>/dev/null || true)"
 # D-258: hold this worktree's writer lock through exec, including cancellation.
 # The durable lock is the refreeze commit, then the runtime checkpoint.
 case "$CMD" in
-  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report|bump-release|deploy)
+  refreeze|orchestrate|cancel|restore-rejected|commit|exception|report|tpm-response|bump-release|deploy)
     exec 9>>"$(git -C "$APP" rev-parse --absolute-git-dir)/swbp-writer.lock"
     python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
       || die "another milestone command is active in this worktree" ;;
@@ -149,6 +151,7 @@ case "$CMD" in
   guard)  SCRIPT="$ROOT/scripts/check-app-guard.py" ;;
   commit) SCRIPT="$ROOT/scripts/git-provenance.sh" ;;
   exception) SCRIPT="$ROOT/scripts/role_exceptions.py" ;;
+  tpm-response|role-failures) SCRIPT="$ROOT/scripts/role_failure_log.py" ;;
   adherence|report) SCRIPT="$ROOT/scripts/adherence_audit.py" ;;
   bump-release) SCRIPT="$ROOT/scripts/release_version.py" ;;
   release-check|approve-release) SCRIPT="$ROOT/scripts/release_eligibility.py" ;;
@@ -171,6 +174,11 @@ if [ "$CMD" = readiness ]; then
   cd "$APP"
   export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
   exec python3 "$SCRIPT" show "$@"
+fi
+if [ "$CMD" = role-failures ]; then
+  cd "$APP"
+  export SWBP_PLANE_SHA="$SHA" GIT_OPTIONAL_LOCKS=0
+  exec python3 "$SCRIPT" --root "$APP" summary "$@"
 fi
 if [ "$CMD" = iphone-check ] || [ "$CMD" = release-check ]; then
   cd "$APP"
@@ -250,6 +258,8 @@ case "$CMD" in
     exit $? ;;
   guard|adherence|deploy)
     exec python3 "$SCRIPT" "$@" ;;
+  tpm-response)
+    exec python3 "$SCRIPT" --root "$APP" apply-tpm-response "$@" ;;
   bump-release)
     exec python3 "$SCRIPT" --root "$APP" bump "$@" ;;
   approve-release)

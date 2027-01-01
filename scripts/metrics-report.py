@@ -60,6 +60,7 @@ from pathlib import Path
 
 import authorship
 import role_exceptions
+import role_failure_log
 
 COLS = [
     "milestone", "date", "feature", "gate_hours", "selftest_count",
@@ -514,6 +515,14 @@ def hierarchy_recovery_stats(root: Path, spec: int | None = None) -> dict[str, o
     }
     state_root = root / ".pipeline-state"
     if not state_root.is_dir():
+        # Durable fallback after success teardown removes .pipeline-state.
+        rf = role_failure_log.summarize_role_failures(root, spec=spec)
+        em = rf.get("em_recovery") or {}
+        tpm = rf.get("tpm_interventions") or {}
+        stats["interventions"] = int(em.get("attempts") or 0)
+        stats["recoveries_succeeded"] = int(em.get("recovered") or 0)
+        stats["recoveries_failed"] = int(em.get("failed") or 0)
+        stats["tpm_escalations"] = int(tpm.get("total") or 0) or int(em.get("failed") or 0)
         return stats
     pattern = f"hierarchy-{spec}" if spec is not None else "hierarchy-*"
     for hdir in sorted(state_root.glob(pattern)):
@@ -1105,6 +1114,7 @@ def compute_assessment(
         "model_usage": model_usage(meas_dir, began),
         "stage_usage": stage_usage(meas_dir, began),
         "hierarchy_recovery": hierarchy_recovery_stats(root, spec),
+        "role_failures": role_failure_log.summarize_role_failures(root, spec=spec, after=previous_spec(root, milestone)),
         "duration": {
             "minutes_from_first_freeze": round((datetime.fromisoformat(ended) - datetime.fromisoformat(began))
                                                .total_seconds() / 60, 1) if began and ended else None,
@@ -1381,6 +1391,35 @@ def closing_report(a: dict, late: list[dict], repairs: list[dict] | None = None)
     if not a["model_usage"]:
         out.append("  model calls: not recorded")
     out.append("  the supervisor's own time and tokens are not measured here")
+    rf = a.get("role_failures")
+    if isinstance(rf, dict) and (rf.get("events_count") or rf.get("highest_intervention_level", "L0") != "L0"):
+        out += ["", "Intervention and role accountability"]
+        hi = rf.get("highest_intervention_level", "L0")
+        clean = "yes" if rf.get("completed_without_escalation") else "no"
+        out.append(f"  highest intervention level: {hi} (completed without escalation: {clean})")
+        cr = rf.get("coder_self_recovery") or {}
+        if cr.get("attempts"):
+            out.append(f"  coder self-recovery: {cr.get('recovered', 0)}/{cr.get('attempts', 0)} ({cr.get('rate')})")
+        em = rf.get("em_recovery") or {}
+        if em.get("attempts"):
+            out.append(f"  EM recovery: {em.get('recovered', 0)}/{em.get('attempts', 0)} ({em.get('rate')})")
+        tpm = rf.get("tpm_interventions") or {}
+        if tpm.get("total"):
+            out.append(
+                f"  TPM interventions: {tpm.get('total', 0)} total "
+                f"(L3 corrections={tpm.get('l3_corrections', 0)}, "
+                f"L4 enhanced_guidance={tpm.get('l4_enhanced_guidance', 0)}, "
+                f"L5 supplied_code={tpm.get('l5_supplied_code', 0)})"
+            )
+        origins = {k: v for k, v in (rf.get("failures_by_origin") or {}).items() if v}
+        if origins:
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(origins.items()))
+            out.append(f"  failure origins: {parts}")
+        cands = rf.get("revision_candidates") or []
+        if cands:
+            out.append(f"  revision candidates ({len(cands)}):")
+            for c in cands[:5]:
+                out.append(f"    [{c.get('failure_origin')}/{c.get('assistance_level')}] {c.get('task_id')}: {c.get('candidate')}")
     return "\n".join(out) + "\n"
 
 

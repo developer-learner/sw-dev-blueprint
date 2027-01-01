@@ -84,6 +84,7 @@ def load_state(path: Path) -> dict[str, Any]:
         raise ValueError("hierarchy state must be a JSON object")
     state.setdefault("stage", "repair" if state.get("attempted") else "coding")
     state.setdefault("em_interventions", 0)
+    state.setdefault("corrective_touched_regions", [])
     state.setdefault("baseline_sha", state.get("packet", {}).get("sha256", ""))
     if "original_regions" not in state and isinstance(state.get("packet", {}).get("regions"), dict):
         state["original_regions"] = {
@@ -141,7 +142,7 @@ def build_em_prompt(
         f"Hierarchical EM escalation for `{file_path}`.",
         "",
         "## Instructions",
-        "1. Diagnose the root cause of the validation failure AND any related incomplete behavioural obligations in the current accumulated source.",
+        "1. Diagnose the root cause of the validation failure AND any related incomplete behavioural obligations in the current accumulated source. Check your own previous assignment, brief, or decomposition first before blaming downstream roles.",
         "2. Choose the most accurate verdict:",
         "   - `coder_error`: the coder's implementation is incomplete or incorrect within the existing approved scope and obligations.",
         "   - `brief_wrong`: the original behavioural instructions were ambiguous or underspecified within the approved scope.",
@@ -622,6 +623,9 @@ def check_corrective_edit(
                 bounds[1] += shift
         state["regions"] = new_regions
         state["sha"] = hierarchy.digest(current)
+        touched = set(state.get("corrective_touched_regions") or [])
+        touched.add(region)
+        state["corrective_touched_regions"] = sorted(touched)
         results.append(
             {
                 "id": item["id"],

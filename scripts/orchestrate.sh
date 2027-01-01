@@ -3245,6 +3245,41 @@ PYEOF
       fi
       echo
     done
+    if [ -f "${PLANE_DIR:-.}/scripts/role_failure_log.py" ]; then
+      local _esc_file="" _esc_fp="" _em_int=0 _em_verdict="" _esc_id=""
+      if [ "$id" != "DRIFT" ] && [ "$id" != "SPEC-DEFECT" ] && [ -f tasks/plan.json ]; then
+        _esc_file=$(python3 -c "import json,sys; t=next((x for x in json.load(open('tasks/plan.json')).get('tasks',[]) if x.get('id')==sys.argv[1]),{}); print(t.get('file',''))" "$id" 2>/dev/null || true)
+        _esc_fp=$(python3 "${PLANE_DIR:-.}/scripts/validate-plan.py" --task "$id" --field fingerprint 2>/dev/null || true)
+      fi
+      if [ "$diag" != "-" ] && [ -f "$diag" ]; then
+        _em_verdict=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('verdict',''))" "$diag" 2>/dev/null || true)
+      fi
+      if [ -n "${HIERARCHY:-}" ] && [ -n "${FROZEN_V:-}" ] && [ -f "${STATE_DIR:-.pipeline-state}/hierarchy-$FROZEN_V/$id" ]; then
+        _em_int=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0))" "${STATE_DIR:-.pipeline-state}/hierarchy-$FROZEN_V/$id" 2>/dev/null || echo 0)
+      fi
+      _esc_id=$(python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" write-escalation \
+        --esc-dir "$dir" --kind "$kind" --task-id "$id" --spec "${FROZEN_V:-0}" \
+        --file "$_esc_file" --run-id "${SWBP_RUN_ID:-}" --fingerprint "$_esc_fp" \
+        --evidence-ref "$dir/bundle.md" --em-verdict "$_em_verdict" \
+        --em-interventions "$_em_int" $([ "$_em_int" -gt 0 ] || [ "$diag" != "-" ] && printf '%s' '--em-attempted') 2>/dev/null || true)
+      if [ -n "$_esc_id" ]; then
+        echo "### TPM escalation handoff (progressive intervention)"
+        echo "- Escalation ID: \`$_esc_id\` (metadata: \`$dir/escalation.json\`)"
+        echo "- Assignment fingerprint: \`${_esc_fp:-none}\`"
+        echo "- Classify failure origin before intervening: \`TPM_DEFECT\`, \`EM_LIMITATION\`, \`CODER_LIMITATION\`, \`BP_LIMITATION\`, \`ENVIRONMENT_FAILURE\`, or \`UNRESOLVED\` (plus optional \`contributing_factors\`)."
+        echo "- Choose assistance level: \`L3\` (TPM handoff correction), \`L4\` (enhanced engineering guidance, no implementation code), or \`L5\` (supplied implementation code, strictly requiring prior CEO D-319 approval via \`scripts/swbp exception --kind supplied-code\`)."
+        echo "- Validate & record response: \`scripts/swbp tpm-response --app <app> -- <response.json> $dir/escalation.json\`"
+        echo
+        python3 "${PLANE_DIR:-.}/scripts/role_failure_log.py" record \
+          --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$_esc_file" \
+          --assignment-ref "$_esc_id" --fingerprint "$_esc_fp" --evidence-ref "$dir/bundle.md" \
+          --role pipeline --origin UNRESOLVED --explanation "Escalated ($kind): ${evidence:0:240}" \
+          --level "$([ "$_em_int" -gt 0 ] || [ "$diag" != "-" ] && printf 'L2' || printf 'L1')" \
+          --status escalated_to_tpm --escalation-id "$_esc_id" \
+          $([ "$_em_int" -gt 0 ] && printf '%s' '--em-intervention-json {"attempted":true,"outcome":"escalated_to_tpm"}') \
+          >/dev/null 2>&1 || true
+      fi
+    fi
   } > "$dir/bundle.md"
   echo "escalation packaged: $dir/bundle.md"
 }
@@ -4261,6 +4296,26 @@ while :; do
     if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
       python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-succeeded "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true
     fi
+    if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+      _rf_em_int=0
+      if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
+        _rf_em_int=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || echo 0)
+      fi
+      _rf_strikes=$(counter "$id" strikes)
+      if [ "$_rf_em_int" -gt 0 ]; then
+        python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
+          --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+          --role em --origin CODER_LIMITATION --explanation "Task passed after bounded EM corrective recovery" \
+          --level L2 --verification "acceptance_pass" --status verified_pass \
+          --em-intervention-json '{"attempted":true,"outcome":"recovered"}' >/dev/null 2>&1 || true
+      elif [ "$_rf_strikes" -gt 0 ]; then
+        python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
+          --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+          --role coder --origin CODER_LIMITATION --explanation "Task passed after bounded coder self-repair" \
+          --level L1 --verification "acceptance_pass" --status verified_pass \
+          --coder-recovery-json '{"attempted":true,"outcome":"recovered"}' >/dev/null 2>&1 || true
+      fi
+    fi
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -4364,6 +4419,15 @@ while :; do
           else
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" start "$group_state" "$DIAG_FILE" \
               || die "cannot checkpoint EM corrective plan for $id"
+            if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+              python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
+                --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
+                --evidence-ref "$DIAG_FILE" --role em --origin CODER_LIMITATION \
+                --explanation "EM corrective recovery started ($DIAG_VERDICT)" \
+                --level L2 --status in_progress \
+                --coder-recovery-json '{"attempted":true,"outcome":"failed"}' \
+                --em-intervention-json '{"attempted":true,"outcome":"in_progress"}' >/dev/null 2>&1 || true
+            fi
             set_counter "$id" strikes 0
             rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
             echo "EM escalation for $id ($DIAG_VERDICT) -> starting bounded corrective briefs"
