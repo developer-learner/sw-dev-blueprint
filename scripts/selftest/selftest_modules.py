@@ -142,6 +142,69 @@ def test_js_star_reexport_is_reported_as_unknowable(tmp_path):
     assert CS.export_names(f) == ["*", "a"]
 
 
+def test_js_multiline_var_exports_and_module_gate(tmp_path):
+    src = """\
+export const MAP = {
+  running: {
+    pullDown: true,
+    items: [1, 2, (3 + 4)],
+  },
+};
+export const FIRST = {
+  a: 1,
+},
+  SECOND = [
+    "x",
+    "y",
+  ];
+export const HANDLER = (
+  ev,
+  opts = { passive: false }
+) => {
+  return ev && opts;
+};
+export const NO_SEMI = {
+  ok: true
+}
+export let later =
+  {
+    nested: [1, 2]
+  }
+export var legacy = 1
+export function afterAsi() {}
+"""
+    f = tmp_path / "touch-map.js"
+    f.write_text(src)
+    assert CS.export_names(f) == [
+        "FIRST", "HANDLER", "MAP", "NO_SEMI", "SECOND", "afterAsi", "later", "legacy"
+    ]
+    r = _module_gate(
+        tmp_path,
+        {"src/static/touch-map.js": {"exports": ["MAP", "FIRST", "SECOND", "HANDLER", "NO_SEMI", "later", "legacy", "afterAsi"]}},
+        "src/static/touch-map.js",
+        src,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "pass=1" in r.stdout and "catch=\n" in r.stdout, r.stdout
+
+
+def test_js_invalid_multiline_var_exports_rejected(tmp_path):
+    cases = [
+        ("unclosed_brace.js", "export const BROKEN = {\n  a: 1,\n", "BROKEN"),
+        ("mismatched.js", "export const BAD = {\n  a: [1 }\n];\n", "BAD"),
+        ("extra_close.js", "export const EXTRA = { a: 1 }};\n", "EXTRA"),
+        ("const_no_init.js", "export const NO_INIT;\n", "NO_INIT"),
+        ("empty_rhs.js", "export const EMPTY = ;\n", "EMPTY"),
+        ("trailing_comma.js", "export const TRAILING = 1, ;\n", "TRAILING"),
+    ]
+    for name, text, symbol in cases:
+        f = tmp_path / name
+        f.write_text(text)
+        assert symbol not in CS.export_names(f), (name, CS.export_names(f))
+        r = _module_gate(tmp_path / name.removesuffix(".js"), {f"src/{name}": {"exports": [symbol]}}, f"src/{name}", text)
+        assert "pass=0" in r.stdout and f"does not export {symbol}" in r.stdout, (name, r.stdout)
+
+
 def test_py_export_names(tmp_path):
     f = tmp_path / "store.py"
     f.write_text(
