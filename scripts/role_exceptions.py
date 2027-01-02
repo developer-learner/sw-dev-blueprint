@@ -44,6 +44,14 @@ except ImportError:
 
 RECORD = Path(".pipeline-exceptions.jsonl")
 KINDS = ("supplied-code", "direct-change", "method")
+SCOPES = ("milestone", "standalone")
+CLASSIFICATIONS = (
+    "normal_coder",
+    "prior_authorized_milestone",
+    "prior_authorized_standalone",
+    "retrospectively_accepted_breach",
+    "unapproved_breach",
+)
 CODE_ROLES = {"coder", "pipeline"}   # pipeline: the shell restoring a rejected attempt
 VERDICTS = Path(".pipeline-adherence.json")   # written by adherence_audit.py --gate, committed with the app
 REPORTS = Path(".pipeline-reports.json")   # what the CEO was told, by `swbp report`, committed with the app (D-333)
@@ -52,6 +60,421 @@ STOPS = ("broken", "not audited")   # neither accepted nor released
 VERSION, LEDGER = Path("scripts/.approved/VERSION"), Path(".pipeline-completions.json")
 FIELDS = {"kind": str, "files": list, "why": str, "by": str, "approved": str, "found_late": bool,
           "spec": int, "after": int, "date": str}   # after: the last finished spec when it was written
+_SHA40 = re.compile(r"^[0-9a-f]{40}$")
+_AUTH_ID = re.compile(r"^[0-9a-f]{12}$")
+_PLACEHOLDER_TEXT = frozenset({"", "n/a", "na", "none", "tbd", "todo", "unknown", "same", "yes", "ok", "approved"})
+_WILDCARD_ACTORS = frozenset({"", "*", "any", "anyone", "all", "everybody", "everyone"})
+_GENERIC_ROLES = frozenset({"human", "supervisor", "tpm", "em", "coder", "pipeline", "agent", "assistant", "model", "user"})
+_MILESTONE_BOUNDARY = re.compile(r"^\[(?:refreeze v\d+|success\] spec v\d+)")
+
+
+def _is_valid_rel_file(value: object) -> bool:
+    return (isinstance(value, str) and bool(value.strip()) and not value.startswith("/")
+            and not value.endswith("/") and ".." not in Path(value).parts and not any(c in value for c in "*?["))
+
+
+def is_standalone(row: dict) -> bool:
+    """True when `row` is a standalone prior authorization outside any milestone (D-347)."""
+    return row.get("scope") == "standalone"
+
+
+def parse_iso_ts(value: object) -> datetime.datetime | None:
+    """Parse a timezone-aware ISO-8601 timestamp (date-only strings are rejected)."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or ("T" not in text and " " not in text):
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None and dt.utcoffset() is not None else None
+
+
+def repo_identity(root: Path) -> str:
+    """Canonical repository identifier: normalized origin slug when present, else repo root folder name."""
+    done = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=root, capture_output=True, text=True)
+    url = done.stdout.strip() if done.returncode == 0 else ""
+    if url:
+        cleaned = url.rstrip("/")
+        if cleaned.endswith(".git"):
+            cleaned = cleaned[:-4]
+        for pattern in (r"^[^@]+@[^:]+:(.+)$", r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]+/(.+)$"):
+            match = re.match(pattern, cleaned)
+            if match:
+                return match.group(1).strip("/").lower()
+        return Path(cleaned).name.lower()
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                            cwd=root, capture_output=True, text=True)
+    if common.returncode == 0 and common.stdout.strip():
+        common_path = Path(common.stdout.strip())
+        if common_path.name == ".git":
+            return common_path.parent.name.lower()
+    return root.resolve().name.lower()
+
+
+def repo_root_commit(root: Path, rev: str = "HEAD") -> str:
+    """Root commit SHA on the first-parent lineage of `rev` (binds authorization to one repo history)."""
+    lines = [line.strip() for line in git(root, "rev-list", "--max-parents=0", "--first-parent", rev).splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def commit_metadata(root: Path, sha: str) -> dict[str, str]:
+    """Commit hash, timestamp, Git author, and Swbp trailers for `sha`."""
+    raw = git(
+        root, "log", "-1",
+        "--format=%H%x1f%cI%x1f%an%x1f%ae%x1f"
+        "%(trailers:key=Swbp-Actor,valueonly,separator=%x2c)%x1f"
+        "%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
+        "%(trailers:key=Swbp-Model,valueonly,separator=%x2c)%x1f"
+        "%(trailers:key=Swbp-Auth,valueonly,separator=%x2c)%x1f"
+        "%(trailers:key=Swbp-Work,valueonly,separator=%x2c)",
+        sha,
+    ).rstrip("\r\n")
+    parts = raw.split("\x1f")
+    while len(parts) < 9:
+        parts.append("")
+    return {
+        "sha": parts[0].strip(),
+        "committed_at": parts[1].strip(),
+        "author_name": parts[2].strip(),
+        "author_email": parts[3].strip(),
+        "actor": parts[4].strip(),
+        "role": parts[5].strip(),
+        "model": parts[6].strip(),
+        "auth_id": parts[7].strip(),
+        "work": parts[8].strip(),
+    }
+
+
+def actor_matches(authorized_by: str, meta: dict[str, str]) -> tuple[bool, str]:
+    """Verify that the commit's concrete actor matches the authorized actor (generic roles fail closed)."""
+    auth = authorized_by.strip().lower()
+    if auth in _WILDCARD_ACTORS or auth in _GENERIC_ROLES:
+        return False, "blank, wildcard, or generic-role authorized actor"
+    actor_t = meta.get("actor", "").strip().lower()
+    role = meta.get("role", "").strip().lower()
+    raw_model = meta.get("model", "").strip().lower()
+    model = "" if raw_model in ("", "unset") else raw_model
+    an = meta.get("author_name", "").strip().lower()
+    ae = meta.get("author_email", "").strip().lower()
+    af = f"{an} <{ae}>" if an and ae else an or ae
+    auth_parts = [p.strip() for p in auth.split(",") if p.strip()]
+
+    if actor_t:
+        if actor_t in _GENERIC_ROLES:
+            return False, f"ambiguous generic Swbp-Actor trailer {meta.get('actor')!r}"
+        if auth == actor_t:
+            return True, ""
+        return False, f"actor mismatch (authorized {authorized_by!r}, commit Swbp-Actor {meta.get('actor')!r})"
+
+    if role and model:
+        accepted = {f"{role}, {model}", f"{role}/{model}", f"{role}:{model}", f"{role} ({model})"}
+        if auth in accepted or (len(auth_parts) == 2 and auth_parts[0] == role and auth_parts[1] == model):
+            return True, ""
+        return False, f"actor mismatch (authorized {authorized_by!r}, commit {role}, {model})"
+
+    if role:
+        if len(auth_parts) >= 2:
+            if auth_parts[0] == role and auth_parts[1] not in _GENERIC_ROLES and auth_parts[1] in {an, ae, af}:
+                return True, ""
+            return False, f"actor mismatch (authorized {authorized_by!r}, commit role {role!r} without matching model/author)"
+        if auth in {an, ae, af}:
+            return True, ""
+        return False, f"ambiguous commit identity (role {role!r} without Swbp-Model; authorized {authorized_by!r})"
+
+    if auth in {an, ae, af}:
+        return True, ""
+    return False, (
+        f"actor mismatch (authorized {authorized_by!r}, commit has no Swbp-Role/Model trailers; "
+        f"author {meta.get('author_name')} <{meta.get('author_email')}>)"
+    )
+
+
+def work_matches(row: dict, meta: dict[str, str], *, require_trailer: bool) -> tuple[bool, str]:
+    """Verify that a commit explicitly binds to the authorized work/auth_id (D-347)."""
+    aid = str(row.get("auth_id", "")).strip().lower()
+    work = str(row.get("work", "")).strip().lower()
+    commit_aid = meta.get("auth_id", "").strip().lower()
+    commit_work = meta.get("work", "").strip().lower()
+    if commit_aid and commit_aid != aid:
+        return False, f"commit Swbp-Auth {meta.get('auth_id')!r} does not match {row.get('auth_id')!r}"
+    if commit_work and commit_work != work:
+        return False, f"commit Swbp-Work {meta.get('work')!r} does not match {row.get('work')!r}"
+    if require_trailer and not (commit_aid == aid or commit_work == work):
+        return False, f"commit lacks work binding trailer (expected Swbp-Auth: {row.get('auth_id')} or Swbp-Work: {row.get('work')})"
+    return True, ""
+
+
+def validate_standalone(row: dict) -> tuple[bool, str]:
+    """Validate structural integrity of a standalone prior authorization row (D-347)."""
+    if not is_standalone(row):
+        return False, "not a standalone authorization"
+    if row.get("found_late") is not False:
+        return False, "standalone authorization cannot set found_late=true"
+    if row.get("kind") != "direct-change":
+        return False, f"standalone authorization requires kind='direct-change' (got {row.get('kind')!r})"
+    if row.get("spec") != 0:
+        return False, f"standalone authorization must have spec=0, not {row.get('spec')!r}"
+    approved = row.get("approved")
+    if not isinstance(approved, str) or not approved.strip() or approved.strip().lower() in _PLACEHOLDER_TEXT:
+        return False, "missing or placeholder CEO consent"
+    by = row.get("by")
+    if not isinstance(by, str) or not by.strip() or by.strip().lower() in _WILDCARD_ACTORS or by.strip().lower() in _GENERIC_ROLES:
+        return False, "authorized actor must name a specific actor/model or email, not a generic role"
+    why = row.get("why")
+    if not isinstance(why, str) or not why.strip():
+        return False, "missing rationale (--why)"
+    work = row.get("work")
+    if not isinstance(work, str) or not work.strip():
+        return False, "missing work scope (--work-ref / work)"
+    auth_id = row.get("auth_id")
+    if not isinstance(auth_id, str) or not _AUTH_ID.fullmatch(auth_id):
+        return False, "missing or malformed auth_id"
+    repo = row.get("repo")
+    if not isinstance(repo, str) or not repo.strip():
+        return False, "missing repository binding (repo)"
+    repo_root = row.get("repo_root")
+    if not isinstance(repo_root, str) or not _SHA40.fullmatch(repo_root):
+        return False, "missing or malformed repo_root commit SHA"
+    base = row.get("base")
+    if not isinstance(base, str) or not _SHA40.fullmatch(base):
+        return False, "missing or malformed base commit SHA"
+    files = row.get("files")
+    if not isinstance(files, list) or not files:
+        return False, "standalone authorization must name explicit files"
+    for f in files:
+        if not _is_valid_rel_file(f):
+            return False, f"invalid file scope entry: {f!r}"
+    consented_dt = parse_iso_ts(row.get("consented_at"))
+    recorded_dt = parse_iso_ts(row.get("recorded_at"))
+    if consented_dt is None:
+        return False, "missing or invalid consented_at ISO-8601 timestamp with timezone"
+    if recorded_dt is None:
+        return False, "missing or invalid recorded_at ISO-8601 timestamp with timezone"
+    if consented_dt > recorded_dt:
+        return False, "consented_at cannot be later than recorded_at"
+    after_edit = row.get("recorded_after_edit", False)
+    if type(after_edit) is not bool:
+        return False, "recorded_after_edit must be a boolean"
+    commits = row.get("commits")
+    if commits is not None:
+        if not isinstance(commits, list) or not commits or not all(isinstance(c, str) and _SHA40.fullmatch(c) for c in commits):
+            return False, "commits must be a non-empty list of 40-char commit SHAs"
+    if after_edit:
+        if not commits:
+            return False, "recorded_after_edit requires explicit commits binding"
+        if not consented_dt < recorded_dt:
+            return False, "recorded_after_edit requires consented_at strictly earlier than recorded_at"
+        evidence = row.get("prior_consent_evidence")
+        if not isinstance(evidence, str) or not evidence.strip() or evidence.strip().lower() in _PLACEHOLDER_TEXT:
+            return False, "recorded_after_edit requires non-placeholder prior_consent_evidence"
+    return True, ""
+
+
+def standalone_auth_history(root: Path, tip: str) -> tuple[dict[str, str], set[str]]:
+    """Return `(first_commit_by_auth_id, mutated_auth_ids)` across `tip`'s history.
+
+    Any standalone authorization row whose canonical JSON changes after introduction
+    (or appears more than once in a commit) is marked mutated and rejected so scope
+    cannot be expanded retroactively under an earlier introduction commit (D-347).
+    """
+    first_commit: dict[str, str] = {}
+    canonical_body: dict[str, str] = {}
+    mutated: set[str] = set()
+    shas = git(root, "log", "--reverse", "--format=%H", tip, "--", RECORD.as_posix()).split()
+    for sha in shas:
+        text = content(root, RECORD, sha) or ""
+        seen_in_commit: set[str] = set()
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or not is_standalone(row):
+                continue
+            aid = row.get("auth_id")
+            if not isinstance(aid, str):
+                continue
+            body = json.dumps(row, sort_keys=True, ensure_ascii=False)
+            if aid in seen_in_commit:
+                mutated.add(aid)
+            seen_in_commit.add(aid)
+            if aid not in first_commit:
+                first_commit[aid] = sha
+                canonical_body[aid] = body
+            elif canonical_body[aid] != body:
+                mutated.add(aid)
+    return first_commit, mutated
+
+
+def has_milestone_boundary(root: Path, earlier: str, later: str) -> bool:
+    """True if any commit in `earlier..later` is a milestone refreeze or acceptance boundary."""
+    subjects = git(root, "log", "--format=%s", f"{earlier}..{later}").splitlines()
+    return any(_MILESTONE_BOUNDARY.match(subj.strip()) for subj in subjects)
+
+
+def _first_pre_edit_consumer(
+    root: Path,
+    row: dict,
+    auth_commit: str,
+    tip: str,
+    lanes: list[str] | None,
+) -> str:
+    """First non-coder build-lane commit in `auth_commit..tip` matching `row` (range-independent)."""
+    pathspec = lanes or list(row["files"])
+    log_out = git(
+        root, "log", "--reverse", "--no-merges",
+        "--format=%H%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
+        "%(trailers:key=Swbp-Operation,valueonly,separator=%x2c)",
+        f"{auth_commit}..{tip}", "--", *pathspec,
+    )
+    for line in log_out.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\x1f", 2)
+        if len(parts) != 3:
+            continue
+        csha, role_, op_ = parts
+        if role_.strip().lower() in CODE_ROLES or op_.strip().lower() == "automated-versioning":
+            continue
+        if has_milestone_boundary(root, auth_commit, csha):
+            continue
+        cfiles = [f for f in git(root, "show", "--name-only", "--format=", csha, "--", *pathspec).splitlines() if f]
+        if not cfiles or set(cfiles) - set(row["files"]):
+            continue
+        cmeta = commit_metadata(root, csha)
+        if not actor_matches(row["by"], cmeta)[0]:
+            continue
+        if not work_matches(row, cmeta, require_trailer=True)[0]:
+            continue
+        return csha
+    return ""
+
+
+def classify_standalone_commit(
+    root: Path,
+    sha: str,
+    files: list[str],
+    tip: str,
+    all_rows: list[dict],
+    told_rows: list[dict],
+    auth_commits: dict[str, str],
+    mutated_auth_ids: set[str] | None = None,
+    lanes: list[str] | None = None,
+) -> dict[str, object]:
+    """Classify a non-coder, non-milestone build-lane commit (D-347).
+
+    Returns a dict with `classification` in:
+      - `prior_authorized_standalone` (requires pre-edit Git commit ancestry)
+      - `retrospectively_accepted_breach`
+      - `unapproved_breach`
+    """
+    full_sha = git(root, "rev-parse", f"{sha}^{{commit}}").strip()
+    meta = commit_metadata(root, full_sha)
+    current_repo = repo_identity(root)
+    current_repo_root = repo_root_commit(root, tip)
+    mutated = mutated_auth_ids or set()
+
+    standalone_rows = [r for r in all_rows if is_standalone(r)]
+    id_counts = Counter(r.get("auth_id") for r in standalone_rows if isinstance(r.get("auth_id"), str))
+    reasons: list[str] = []
+
+    for row in standalone_rows:
+        aid = row.get("auth_id")
+        if isinstance(aid, str) and id_counts[aid] > 1:
+            reasons.append(f"duplicate standalone auth_id {aid}")
+            continue
+        if isinstance(aid, str) and aid in mutated:
+            reasons.append(f"standalone authorization {aid} was modified after introduction; immutable records cannot be expanded")
+            continue
+        ok, why = validate_standalone(row)
+        if not ok:
+            reasons.append(why)
+            continue
+        if row["repo_root"] != current_repo_root or row["repo"].strip().lower() != current_repo:
+            reasons.append(
+                f"repository mismatch (authorized {row['repo']}@{row['repo_root'][:9]}, "
+                f"current {current_repo}@{current_repo_root[:9]})"
+            )
+            continue
+        extra = sorted(set(files) - set(row["files"]))
+        if extra:
+            reasons.append(f"unauthorized file(s) outside scope: {', '.join(extra)}")
+            continue
+        actor_ok, actor_why = actor_matches(row["by"], meta)
+        if not actor_ok:
+            reasons.append(actor_why)
+            continue
+        auth_commit = auth_commits.get(aid, "")
+        if not auth_commit:
+            reasons.append(f"standalone authorization {aid} not found in commit history")
+            continue
+        if auth_commit == full_sha:
+            reasons.append("same-commit self-approval is not allowed")
+            continue
+        if row.get("recorded_after_edit"):
+            reasons.append(
+                f"post-edit standalone record {aid} (self-declared consented_at={row['consented_at']}) "
+                "cannot independently establish prior consent without pre-edit commit ancestry; "
+                "use --found-late --approved for retrospective release acceptance"
+            )
+            continue
+        pinned = row.get("commits")
+        work_ok, work_why = work_matches(row, meta, require_trailer=pinned is None)
+        if not work_ok:
+            reasons.append(work_why)
+            continue
+        if not contains(root, full_sha, auth_commit):
+            reasons.append(
+                f"standalone authorization {aid} was committed after {full_sha[:9]} (pre-edit commit ancestry required)"
+            )
+            continue
+        if has_milestone_boundary(root, auth_commit, full_sha):
+            reasons.append(f"milestone boundary between standalone authorization {aid} and {full_sha[:9]}")
+            continue
+        if pinned is not None:
+            if full_sha not in pinned:
+                reasons.append(f"commit {full_sha[:9]} not pinned in standalone authorization {aid}")
+                continue
+        else:
+            consumer = _first_pre_edit_consumer(root, row, auth_commit, tip, lanes)
+            if consumer and consumer != full_sha:
+                reasons.append(f"standalone authorization {aid} already consumed by commit {consumer[:9]}")
+                continue
+        return {
+            "classification": "prior_authorized_standalone",
+            "auth_id": aid,
+            "by": row["by"],
+            "recorded_after_edit": False,
+            "consented_at": row["consented_at"],
+            "recorded_at": row["recorded_at"],
+            "approved": row["approved"],
+            "reasons": [],
+        }
+
+    retro = yes_to(told_rows, "direct-change", files)
+    if retro:
+        return {
+            "classification": "retrospectively_accepted_breach",
+            "auth_id": "",
+            "by": meta.get("role") or meta.get("author_name") or "not recorded",
+            "recorded_after_edit": False,
+            "approved": retro,
+            "reasons": [],
+        }
+
+    return {
+        "classification": "unapproved_breach",
+        "auth_id": "",
+        "by": meta.get("role") or meta.get("author_name") or "not recorded",
+        "recorded_after_edit": False,
+        "approved": "",
+        "reasons": list(dict.fromkeys(reasons)),
+    }
 
 
 def git(root: Path, *args: str) -> str:
@@ -242,6 +665,7 @@ def approved_files(root: Path, kind: str) -> set[str]:
     since = finished(root)
     return {file for row in records(root)
             if row["kind"] == kind and row["approved"].strip() and not row["found_late"] and row["after"] == since
+            and not is_standalone(row)
             for file in row["files"]}
 
 
@@ -359,6 +783,23 @@ def work_meant(root: Path, args: argparse.Namespace) -> str:
 
 
 def record(root: Path, args: argparse.Namespace) -> None:
+    standalone = bool(getattr(args, "standalone", False))
+    if standalone:
+        if args.found_late:
+            raise ValueError("--standalone and --found-late are mutually exclusive")
+        if args.kind != "direct-change":
+            raise ValueError("--standalone requires --kind direct-change")
+        if args.spec is not None:
+            raise ValueError("--spec cannot be used with --standalone (standalone work is not bound to a milestone)")
+        if args.work:
+            raise ValueError("--work is only for --found-late; use --work-ref with --standalone")
+        if frozen(root) > finished(root):
+            raise ValueError("--standalone is only for work outside an open milestone; omit --standalone for the open milestone")
+    else:
+        if getattr(args, "recorded_after_edit", False) or getattr(args, "commits", None) or getattr(args, "prior_consent_evidence", ""):
+            raise ValueError("--recorded-after-edit, --commits, and --prior-consent-evidence require --standalone")
+        if getattr(args, "consented_at", "") or getattr(args, "work_ref", "") or getattr(args, "repo", ""):
+            raise ValueError("--consented-at, --work-ref, and --repo require --standalone")
     if not args.found_late and not args.approved.strip():
         raise ValueError("--approved needs the CEO's own words. Ask first; a breach already made is --found-late")
     if args.work and not args.found_late:
@@ -371,9 +812,74 @@ def record(root: Path, args: argparse.Namespace) -> None:
     if args.kind != "method" and not args.files:
         raise ValueError(f"--files must name each file for {args.kind}")
     for file in args.files:
-        if file.startswith("/") or ".." in Path(file).parts or any(c in file for c in "*?["):
+        if not _is_valid_rel_file(file):
             raise ValueError(f"name one file, not {file}")
-    records(root)   # never append to a record that cannot be read
+    existing = records(root)   # never append to a record that cannot be read
+    if standalone:
+        now_utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+        recorded_at = now_utc.isoformat().replace("+00:00", "Z")
+        consented_at = (args.consented_at or "").strip() or recorded_at
+        repo = (args.repo or "").strip().lower() or repo_identity(root)
+        repo_root = repo_root_commit(root, "HEAD")
+        base = git(root, "rev-parse", "HEAD^{commit}").strip()
+        work_ref = (args.work_ref or "").strip() or args.why.strip()
+        commits_resolved: list[str] | None = None
+        if args.commits:
+            commits_resolved = [git(root, "rev-parse", "--verify", f"{c}^{{commit}}").strip() for c in args.commits]
+            commits_resolved = list(dict.fromkeys(commits_resolved))
+        seed = json.dumps({
+            "repo": repo, "repo_root": repo_root, "base": base, "by": args.by.strip(),
+            "files": sorted(set(args.files)), "work": work_ref, "consented_at": consented_at,
+            "recorded_at": recorded_at, "n": len(existing),
+        }, sort_keys=True)
+        auth_id = hashlib.sha256(seed.encode()).hexdigest()[:12]
+        row: dict[str, object] = {
+            "date": now_utc.date().isoformat(),
+            "spec": 0,
+            "after": finished(root),
+            "scope": "standalone",
+            "auth_id": auth_id,
+            "repo": repo,
+            "repo_root": repo_root,
+            "base": base,
+            "kind": args.kind,
+            "files": sorted(set(args.files)),
+            "by": args.by.strip(),
+            "why": args.why.strip(),
+            "work": work_ref,
+            "approved": args.approved.strip(),
+            "consented_at": consented_at,
+            "recorded_at": recorded_at,
+            "found_late": False,
+        }
+        if commits_resolved is not None:
+            row["commits"] = commits_resolved
+        if args.recorded_after_edit:
+            row["recorded_after_edit"] = True
+            row["prior_consent_evidence"] = (args.prior_consent_evidence or "").strip()
+        ok, err = validate_standalone(row)
+        if not ok:
+            raise ValueError(err)
+        if args.recorded_after_edit:
+            consented_dt = parse_iso_ts(consented_at)
+            assert consented_dt is not None
+            for csha in commits_resolved or []:
+                cdt = parse_iso_ts(commit_metadata(root, csha)["committed_at"])
+                if cdt is None or consented_dt > cdt:
+                    raise ValueError(
+                        f"consented_at ({consented_at}) is after commit {csha[:9]} ({commit_metadata(root, csha)['committed_at']}); "
+                        "cannot record as prior authorization — use --found-late for retrospective acceptance"
+                    )
+        with (root / RECORD).open("a") as out:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if args.recorded_after_edit:
+            hint = " — historical post-edit note only (does not establish pre-edit ancestry for release; use --found-late --approved for retrospective release acceptance)"
+        elif commits_resolved:
+            hint = ""
+        else:
+            hint = f" — include trailer 'Swbp-Auth: {auth_id}' or 'Swbp-Work: {work_ref}' in the edit commit"
+        print(f"recorded: standalone prior authorization ({auth_id}), {args.kind}, {', '.join(row['files'])}{hint}")
+        return
     work = work_meant(root, args) if args.found_late else ""
     row = {"date": datetime.date.today().isoformat(), "spec": frozen(root) if args.spec is None else args.spec,
            "after": finished(root), "kind": args.kind, "files": sorted(set(args.files)), "by": args.by, "why": args.why,
@@ -397,6 +903,13 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--found-late", action="store_true")
     add.add_argument("--spec", type=int)
     add.add_argument("--work", default="", help="with --found-late, where two branches accepted the number: the [success] commit meant")
+    add.add_argument("--standalone", action="store_true", help="CEO prior authorization for a standalone direct edit outside any milestone (D-347)")
+    add.add_argument("--repo", default="", help="with --standalone, override canonical repo slug (defaults to git origin or repo folder)")
+    add.add_argument("--work-ref", default="", help="with --standalone, specific work/change scope identifier (defaults to --why)")
+    add.add_argument("--consented-at", default="", help="with --standalone, ISO-8601 timestamp with TZ when the CEO gave consent")
+    add.add_argument("--recorded-after-edit", action="store_true", help="with --standalone, record genuine prior CEO consent after the edit commit")
+    add.add_argument("--commits", nargs="+", default=None, help="with --standalone, explicit commit SHA(s) bound to this authorization")
+    add.add_argument("--prior-consent-evidence", default="", help="with --standalone --recorded-after-edit, recorded context for prior consent (self-declared under single-user trust model)")
     direct = commands.add_parser("direct")
     direct.add_argument("--lanes", default="src/")
     said = commands.add_parser("verdict")
