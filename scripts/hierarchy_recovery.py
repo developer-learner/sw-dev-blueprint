@@ -523,19 +523,6 @@ def mark_tpm_escalated(
     return state
 
 
-def record_environment_verdict(state_path: Path) -> int:
-    """Count an EM transient_or_environmental verdict for this task and return the count.
-
-    The verdict halts for the operator and spends no EM intervention, so an
-    operator re-run can recover after a real environment repair. Counting it
-    stops a second such verdict on the same task from halting again with a
-    fresh EM consult each time (D2 audit): the caller escalates to the TPM."""
-    state = load_state(state_path)
-    state["environment_verdicts"] = int(state.get("environment_verdicts") or 0) + 1
-    save_state(state_path, state)
-    return int(state["environment_verdicts"])
-
-
 def mark_recovery_succeeded(state_path: Path) -> None:
     """Mark an in-progress EM recovery as succeeded once whole-file acceptance passes."""
     if not state_path.is_file():
@@ -701,7 +688,7 @@ def format_recovery_summary(state_path: Path) -> str:
 def _cli(argv: list[str]) -> int:
     if not argv:
         raise ValueError(
-            "usage: hierarchy_recovery.py <stage|can-intervene|build-prompt|validate|start|brief|check|record-failure|mark-escalated|record-environment|mark-succeeded|summary> ..."
+            "usage: hierarchy_recovery.py <stage|can-intervene|build-prompt|validate|start|brief|check|record-failure|mark-escalated|mark-succeeded|summary> ..."
         )
     cmd, *args = argv
     if cmd == "stage":
@@ -782,9 +769,6 @@ def _cli(argv: list[str]) -> int:
         diag = json.loads(Path(args[2]).read_text()) if len(args) > 2 and args[2] != "-" and Path(args[2]).is_file() else None
         count = len(args) > 3 and args[3] == "1"
         mark_tpm_escalated(state_path, outcome, diagnosis=diag, count_intervention=count)
-        return 0
-    if cmd == "record-environment":
-        print(record_environment_verdict(Path(args[0])))
         return 0
     if cmd == "mark-succeeded":
         mark_recovery_succeeded(Path(args[0]))
