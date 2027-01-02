@@ -435,23 +435,44 @@ def _parse_meta_file(path: Path) -> tuple[str, dict[str, Any]]:
     return sanitize_text(meta.get("model", ""), limit=160), metrics
 
 
-def _sanitize_artifact_file_in_place(path: Path) -> None:
-    """Redact secrets and enforce MAX_ARTIFACT_BYTES on a raw-copied artifact."""
+def _sanitize_artifact_file_in_place(path: Path) -> bool:
+    """Redact secrets and enforce MAX_ARTIFACT_BYTES on a raw-copied artifact.
+
+    Returns True only when the file is verified sanitized on disk; returns False
+    (with an evidence-gap warning) on any missing/symlink/binary/write failure.
+    """
+    tmp_name: str | None = None
     try:
         if not path.is_file() or path.is_symlink():
-            return
+            warn_gap(f"cannot sanitize missing or symlinked artifact {path}")
+            return False
         raw = path.read_bytes()
+        if b"\x00" in raw:
+            warn_gap(f"cannot sanitize binary artifact {path}")
+            return False
         truncated = len(raw) > MAX_ARTIFACT_BYTES
         text = raw[:MAX_ARTIFACT_BYTES].decode("utf-8", errors="replace")
         clean = sanitize_text(text, limit=MAX_ARTIFACT_BYTES)
         if truncated:
             clean += "\n...[truncated]"
         if clean.encode("utf-8") != raw:
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text(clean, encoding="utf-8")
-            tmp.replace(path)
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp",
+                delete=False, encoding="utf-8",
+            ) as fh:
+                tmp_name = fh.name
+                fh.write(clean)
+            os.replace(tmp_name, path)
+            tmp_name = None
+        return True
     except OSError as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
         warn_gap(f"could not sanitize artifact {path}: {exc}")
+        return False
 
 
 def consolidate_raw(
@@ -460,6 +481,7 @@ def consolidate_raw(
     run_id: str = "",
     raw_path: Path | None = None,
     unlink_raw: bool = True,
+    raise_on_error: bool = False,
 ) -> int:
     """Fold a raw JSONL log (default `.measurement/loop-raw.jsonl`) into `.measurement/loop-events.jsonl`."""
     src_raw = raw_path if raw_path is not None else (root / RAW_REL)
@@ -564,8 +586,25 @@ def consolidate_raw(
                 seen_keys.add(clean_dedupe)
             new_rows.append(row)
 
+        failed_arts: set[str] = set()
         for ap in sorted(artifacts_to_sanitize):
-            _sanitize_artifact_file_in_place(ap)
+            if not _sanitize_artifact_file_in_place(ap):
+                try:
+                    failed_arts.add(ap.relative_to(root).as_posix())
+                except ValueError:
+                    failed_arts.add(str(ap))
+                if ap.is_file() and not ap.is_symlink():
+                    try:
+                        ap.unlink()
+                    except OSError as uexc:
+                        warn_gap(f"could not remove unsanitized artifact {ap}: {uexc}")
+
+        if failed_arts:
+            for row in new_rows:
+                arts = row.get("artifacts")
+                if isinstance(arts, dict):
+                    for k in [k for k, v in arts.items() if isinstance(v, str) and v in failed_arts]:
+                        arts.pop(k, None)
 
         if new_rows:
             with log_path.open("a", encoding="utf-8") as fh:
@@ -580,6 +619,8 @@ def consolidate_raw(
         return len(new_rows)
     except (OSError, ValueError, TypeError) as exc:
         warn_gap(f"failed to consolidate {RAW_REL}: {exc}")
+        if raise_on_error:
+            raise
         return 0
 
 
@@ -634,7 +675,8 @@ def _cli(argv: list[str] | None = None) -> int:
     cf.add_argument("src", type=Path)
 
     sf = sub.add_parser("sanitize-file")
-    sf.add_argument("paths", type=Path, nargs="+")
+    sf.add_argument("--print-ok", action="store_true")
+    sf.add_argument("paths", nargs="+")
 
     it = sub.add_parser("interrupted")
     it.add_argument("--run-id", default=None)
@@ -679,13 +721,21 @@ def _cli(argv: list[str] | None = None) -> int:
         print(json.dumps(out))
         return 0
     if args.cmd == "consolidate-file":
-        added = consolidate_raw(args.root, raw_path=args.src, unlink_raw=False)
+        try:
+            added = consolidate_raw(args.root, raw_path=args.src, unlink_raw=False, raise_on_error=True)
+        except (OSError, ValueError, TypeError):
+            return 1
         print(f"loop-events.jsonl: consolidated {added} raw row(s)")
         return 0
     if args.cmd == "sanitize-file":
-        for p in args.paths:
-            _sanitize_artifact_file_in_place(p)
-        return 0
+        all_ok = True
+        for raw_p in args.paths:
+            if _sanitize_artifact_file_in_place(Path(raw_p)):
+                if args.print_ok:
+                    print(raw_p)
+            else:
+                all_ok = False
+        return 0 if all_ok else 1
     if args.cmd == "interrupted":
         print(json.dumps(find_interrupted(args.root, run_id=args.run_id), indent=2))
         return 0

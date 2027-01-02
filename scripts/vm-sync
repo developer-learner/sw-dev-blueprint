@@ -85,8 +85,8 @@ RECORDS="$(git -C "$PROJECT" rev-parse --absolute-git-dir)/swbp-vm"
 
 # pull_telemetry <vm workspace> — D-207 (see header). Best-effort.
 pull_telemetry() {
-  local ws="$1" tdir rel
-  tdir="$(mktemp -d "${TMPDIR:-/tmp}/vm-sync-telemetry.XXXXXX")"
+  local ws="$1" tdir rel tmp_base="${TMPDIR:-/tmp}"
+  tdir="$(mktemp -d "${tmp_base%/}/vm-sync-telemetry.XXXXXX")"
   for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl .measurement/role-failures.jsonl .measurement/loop-events.jsonl .measurement/loop-raw.jsonl; do
     vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel")" 2>/dev/null || continue
     if ! git -C "$PROJECT" check-ignore -q "$rel"; then
@@ -219,13 +219,19 @@ PYMETRICS
     if [ "${#pulled_arts[@]}" -gt 0 ]; then
       local -a staged_paths=()
       for art in "${pulled_arts[@]}"; do staged_paths+=("$tdir/staged/$art"); done
-      if python3 "$HERE/loop_history.py" --root "$PROJECT" sanitize-file "${staged_paths[@]}" 2>/dev/null; then
-        for art in "${pulled_arts[@]}"; do
+      local ok_file="$tdir/sanitized-ok.txt" san_rc=0 promoted=0 skipped=0
+      python3 "$HERE/loop_history.py" --root "$PROJECT" sanitize-file --print-ok "${staged_paths[@]}" > "$ok_file" || san_rc=$?
+      for art in "${pulled_arts[@]}"; do
+        if grep -Fqx "$tdir/staged/$art" "$ok_file" 2>/dev/null; then
           mkdir -p "$PROJECT/$(dirname "$art")"
           mv "$tdir/staged/$art" "$PROJECT/$art"
-        done
-      else
-        echo "vm-sync: warning — artifact sanitization failed; skipped ${#pulled_arts[@]} artifact(s)" >&2
+          promoted=$((promoted + 1))
+        else
+          skipped=$((skipped + 1))
+        fi
+      done
+      if [ "$san_rc" -ne 0 ] || [ "$skipped" -gt 0 ]; then
+        echo "vm-sync: warning — artifact sanitization failed for $skipped of ${#pulled_arts[@]} artifact(s); promoted $promoted sanitized artifact(s), skipped unsanitized" >&2
       fi
     fi
   fi

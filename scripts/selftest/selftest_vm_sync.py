@@ -859,3 +859,39 @@ def test_vm_sync_exec_interrupted_137_preserves_and_sanitizes_raw_events_and_art
     assert [ev["event_id"] for ev in host_events_after] == ["e1", "e2"]
     assert not (host_meas / "loop-raw.jsonl").exists()
 
+
+def test_vm_sync_never_promotes_unsanitized_artifact_and_preserves_healthy_sibling(env):
+    """When sanitization fails on one pulled artifact, vm-sync must warn visibly,
+    never promote the unsanitized artifact to the host, preserve healthy sanitized siblings,
+    and never alter the orchestrate/vm-sync exit status."""
+    host, _vm, e = env
+    _ignore_telemetry(host)
+    run, ws = start(host, e)
+
+    bad_secret = "DUMMY_UNSANITIZED_LEAK_778899"
+    good_secret = "DUMMY_SIBLING_CLEAN_334455"
+    meas = ws / ".measurement"
+    art = meas / "artifacts" / "r2"
+    art.mkdir(parents=True, exist_ok=True)
+    # Binary NUL byte forces _sanitize_artifact_file_in_place to fail closed.
+    (art / "bad-binary.diff").write_bytes(f"\x00+API_KEY={bad_secret}\n".encode("utf-8"))
+    (art / "good-sibling.diff").write_text(f"+API_KEY={good_secret}\n+return a + b\n", encoding="utf-8")
+
+    r = vm_sync(e, "exec", str(host), run, "--", "sh", "-c", "exit 0 # orchestrate")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "WARNING [evidence-gap]" in r.stderr
+    assert "artifact sanitization failed" in r.stderr
+
+    host_art = host / ".measurement" / "artifacts" / "r2"
+    assert not (host_art / "bad-binary.diff").exists()
+    assert (host_art / "good-sibling.diff").is_file()
+    good_text = (host_art / "good-sibling.diff").read_text(encoding="utf-8")
+    assert "+return a + b" in good_text
+    assert good_secret not in good_text
+    for p in (host / ".measurement").rglob("*"):
+        if p.is_file():
+            content = p.read_bytes()
+            assert bad_secret.encode("utf-8") not in content
+            assert good_secret.encode("utf-8") not in content
+
+

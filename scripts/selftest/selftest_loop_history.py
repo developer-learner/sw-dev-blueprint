@@ -815,3 +815,85 @@ def test_e2e_real_orchestrate_sh_failure_to_success_resume_preserves_both_execut
     assert run_starts[1]["parent_event_id"] == run_finishes[0]["event_id"]
     assert run_finishes[0]["parent_event_id"] == run_starts[0]["event_id"]
     assert run_finishes[1]["parent_event_id"] == run_starts[1]["event_id"]
+
+
+def test_sanitize_file_cli_and_consolidate_fail_closed_on_forced_failure(tmp_path: Path, capsys) -> None:
+    """Forced temp-file write failure must exit non-zero, warn visibly, and never mark the failed
+    artifact ok while still sanitizing and reporting healthy siblings."""
+    ro_dir = tmp_path / "ro"
+    rw_dir = tmp_path / "rw"
+    ro_dir.mkdir()
+    rw_dir.mkdir()
+    bad_secret = "DUMMY_FORCED_FAIL_SECRET_112233"
+    good_secret = "DUMMY_SIBLING_SECRET_445566"
+    bad_art = ro_dir / "rejected-bad.diff"
+    good_art = rw_dir / "rejected-good.diff"
+    bad_art.write_text(f"+API_KEY={bad_secret}\n", encoding="utf-8")
+    good_art.write_text(f"+API_KEY={good_secret}\n+return 1\n", encoding="utf-8")
+
+    os.chmod(ro_dir, 0o555)
+    try:
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPTS_DIR / "loop_history.py"),
+                "--root",
+                str(tmp_path),
+                "sanitize-file",
+                "--print-ok",
+                str(bad_art),
+                str(good_art),
+            ],
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        os.chmod(ro_dir, 0o755)
+
+    assert res.returncode == 1
+    assert "WARNING [evidence-gap]" in res.stderr
+    ok_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    assert ok_lines == [str(good_art)]
+    good_text = good_art.read_text(encoding="utf-8")
+    assert good_secret not in good_text
+    assert "+return 1" in good_text
+
+    # In consolidate_raw, an unsanitizable artifact (binary NUL) is removed and stripped from
+    # event refs without interrupting consolidation of healthy sibling artifacts.
+    meas = tmp_path / ".measurement"
+    art_dir = meas / "artifacts" / "r-fail"
+    art_dir.mkdir(parents=True)
+    bin_art = art_dir / "bad-bin.diff"
+    sib_art = art_dir / "good-sib.diff"
+    bin_art.write_bytes(b"\x00API_KEY=DUMMY_BIN_SECRET_999\n")
+    sib_art.write_text(f"+API_KEY={good_secret}\n+return 2\n", encoding="utf-8")
+    (meas / "loop-raw.jsonl").write_text(
+        json.dumps(
+            {
+                "event_id": "evt-fc-1",
+                "ts": "2027-01-01T12:00:00Z",
+                "event_type": "coder_attempt_finished",
+                "dedupe_key": "v1:r-fail:T1:a1:finished",
+                "context": {"spec_version": 1, "run_id": "r-fail", "task_id": "T1"},
+                "actor": {"role": "coder", "stage": "coder_routine"},
+                "observed": {"execution_status": "failed"},
+                "artifacts": {
+                    "bad_ref": ".measurement/artifacts/r-fail/bad-bin.diff",
+                    "good_ref": ".measurement/artifacts/r-fail/good-sib.diff",
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    added = loop_history.consolidate_raw(tmp_path)
+    assert added == 1
+    assert "WARNING [evidence-gap]" in capsys.readouterr().err
+    assert not bin_art.exists()
+    assert sib_art.is_file()
+    assert good_secret not in sib_art.read_text(encoding="utf-8")
+    events = loop_history.load_events(tmp_path)
+    assert len(events) == 1
+    assert "bad_ref" not in events[0]["artifacts"]
+    assert events[0]["artifacts"]["good_ref"] == ".measurement/artifacts/r-fail/good-sib.diff"
+
