@@ -716,6 +716,74 @@ dashboard_refresh() {
 # Persist one run's terminal measurement while its timing source still exists.
 # The success path calls this before teardown; record_exit covers every other
 # termination path. Measurement remains report-only and can never fail a run.
+# Lightweight pure-bash append-only loop-history helpers.
+# Zero Python subprocesses during execution; single post-run `loop_history.py finalize`.
+_lh_enabled() {
+  [ "${SWBP_LOOP_HISTORY:-1}" = "1" ] && [ -f "${PLANE_DIR:-.}/scripts/loop_history.py" ]
+}
+_lh_jstr() {
+  local s="${1:-}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\033'/}"
+  s="${s//$'\f'/ }"
+  s="${s//$'\b'/ }"
+  printf '"%s"' "$s"
+}
+_lh_int() {
+  case "${1:-}" in
+    ''|*[!0-9]*) printf '0' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+_lh_signed_int() {
+  case "${1:-}" in
+    ''|-|*[!0-9-]*|?*-*) printf '1' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+_lh_next_eid() {
+  _LH_SEQ=$(( ${_LH_SEQ:-0} + 1 ))
+  printf -v "$1" 'evt-%s-%s' "${SWBP_EXEC_ID:-${RUN_STAMP:-run}}" "$_LH_SEQ"
+}
+_lh_append_raw() {
+  _lh_enabled || return 0
+  local line="$1" raw="$MEAS_DIR/loop-raw.jsonl"
+  mkdir -p "$MEAS_DIR" 2>/dev/null || true
+  [ -f "$MEAS_DIR/.gitignore" ] || printf '*\n' > "$MEAS_DIR/.gitignore" 2>/dev/null || true
+  if [ -L "$raw" ] || ! printf '%s\n' "$line" >> "$raw" 2>/dev/null; then
+    echo "loop-history: WARNING [evidence-gap]: could not append to $raw" >&2
+  fi
+}
+_lh_copy_artifact() {
+  _lh_enabled || return 0
+  local src="$1" label="$2"
+  [ -f "$src" ] && [ ! -L "$src" ] || return 0
+  local sz
+  sz=$(wc -c < "$src" 2>/dev/null | tr -d ' ' || echo 0)
+  [ "${sz:-0}" -gt 0 ] && [ "${sz:-0}" -le 262144 ] || return 0
+  local rslug="${SWBP_RUN_ID:-v${FROZEN_V:-0}}"
+  rslug="${rslug//[^A-Za-z0-9._-]/-}"
+  local lslug="${label//[^A-Za-z0-9._-]/-}"
+  local dest="$MEAS_DIR/artifacts/$rslug/$lslug"
+  mkdir -p "$MEAS_DIR/artifacts/$rslug" 2>/dev/null || return 0
+  if cp "$src" "$dest" 2>/dev/null; then
+    printf '.measurement/artifacts/%s/%s' "$rslug" "$lslug"
+  fi
+}
+_lh_finalize() {
+  _lh_enabled || return 0
+  local spec="$1" run_id="$2" snap="${3:-0}"
+  local spec_num; spec_num=$(_lh_int "$spec")
+  local -a fargs=(finalize --spec "$spec_num" --run-id "$run_id")
+  [ "$snap" != "1" ] || fargs+=(--snapshot-hierarchy)
+  python3 "${PLANE_DIR:-.}/scripts/loop_history.py" "${fargs[@]}" >/dev/null 2>&1 \
+    || echo "loop-history: WARNING [evidence-gap]: post-run loop_history finalize failed" >&2
+}
+
 record_measurement() {  # record_measurement <rc> <phase> <task>
   local rc="$1" phase="$2" task="$3"
   mkdir -p "$MEAS_DIR" 2>/dev/null || true
@@ -725,6 +793,25 @@ record_measurement() {  # record_measurement <rc> <phase> <task>
     local spec="${FROZEN_V:-$(cat "$APPROVED/VERSION" 2>/dev/null || echo unknown)}" stop=""
     [ "$rc" = 0 ] || stop=" class=${FAILURE_CLASS:-unknown} reason=${STOP_REASON:-}"
     meas "exit rc=$rc phase=${phase:-<none>} task=${task:-<none>} spec=$spec plane=${SWBP_PLANE_SHA:-unpinned} revisions=$(plan_revisions_used) fault_role=${FAULT_ROLE:-pipeline} elapsed=$(run_elapsed)s run=${RUN_STAMP:-none}$stop"
+    if _lh_enabled; then
+      local _lh_run="${SWBP_RUN_ID:-${RUN_STAMP:-none}}"
+      local _lh_exec_seq="${SWBP_EXEC_SEQ:-1}"
+      local _lh_exec_id="${SWBP_EXEC_ID:-${_lh_run}-e${_lh_exec_seq}}"
+      local _lh_rc; _lh_rc=$(_lh_signed_int "$rc")
+      local _lh_st="failed"
+      [ "$_lh_rc" = "0" ] && _lh_st="succeeded"
+      [ "$_lh_rc" = "130" ] && _lh_st="interrupted"
+      local _lh_ts; _lh_ts=$(date -u +%FT%TZ)
+      local _lh_eid=""; _lh_next_eid _lh_eid
+      local _lh_dkey="v${spec}:${_lh_run}:exec:${_lh_exec_seq}:run:finished"
+      local _lh_raw
+      _lh_raw="{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"run_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${LOOP_RUN_EVENT_ID:-}"),\"context\":{\"spec_version\":$(_lh_int "$spec"),\"run_id\":$(_lh_jstr "$_lh_run"),\"exec_id\":$(_lh_jstr "$_lh_exec_id"),\"exec_seq\":$(_lh_int "$_lh_exec_seq"),\"bp_rev\":$(_lh_jstr "${SWBP_PLANE_SHA:-}"),\"task_id\":$(_lh_jstr "$task")},\"actor\":{\"role\":\"pipeline\",\"stage\":\"exit\"},\"metrics\":{\"elapsed_s\":$(_lh_int "$(run_elapsed)"),\"plan_revisions\":$(_lh_int "$(plan_revisions_used)")},\"observed\":{\"execution_status\":$(_lh_jstr "$_lh_st"),\"exit_code\":$_lh_rc,\"phase\":$(_lh_jstr "$phase"),\"fault_role\":$(_lh_jstr "${FAULT_ROLE:-pipeline}"),\"failure_class\":$(_lh_jstr "${FAILURE_CLASS:-}"),\"stop_reason\":$(_lh_jstr "${STOP_REASON:-}")}}"
+      _lh_append_raw "$_lh_raw"
+      [ ! -d "$STATE_DIR" ] || printf '%s\n' "$_lh_eid" > "$STATE_DIR/loop-last-run-event-id" 2>/dev/null || true
+      local _lh_snap=0
+      if [ "$_lh_rc" = "0" ] || [ -d "$STATE_DIR/hierarchy-$spec" ]; then _lh_snap=1; fi
+      _lh_finalize "$spec" "$_lh_run" "$_lh_snap"
+    fi
   fi
 }
 
@@ -1113,6 +1200,22 @@ mark "pre-flight done (spec v$FROZEN_V)"
 source "$PLANE_DIR/scripts/git-provenance.sh"
 SWBP_RUN_ID="$(swbp_run_id "$FROZEN_V")"
 export SWBP_RUN_ID
+_lh_prev_seq=$(cat "$STATE_DIR/loop-exec-seq" 2>/dev/null || echo 0)
+case "$_lh_prev_seq" in ''|*[!0-9]*) _lh_prev_seq=0 ;; esac
+SWBP_EXEC_SEQ=$(( _lh_prev_seq + 1 ))
+printf '%s\n' "$SWBP_EXEC_SEQ" > "$STATE_DIR/loop-exec-seq" 2>/dev/null || true
+SWBP_EXEC_ID="${SWBP_RUN_ID}-e${SWBP_EXEC_SEQ}"
+export SWBP_EXEC_SEQ SWBP_EXEC_ID
+_lh_prev_run_eid=$(cat "$STATE_DIR/loop-last-run-event-id" 2>/dev/null || true)
+LOOP_RUN_EVENT_ID=""
+if _lh_enabled; then
+  _lh_next_eid LOOP_RUN_EVENT_ID
+  _lh_ts=$(date -u +%FT%TZ)
+  _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID}:exec:${SWBP_EXEC_SEQ}:run:started"
+  _lh_resumed=false; [ "$SWBP_EXEC_SEQ" -gt 1 ] && _lh_resumed=true
+  _lh_append_raw "{\"event_id\":$(_lh_jstr "$LOOP_RUN_EVENT_ID"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"run_started\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "$_lh_prev_run_eid"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "$SWBP_RUN_ID"),\"exec_id\":$(_lh_jstr "$SWBP_EXEC_ID"),\"exec_seq\":$(_lh_int "$SWBP_EXEC_SEQ"),\"bp_rev\":$(_lh_jstr "${SWBP_PLANE_SHA:-}"),\"run_stamp\":$(_lh_jstr "${RUN_STAMP:-}")},\"actor\":{\"role\":\"pipeline\",\"stage\":\"start\"},\"observed\":{\"execution_status\":\"started\",\"resumed\":$_lh_resumed}}"
+  printf '%s\n' "$LOOP_RUN_EVENT_ID" > "$STATE_DIR/loop-last-run-event-id" 2>/dev/null || true
+fi
 
 # D-116: the EM's standing context is a generated minimal summary (standing
 # rules + per-file map), never the accumulated standing ERD — the milestone
@@ -3842,6 +3945,57 @@ note_acceptance() {
     "$2" "$([ "$4" = 1 ] && echo true || echo false)" "$FROZEN_V" "$3" > "$TASK_STATE/$1.accepted"
   rm -f "$TASK_STATE/$1.smoked"
 }
+# record_task_verified_pass <id> <file> — close L1/L2 recovery records only
+# once whole-file/deferred acceptance actually passes.
+record_task_verified_pass() {
+  local _tid="$1" _tfile="$2" _rf_em_int=0 _rf_em_verdict="" _rf_strikes=0 _rf_origin="" _rf_em_json="" _rf_final_idx="" _rf_cr_json=""
+  if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" ]; then
+    python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-succeeded "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" 2>/dev/null || true
+  fi
+  if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
+    python3 "$PLANE_DIR/scripts/role_failure_log.py" record-verification \
+      --task-id "$_tid" --file "$_tfile" --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" \
+      --status verified_pass --verification "acceptance_pass" >/dev/null 2>&1 || true
+    if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" ]; then
+      _rf_em_int=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0))" "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" 2>/dev/null || echo 0)
+      _rf_em_verdict=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); h=d.get('recovery_history') or []; print((d.get('corrective_plan') or {}).get('verdict') or (h[-1].get('verdict') if h else ''))" "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" 2>/dev/null || true)
+    fi
+    _rf_strikes=$(counter "$_tid" strikes)
+    if [ "$_rf_em_int" -gt 0 ]; then
+      _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$_rf_em_verdict" 2>/dev/null || echo UNRESOLVED)
+      _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'recovered', 'verdict': sys.argv[1]}))" "$_rf_em_verdict" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
+      python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
+        --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$_tid" --file "$_tfile" \
+        --dedupe-key "v${FROZEN_V:-0}:${_tid}:${_tfile}:acceptance:L2:verified_pass" \
+        --role em --origin "$_rf_origin" --explanation "Task passed after bounded EM corrective recovery (${_rf_em_verdict:-unknown})" \
+        --level L2 --verification "acceptance_pass" --status verified_pass \
+        --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
+    elif [ "$_rf_strikes" -gt 0 ]; then
+      if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" ]; then
+        _rf_final_idx=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('index',0)))" "$STATE_DIR/hierarchy-$FROZEN_V/$_tid" 2>/dev/null || true)
+      fi
+      _rf_cr_json=$(python3 -c "import json,sys; d={'attempted':True,'strikes':int(sys.argv[1]),'outcome':'recovered','scope':'final_acceptance'}; idx=sys.argv[2]; idx.isdigit() and d.__setitem__('group_index',int(idx)); print(json.dumps(d))" "$_rf_strikes" "$_rf_final_idx" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
+      python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
+        --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$_tid" --file "$_tfile" \
+        ${_rf_final_idx:+--group-index "$_rf_final_idx"} \
+        --dedupe-key "v${FROZEN_V:-0}:${_tid}:${_tfile}:${_rf_final_idx:+group:${_rf_final_idx}:}acceptance:L1:verified_pass" \
+        --role coder --origin CODER_LIMITATION --explanation "Task passed after bounded coder self-repair (${_rf_strikes} strike(s))" \
+        --level L1 --verification "acceptance_pass" --status verified_pass \
+        --coder-recovery-json "$_rf_cr_json" >/dev/null 2>&1 || true
+    fi
+  fi
+  if _lh_enabled; then
+    local _lh_em_n; _lh_em_n=$(_lh_int "${_rf_em_int:-0}")
+    local _lh_st_n; _lh_st_n=$(_lh_int "${_rf_strikes:-0}")
+    local _lh_layer="none" _lh_att=false
+    if [ "$_lh_em_n" -gt 0 ]; then _lh_layer="L2_em_corrective"; _lh_att=true
+    elif [ "$_lh_st_n" -gt 0 ]; then _lh_layer="L1_coder_repair"; _lh_att=true; fi
+    local _lh_ts; _lh_ts=$(date -u +%FT%TZ)
+    local _lh_eid=""; _lh_next_eid _lh_eid
+    local _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:task:${_tid}:verified_pass"
+    _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"task_verification_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$_tid"),\"target_file\":$(_lh_jstr "$_tfile")},\"actor\":{\"role\":\"pipeline\",\"stage\":\"acceptance\"},\"observed\":{\"execution_status\":\"succeeded\",\"verification\":{\"status\":\"verified_pass\"},\"task_progress\":{\"task_completed\":true}},\"recovery\":{\"recovery_layer\":$(_lh_jstr "$_lh_layer"),\"attempted\":$_lh_att,\"verified_recovered\":$_lh_att}}"
+  fi
+}
 accept_deferred() {
   accept_untested_deferred
   local id file waiting="$DEFERRED" line ids ran
@@ -3862,6 +4016,7 @@ accept_deferred() {
     fi
     printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
     note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
+    record_task_verified_pass "$id" "$file"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -3931,6 +4086,7 @@ accept_untested_deferred() {
     fi
     printf '%s\n' "$digest" > "$TASK_STATE/$id.sha256"
     note_acceptance "$id" "$digest" "$ran" "$(cat "$TASK_STATE/$id.smoked" 2>/dev/null || echo 0)"
+    record_task_verified_pass "$id" "$file"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -4172,6 +4328,17 @@ while :; do
   elif [ "$hier_stage" = "repair" ] || [ "$strikes" -gt 0 ] || [ -f "$TASK_STATE/$id.lastfail" ]; then
     CODER_STAGE="coder_repair"
   fi
+  _lh_attempt_eid=""
+  _lh_rejected_ref=""
+  _lh_attempt_committed=""
+  _lh_attempt_diff_stat=""
+  _lh_attempt_status=""
+  if [ "$recheck" != 1 ] && [ "$no_edit" != "1" ] && _lh_enabled; then
+    _lh_next_eid _lh_attempt_eid
+    _lh_ts=$(date -u +%FT%TZ)
+    _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:a${attempt}:started"
+    _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_attempt_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"coder_attempt_started\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${LOOP_RUN_EVENT_ID:-}"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"attempt\":$(_lh_int "$attempt"),\"hier_stage\":$(_lh_jstr "$hier_stage")},\"actor\":{\"role\":\"coder\",\"stage\":$(_lh_jstr "$CODER_STAGE")},\"observed\":{\"execution_status\":\"started\",\"verification\":{\"status\":\"not_run\"},\"task_progress\":{\"task_completed\":false}}}"
+  fi
   if [ "$recheck" = 1 ]; then
     coder_ok=1
   elif [ "$no_edit" = "1" ]; then
@@ -4182,6 +4349,12 @@ while :; do
   else
     coder_ok=0
     if [ -n "$CODER_BLOCK" ]; then
+      if _lh_enabled; then
+        _lh_ts=$(date -u +%FT%TZ)
+        _lh_next_eid _lh_eid
+        _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:a${attempt}:finished"
+        _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"coder_attempt_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"meta_path\":$(_lh_jstr "$LOG_DIR/$id-a$attempt.meta"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"attempt\":$(_lh_int "$attempt"),\"hier_stage\":$(_lh_jstr "$hier_stage")},\"actor\":{\"role\":\"coder\",\"stage\":$(_lh_jstr "$CODER_STAGE")},\"observed\":{\"execution_status\":\"refused\",\"file_changed\":false,\"failure_evidence\":$(_lh_jstr "${CODER_BLOCK:0:800}"),\"verification\":{\"status\":\"not_run\"},\"task_progress\":{\"task_completed\":false}}}"
+      fi
       repair_stop "$CODER_BLOCK"
       continue
     fi
@@ -4191,12 +4364,24 @@ while :; do
     group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
     if [ "$hier_stage" = "corrective" ]; then
       if ! group_result=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" check "$group_state" "$file" "$attempt" 2>&1); then
+        if _lh_enabled; then
+          _lh_rej_tmp=$(mktemp)
+          git diff -- "$file" > "$_lh_rej_tmp" 2>/dev/null || true
+          [ ! -s "$_lh_rej_tmp" ] || _lh_rejected_ref=$(_lh_copy_artifact "$_lh_rej_tmp" "rejected-${id}-a${attempt}.diff")
+          rm -f "$_lh_rej_tmp"
+        fi
         git restore --source=HEAD --worktree -- "$file" || die "cannot undo rejected corrective edit for $id"
         CODER_EVIDENCE="$group_result"
         CODER_CATCH="apply-edit-blocks"
         coder_ok=0
       fi
     elif ! group_result=$(python3 "$HIERARCHY" check "$group_state" "$file" 2>&1); then
+      if _lh_enabled; then
+        _lh_rej_tmp=$(mktemp)
+        git diff -- "$file" > "$_lh_rej_tmp" 2>/dev/null || true
+        [ ! -s "$_lh_rej_tmp" ] || _lh_rejected_ref=$(_lh_copy_artifact "$_lh_rej_tmp" "rejected-${id}-a${attempt}.diff")
+        rm -f "$_lh_rej_tmp"
+      fi
       git restore --source=HEAD --worktree -- "$file" || die "cannot undo rejected edit for $id"
       CODER_EVIDENCE="$group_result"
       CODER_CATCH="apply-edit-blocks"
@@ -4225,6 +4410,7 @@ while :; do
       :  # No model output to commit.
     elif [ -z "$(git status --porcelain -- "$file" 2>/dev/null)" ]; then
       echo "no change in $file — no [task] commit needed"
+      _lh_attempt_status="no_changes"
     else
       # T7 M1 (D-174): broker commit — author is the observed coder model,
       # trailers bind the prompt/reply bytes (scratch copies; the durable
@@ -4239,8 +4425,20 @@ while :; do
       SWBP_PROV_PROMPT_FILE="$LOG_DIR/$id-a$attempt.prompt" \
       SWBP_PROV_REPLY_FILE="$LOG_DIR/$id-a$attempt.raw" \
         swbp_commit coder "[task $id] attempt $attempt" "$file"
+      _lh_attempt_status="succeeded"
+      _lh_attempt_committed=$(git rev-parse HEAD 2>/dev/null || true)
+      _lh_attempt_diff_stat=$(git show --stat --format= HEAD -- "$file" 2>/dev/null | tail -n 1 || true)
       # D-232: what this attempt changed, for the next attempt's brief.
       git show --format= HEAD -- "$file" > "$TASK_STATE/$id.lastdiff" 2>/dev/null || true
+    fi
+    if [ "$recheck" != 1 ] && [ "$no_edit" != "1" ] && _lh_enabled; then
+      _lh_more=false; [ "$group_result" = more ] && _lh_more=true
+      _lh_st="${_lh_attempt_status:-succeeded}"
+      _lh_chg=false; [ "$_lh_st" = "succeeded" ] && _lh_chg=true
+      _lh_ts=$(date -u +%FT%TZ)
+      _lh_next_eid _lh_eid
+      _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:a${attempt}:finished"
+      _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"coder_attempt_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"meta_path\":$(_lh_jstr "$LOG_DIR/$id-a$attempt.meta"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"attempt\":$(_lh_int "$attempt"),\"hier_stage\":$(_lh_jstr "$hier_stage")},\"actor\":{\"role\":\"coder\",\"stage\":$(_lh_jstr "$CODER_STAGE")},\"observed\":{\"execution_status\":$(_lh_jstr "$_lh_st"),\"file_changed\":$_lh_chg,\"commit_sha\":$(_lh_jstr "$_lh_attempt_committed"),\"diff_stat\":$(_lh_jstr "$_lh_attempt_diff_stat"),\"verification\":{\"status\":\"not_yet_verified\"},\"task_progress\":{\"task_completed\":false,\"more_groups_remaining\":$_lh_more}}}"
     fi
     if [ -n "$group_result" ]; then
       _rf_group_strikes=$(counter "$id" strikes)
@@ -4372,6 +4570,14 @@ while :; do
     [ "$pass" != "1" ] || [ -z "$smoke" ] || smoke_ran=1
   else
     pass=0; evidence="$CODER_EVIDENCE"; task_catch="$CODER_CATCH"
+    if [ "$recheck" != 1 ] && [ "$no_edit" != "1" ] && _lh_enabled; then
+      _lh_ts=$(date -u +%FT%TZ)
+      _lh_next_eid _lh_eid
+      _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:a${attempt}:finished"
+      _lh_art="{}"
+      [ -z "${_lh_rejected_ref:-}" ] || _lh_art="{\"rejected_diff_ref\":$(_lh_jstr "$_lh_rejected_ref")}"
+      _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"coder_attempt_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"meta_path\":$(_lh_jstr "$LOG_DIR/$id-a$attempt.meta"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"attempt\":$(_lh_int "$attempt"),\"hier_stage\":$(_lh_jstr "$hier_stage")},\"actor\":{\"role\":\"coder\",\"stage\":$(_lh_jstr "$CODER_STAGE")},\"observed\":{\"execution_status\":\"failed\",\"file_changed\":false,\"catch_gate\":$(_lh_jstr "$CODER_CATCH"),\"failure_evidence\":$(_lh_jstr "${CODER_EVIDENCE:0:800}"),\"verification\":{\"status\":\"not_run\"},\"task_progress\":{\"task_completed\":false}},\"artifacts\":$_lh_art}"
+    fi
   fi
 
   if [ "$pass" = "1" ]; then
@@ -4393,44 +4599,7 @@ while :; do
     if [ -f "$STATE_DIR/repair-history.json" ] && [ "${#mapped[@]}" -gt 0 ]; then
       repair_history green || die "unexpected blocked green check"
     fi
-    if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
-      python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-succeeded "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true
-    fi
-    if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
-      python3 "$PLANE_DIR/scripts/role_failure_log.py" record-verification \
-        --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" \
-        --status verified_pass --verification "acceptance_pass" >/dev/null 2>&1 || true
-      _rf_em_int=0
-      _rf_em_verdict=""
-      if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
-        _rf_em_int=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || echo 0)
-        _rf_em_verdict=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); h=d.get('recovery_history') or []; print((d.get('corrective_plan') or {}).get('verdict') or (h[-1].get('verdict') if h else ''))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true)
-      fi
-      _rf_strikes=$(counter "$id" strikes)
-      if [ "$_rf_em_int" -gt 0 ]; then
-        _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$_rf_em_verdict" 2>/dev/null || echo UNRESOLVED)
-        _rf_em_json=$(python3 -c "import json,sys; print(json.dumps({'attempted': True, 'outcome': 'recovered', 'verdict': sys.argv[1]}))" "$_rf_em_verdict" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
-        python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
-          --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
-          --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:acceptance:L2:verified_pass" \
-          --role em --origin "$_rf_origin" --explanation "Task passed after bounded EM corrective recovery (${_rf_em_verdict:-unknown})" \
-          --level L2 --verification "acceptance_pass" --status verified_pass \
-          --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
-      elif [ "$_rf_strikes" -gt 0 ]; then
-        _rf_final_idx=""
-        if [ -n "${HIERARCHY:-}" ] && [ -f "$STATE_DIR/hierarchy-$FROZEN_V/$id" ]; then
-          _rf_final_idx=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('index',0)))" "$STATE_DIR/hierarchy-$FROZEN_V/$id" 2>/dev/null || true)
-        fi
-        _rf_cr_json=$(python3 -c "import json,sys; d={'attempted':True,'strikes':int(sys.argv[1]),'outcome':'recovered','scope':'final_acceptance'}; idx=sys.argv[2]; idx.isdigit() and d.__setitem__('group_index',int(idx)); print(json.dumps(d))" "$_rf_strikes" "$_rf_final_idx" 2>/dev/null || echo '{"attempted":true,"outcome":"recovered"}')
-        python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
-          --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
-          ${_rf_final_idx:+--group-index "$_rf_final_idx"} \
-          --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:${_rf_final_idx:+group:${_rf_final_idx}:}acceptance:L1:verified_pass" \
-          --role coder --origin CODER_LIMITATION --explanation "Task passed after bounded coder self-repair (${_rf_strikes} strike(s))" \
-          --level L1 --verification "acceptance_pass" --status verified_pass \
-          --coder-recovery-json "$_rf_cr_json" >/dev/null 2>&1 || true
-      fi
-    fi
+    record_task_verified_pass "$id" "$file"
     set_tstat "$id" done
     echo "task $id: PASS"
     mark "task $id PASS"
@@ -4448,6 +4617,12 @@ while :; do
     python3 "$PLANE_DIR/scripts/role_failure_log.py" record-verification \
       --task-id "$id" --file "$file" --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" \
       --status verified_fail --verification "${evidence:0:240}" >/dev/null 2>&1 || true
+  fi
+  if _lh_enabled; then
+    _lh_ts=$(date -u +%FT%TZ)
+    _lh_next_eid _lh_eid
+    _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:a${attempt}:verified_fail"
+    _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"task_verification_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"attempt\":$(_lh_int "$attempt")},\"actor\":{\"role\":\"pipeline\",\"stage\":\"acceptance\"},\"observed\":{\"execution_status\":\"failed\",\"catch_gate\":$(_lh_jstr "$task_catch"),\"failure_evidence\":$(_lh_jstr "${evidence:0:800}"),\"verification\":{\"status\":\"verified_fail\"},\"task_progress\":{\"task_completed\":false}},\"recovery\":{\"recovery_layer\":\"none\",\"attempted\":false,\"verified_recovered\":false}}"
   fi
   # D-210: what this failure looks like, for the no-repeat / progress rules.
   if [ "$task_catch" = "test-verdict" ]; then
@@ -4528,17 +4703,38 @@ while :; do
     group_state="$STATE_DIR/hierarchy-$FROZEN_V/$id"
     if [ "${file_ceiling_hit:-0}" != "1" ] && [ -f "$group_state" ] && python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" can-intervene "$group_state" 2>/dev/null; then
       echo "=== Hierarchical task $id exhausted ordinary repair ($strikes strikes) -> LLM EM escalation ==="
+      _lh_em_n=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 0) + 1)" "$group_state" 2>/dev/null || echo 1)
+      _lh_em_eid=""
+      if _lh_enabled; then
+        _lh_next_eid _lh_em_eid
+        _lh_ts=$(date -u +%FT%TZ)
+        _lh_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:em:${_lh_em_n}:started"
+        _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_em_eid"),\"ts\":$(_lh_jstr "$_lh_ts"),\"event_type\":\"em_intervention_started\",\"dedupe_key\":$(_lh_jstr "$_lh_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_attempt_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"em_intervention\":$(_lh_int "$_lh_em_n")},\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"started\",\"verification\":{\"status\":\"not_yet_verified\"}}}"
+      fi
       consult_em_hierarchy "$id" "$file" "$evidence" "$group_state"
+      _lh_diag_ref=""
+      if _lh_enabled && [ -n "${DIAG_FILE:-}" ] && [ -f "$DIAG_FILE" ]; then
+        _lh_diag_ref=$(_lh_copy_artifact "$DIAG_FILE" "diagnosis-${id}-em${_lh_em_n}.json")
+      fi
+      _lh_em_ctx="{\"spec_version\":$(_lh_int "${FROZEN_V:-0}"),\"run_id\":$(_lh_jstr "${SWBP_RUN_ID:-}"),\"exec_id\":$(_lh_jstr "${SWBP_EXEC_ID:-}"),\"exec_seq\":$(_lh_int "${SWBP_EXEC_SEQ:-1}"),\"task_id\":$(_lh_jstr "$id"),\"target_file\":$(_lh_jstr "$file"),\"em_intervention\":$(_lh_int "$_lh_em_n")}"
+      _lh_em_dkey="v${FROZEN_V:-0}:${SWBP_RUN_ID:-}:exec:${SWBP_EXEC_SEQ:-1}:task:${id}:em:${_lh_em_n}:finished"
+      _lh_em_art="{}"
+      [ -z "${_lh_diag_ref:-${DIAG_FILE:-}}" ] || _lh_em_art="{\"diagnosis_ref\":$(_lh_jstr "${_lh_diag_ref:-${DIAG_FILE:-}}")}"
       case "$DIAG_VERDICT" in
         coder_error|brief_wrong|decomposition_wrong)
           esc_flag=$(python3 -c "import json,sys; print('1' if json.load(open(sys.argv[1])).get('escalate_to_tpm') else '0')" "$DIAG_FILE" 2>/dev/null || echo 0)
           if [ "$esc_flag" = "1" ]; then
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "$DIAG_FILE" "1" || true
+            if _lh_enabled; then
+              _lh_next_eid _lh_eid
+              _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$(date -u +%FT%TZ)"),\"event_type\":\"em_intervention_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_em_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":$_lh_em_ctx,\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"escalated\",\"verification\":{\"status\":\"not_yet_verified\"}},\"diagnosis\":{\"source\":\"model_em\",\"verdict\":$(_lh_jstr "$DIAG_VERDICT"),\"escalate_to_tpm\":true},\"recovery\":{\"recovery_layer\":\"L2_em_corrective\",\"attempted\":false,\"verified_recovered\":false,\"escalated_to_tpm\":true},\"artifacts\":$_lh_em_art}"
+            fi
             package_escalation "$DIAG_VERDICT" "$id" "$evidence" "$DIAG_FILE"
             set_tstat "$id" escalated
           else
             python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" start "$group_state" "$DIAG_FILE" \
               || die "cannot checkpoint EM corrective plan for $id"
+            _rf_ev_ref="${_lh_diag_ref:-$DIAG_FILE}"
             if [ -f "$PLANE_DIR/scripts/role_failure_log.py" ]; then
               _rf_origin=$(python3 "$PLANE_DIR/scripts/role_failure_log.py" origin-for-verdict "$DIAG_VERDICT" 2>/dev/null || echo UNRESOLVED)
               _rf_em_n=$(python3 -c "import json,sys; print(int(json.load(open(sys.argv[1])).get('em_interventions') or 1))" "$group_state" 2>/dev/null || echo 1)
@@ -4546,11 +4742,15 @@ while :; do
               python3 "$PLANE_DIR/scripts/role_failure_log.py" record \
                 --spec "${FROZEN_V:-0}" --run-id "${SWBP_RUN_ID:-}" --task-id "$id" --file "$file" \
                 --dedupe-key "v${FROZEN_V:-0}:${id}:${file}:em-start:${_rf_em_n}:L2:in_progress" \
-                --evidence-ref "$DIAG_FILE" --role em --origin "$_rf_origin" \
+                --evidence-ref "$_rf_ev_ref" --role em --origin "$_rf_origin" \
                 --explanation "EM corrective recovery started ($DIAG_VERDICT)" \
                 --level L2 --status in_progress \
                 --coder-recovery-json '{"attempted":true,"outcome":"failed"}' \
                 --em-intervention-json "$_rf_em_json" >/dev/null 2>&1 || true
+            fi
+            if _lh_enabled; then
+              _lh_next_eid _lh_eid
+              _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$(date -u +%FT%TZ)"),\"event_type\":\"em_intervention_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_em_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":$_lh_em_ctx,\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"succeeded\",\"verification\":{\"status\":\"not_yet_verified\"}},\"diagnosis\":{\"source\":\"model_em\",\"verdict\":$(_lh_jstr "$DIAG_VERDICT"),\"escalate_to_tpm\":false},\"recovery\":{\"recovery_layer\":\"L2_em_corrective\",\"attempted\":true,\"verified_recovered\":false},\"artifacts\":$_lh_em_art}"
             fi
             set_counter "$id" strikes 0
             rm -f "$TASK_STATE/$id."{lastfail,lastdiff,lastsig,lasthash,progress}
@@ -4559,13 +4759,25 @@ while :; do
           fi
           ;;
         transient_or_environmental)
+          if _lh_enabled; then
+            _lh_next_eid _lh_eid
+            _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$(date -u +%FT%TZ)"),\"event_type\":\"em_intervention_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_em_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":$_lh_em_ctx,\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"halted\",\"verification\":{\"status\":\"not_yet_verified\"}},\"diagnosis\":{\"source\":\"model_em\",\"verdict\":\"transient_or_environmental\",\"escalate_to_tpm\":false},\"recovery\":{\"recovery_layer\":\"L2_em_corrective\",\"attempted\":false,\"verified_recovered\":false},\"artifacts\":$_lh_em_art}"
+          fi
           halt_transient_or_environmental "$id" "$file" "$evidence" "$DIAG_FILE"
           ;;
         invalid_diagnosis)
+          if _lh_enabled; then
+            _lh_next_eid _lh_eid
+            _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$(date -u +%FT%TZ)"),\"event_type\":\"em_intervention_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_em_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":$_lh_em_ctx,\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"failed\",\"verification\":{\"status\":\"not_yet_verified\"}},\"diagnosis\":{\"source\":\"model_em\",\"verdict\":\"invalid_diagnosis\",\"escalate_to_tpm\":true},\"recovery\":{\"recovery_layer\":\"L2_em_corrective\",\"attempted\":false,\"verified_recovered\":false,\"escalated_to_tpm\":true},\"artifacts\":$_lh_em_art}"
+          fi
           set_tstat "$id" escalated
           ;;
         *)
           python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$group_state" "$DIAG_VERDICT" "${DIAG_FILE:--}" "1" || true
+          if _lh_enabled; then
+            _lh_next_eid _lh_eid
+            _lh_append_raw "{\"event_id\":$(_lh_jstr "$_lh_eid"),\"ts\":$(_lh_jstr "$(date -u +%FT%TZ)"),\"event_type\":\"em_intervention_finished\",\"dedupe_key\":$(_lh_jstr "$_lh_em_dkey"),\"parent_event_id\":$(_lh_jstr "${_lh_em_eid:-${LOOP_RUN_EVENT_ID:-}}"),\"context\":$_lh_em_ctx,\"actor\":{\"role\":\"em\",\"stage\":\"em_diagnosis\"},\"observed\":{\"execution_status\":\"escalated\",\"verification\":{\"status\":\"not_yet_verified\"}},\"diagnosis\":{\"source\":\"model_em\",\"verdict\":$(_lh_jstr "$DIAG_VERDICT"),\"escalate_to_tpm\":true},\"recovery\":{\"recovery_layer\":\"L2_em_corrective\",\"attempted\":false,\"verified_recovered\":false,\"escalated_to_tpm\":true},\"artifacts\":$_lh_em_art}"
+          fi
           package_escalation "$DIAG_VERDICT" "$id" "$evidence" "${DIAG_FILE:--}"
           set_tstat "$id" escalated
           ;;
