@@ -82,7 +82,13 @@ A missing reference or oversized individual brief requires TPM correction.
 The freeze gate and runtime check inspect decoded instructions and contract
 text. Clear supplied code, such as an inline guard, variable declaration
 with initializer, or patch, stops the build unless covered by an existing
-file-specific supplied-code approval. Ambiguous instructions produce a
+file-specific supplied-code approval. For Python, which has no declaration
+keyword, one `return`, `raise` or branch set out as code, two assignments
+set out as code, or two backticked statements that include a `return`,
+`raise` or branch count as supplied code. One backticked assignment can
+still state an invariant; data shapes, signatures and lines the file
+already holds stay allowed. The same check guards EM corrective briefs and
+L3/L4 TPM assistance. Ambiguous instructions produce a
 review warning. The closing audit checks the frozen inventory against
 the committed task fingerprint. Treat findings as review signals. A clean
 scan cannot establish independent authorship of every design choice.
