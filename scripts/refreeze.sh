@@ -645,8 +645,13 @@ fi
 # --- D-319: the coder writes the code -----------------------------------------
 # Most briefs of 2026-09 to 2026-12 held the finished code, so the build measured
 # copying. PRD, ERD, delta, contracts and every brief are read. Runs in --diff mode.
-python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \
-  || { record_catch finished-code; reject "staged instructions carry finished code (D-319) — each line above names the text"; }
+if [ "$CONTRACTS_USABLE" = 1 ] && [ -n "${INV4_CONTRACTS:-}" ] && [ -f "$INV4_CONTRACTS" ]; then
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" --contracts "$INV4_CONTRACTS" \
+    || { record_catch finished-code; reject "staged instructions failed finished-code or hierarchical fingerprint check (D-319) — each line above names the issue"; }
+else
+  python3 "$PLANE_DIR/scripts/validate-plan.py" --check-finished-code "$IN" \
+    || { record_catch finished-code; reject "staged instructions failed finished-code or hierarchical fingerprint check (D-319) — each line above names the issue"; }
+fi
 
 # --- D-327: no lesson the next supervisor loads may tell it to supply the code --
 # Testchat v146 and Vortex v75 were built that way by another model, on advice

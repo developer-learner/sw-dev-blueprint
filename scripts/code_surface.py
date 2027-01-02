@@ -181,34 +181,102 @@ _JS_NON_CODE = re.compile(
 _JS_EXPORT_DECL = re.compile(
     r"(?:^|(?<=[;}]))\s*export\s+(?:async\s+)?(?:function\s*\*?|class)\s*([A-Za-z_$][\w$]*)",
     re.MULTILINE)
-_JS_EXPORT_VARS = re.compile(r"(?:^|(?<=[;}]))\s*export\s+(?:const|let|var)\s+([^;\n]*)",
-                             re.MULTILINE)
+_JS_EXPORT_VARS_HEAD = re.compile(
+    r"(?:^|(?<=[;}]))\s*export\s+(const|let|var)\s+",
+    re.MULTILINE)
 _JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]*)\}", re.DOTALL)
 _JS_EXPORT_DEFAULT = re.compile(r"(?:^|(?<=[;}]))\s*export\s+default\b", re.MULTILINE)
 _JS_EXPORT_STAR = re.compile(r"(?:^|(?<=[;}]))\s*export\s*\*\s*from\b", re.MULTILINE)
 
+_JS_BRACKET_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_JS_BRACKET_CLOSERS = frozenset(_JS_BRACKET_PAIRS.values())
+_JS_LINE_CONTINUATORS = frozenset(",=?:+-*/%&|^!~<>.")
+_JS_NEXT_CONTINUATORS = frozenset(",=.?:")
 
-def _js_declarator_names(decls: str) -> list[str]:
-    """`a = 1, b = f(x, y)` -> [a, b]: split on commas outside brackets."""
-    names, depth, start = [], 0, 0
-    for i, ch in enumerate(decls + ","):
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            m = re.match(r"\s*([A-Za-z_$][\w$]*)", decls[start:i])
-            if m:
-                names.append(m.group(1))
+
+def _js_declarator_names(decls: str, kind: str = "var") -> list[str]:
+    """`a = 1, b = f(x, y)` -> [a, b]: validate and split on commas outside brackets."""
+    names: list[str] = []
+    stack: list[str] = []
+    segments: list[str] = []
+    start = 0
+    for i, ch in enumerate(decls):
+        if ch in _JS_BRACKET_PAIRS:
+            stack.append(_JS_BRACKET_PAIRS[ch])
+        elif ch in _JS_BRACKET_CLOSERS:
+            if not stack or stack[-1] != ch:
+                return []
+            stack.pop()
+        elif ch == "," and not stack:
+            segments.append(decls[start:i])
             start = i + 1
+    if stack:
+        return []
+    segments.append(decls[start:])
+    for seg in segments:
+        m = re.match(r"^\s*([A-Za-z_$][\w$]*)\s*(?:=(.*))?$", seg, re.DOTALL)
+        if not m:
+            return []
+        name, rhs = m.group(1), m.group(2)
+        if kind == "const" and (rhs is None or not rhs.strip()):
+            return []
+        if rhs is not None and not rhs.strip():
+            return []
+        names.append(name)
     return names
 
 
+def _js_scan_var_export(text: str, start: int, kind: str) -> list[str]:
+    """Scan an `export const|let|var` declaration across lines with balanced brackets."""
+    stack: list[str] = []
+    last_non_ws = ""
+    prev_non_ws = ""
+    end = len(text)
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if ch in _JS_BRACKET_PAIRS:
+            stack.append(_JS_BRACKET_PAIRS[ch])
+        elif ch in _JS_BRACKET_CLOSERS:
+            if not stack or stack[-1] != ch:
+                return []
+            stack.pop()
+        elif ch == ";" and not stack:
+            end = i
+            break
+        elif ch == "\n" and not stack:
+            j = i + 1
+            while j < len(text) and text[j].isspace():
+                j += 1
+            next_ch = text[j] if j < len(text) else ""
+            continues = (
+                last_non_ws in _JS_LINE_CONTINUATORS
+                or (prev_non_ws + last_non_ws) == "=>"
+                or next_ch in _JS_NEXT_CONTINUATORS
+            )
+            if not continues:
+                end = i
+                break
+        if not ch.isspace():
+            prev_non_ws, last_non_ws = last_non_ws, ch
+        i += 1
+    if stack:
+        return []
+    return _js_declarator_names(text[start:end], kind=kind)
+
+
+def _mask_js_non_code(m: re.Match[str]) -> str:
+    s = m.group(0)
+    if s[0] in "\"'`":
+        return " _ "
+    return "\n" * s.count("\n") or " "
+
+
 def js_export_names(text: str) -> list[str]:
-    text = _JS_NON_CODE.sub(lambda m: "\n" * m[0].count("\n") or " ", text)
+    text = _JS_NON_CODE.sub(_mask_js_non_code, text)
     names = set(_JS_EXPORT_DECL.findall(text))
-    for decls in _JS_EXPORT_VARS.findall(text):
-        names.update(_js_declarator_names(decls))
+    for m in _JS_EXPORT_VARS_HEAD.finditer(text):
+        names.update(_js_scan_var_export(text, m.end(), m.group(1)))
     for body in _JS_EXPORT_LIST.findall(text):
         for item in body.split(","):
             parts = item.split()

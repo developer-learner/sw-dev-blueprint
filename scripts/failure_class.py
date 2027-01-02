@@ -137,7 +137,9 @@ _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
      "model", "model call failed or returned an unusable reply"),
     (re.compile(r"needs? (?:the )?TPM review|requires TPM review|no frozen TPM spec|incoming is populated"
                 r"|spec version|frozen spec v|delta baseline|preserve delta scope|affected tasks across"
-                r"|verbatim brief exceeds|plan invalid after|plan invalidated|rejected (?:plan|subtree)|mypy target|must be a relative directory", re.I),
+                r"|verbatim brief exceeds|plan invalid after|plan invalidated|rejected (?:plan|subtree)|mypy target|must be a relative directory"
+                r"|hierarchical (?:edits conflict|parent without current inventory)"
+                r"|hierarchy (?:needs a complete mechanical plan|planning failed)", re.I),
      "specification", "the frozen spec or plan stopped the run"),
     (re.compile(r"lane/integrity gate failed|unsafe coder destination", re.I),
      "coding", "a model wrote outside its lane"),
@@ -146,7 +148,7 @@ _STOP_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
                 r"|python3 (?:required|json)|git required|(?:missing|not found)(?: or not executable)?$"
                 r"|git identity missing|core\.hooksPath|working tree not clean|VERSION missing"
                 r"|ruff not found|SANDBOX must be 1|unsafe pytest cache|fingerprint"
-                r"|cannot (?:build|read|inspect|compare|compute|verify|record)"
+                r"|cannot (?:assemble|build|checkpoint|compare|compute|inspect|read|recheck|record|undo|verify)"
                 r"|could not (?:snapshot|assemble|be (?:read|recorded|restored|snapshotted))|ledger returned invalid"
                 r"|budget measurement failed|unverified|missing repair receipt|setting rejected|tooling error"
                 r"|CI is RED|output changed during acceptance|unexpected blocked green check|uncommitted repair", re.I | re.M),

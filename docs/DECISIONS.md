@@ -21,13 +21,21 @@
 
 ## Decisions
 
-## D-344 — 2026-12-31 — The push check runs mypy only on Python it would check
+## D-345 — 2026-12-31 — The push check runs mypy only on Python it would check
 
 **Decision:** In app mode, `.githooks/pre-push` runs `mypy --explicit-package-bases src/` only when `src/` holds, at any depth, a `.py` or `.pyi` file that mypy would collect. The test mirrors mypy's own directory walk: it skips entries whose names start with a dot and directories named `__pycache__`, `site-packages` or `node_modules`, and follows symlinks to both files and directories (guarding against directory symlink cycles). If Python source discovery fails for any reason (such as an unreadable directory or unavailable discovery command), the hook falls back to running mypy rather than skipping it. Only when discovery completes cleanly and finds no Python files does the hook print `release-gate: note — mypy skipped: src/ holds no Python files it would check.` and go on. ruff, the frozen-spec check, the guard and every other step are unchanged, and Python and mixed-language apps are type-checked exactly as before.
 
 **Reason:** mypy exits 2 ("There are no .py[i] files in directory 'src'") on a source directory with nothing for it to check. Every push of a JavaScript-only app was therefore refused on any machine with mypy installed, while CI, which does not install mypy, skipped the step and passed. Six release-integrity selftests failed for this reason wherever mypy was present. A mypy `exclude` setting that removes every Python file still produces that exit; that case is left as it was.
 
 **Do not suggest:** treating any mypy exit 2 as "nothing to check", which would also pass a broken mypy configuration; dropping mypy from the push check for mixed-language apps.
+
+## D-344 — 2026-12-31 — A test that cannot load is evidence, also when pytest exits 4
+
+**Decision:** `scripts/test-verdict.py` reports a failed collector as `COLLECTION_ERROR` whenever pytest exits 4 with one, as it already did for exit 2. The detail names the test file and quotes pytest's own `E` lines, so the ImportError, or the SyntaxError and its line, reaches the coder's retry (D-232) and the EM's consult, which then also gets the test file. Exit 4 with no failed collector (an unknown option, a named path that does not exist) stays `RUNNER_ERROR`, as do 3, 5 and every other runner exit. Machine faults (125–127, D-299) still stop before the verdict. Retry limits, the no-progress rule and the consult are unchanged. Approved by the CEO on 2026-12-31 ("Make the fix").
+
+**Reason:** A task's own acceptance names its tests on the command line. When such a test's module fails to import, pytest exits 4, not the 2 of a run over `tests/`, and the verdict returned `RUNNER_ERROR — pytest/sandbox exited 4` before reading the collector it had already parsed. The empty catch label made D-232 skip the retry ("no actionable evidence"), and the consult got neither the error nor the test. Acceptance scenarios S16 and S17 (a change silently deletes `describe()`, which a frozen test imports) went straight to the EM this way. Found by the C10 review: a mechanically diagnosable failure that reached the EM with nothing to judge.
+
+**Do not suggest:** turning every non-zero runner exit with a failed collector into coder evidence (exit 3 is pytest's own internal error); a coder retry for a usage error; showing the coder the frozen test's code (D-210 keeps it to the error and the frames).
 
 ## D-343 — 2026-12-31 — Retire the builder's control-plane manifests
 

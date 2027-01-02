@@ -60,6 +60,7 @@ from pathlib import Path
 
 import authorship
 import role_exceptions
+import role_failure_log
 
 COLS = [
     "milestone", "date", "feature", "gate_hours", "selftest_count",
@@ -140,8 +141,15 @@ def merge_runs(path: Path, incoming: Path) -> int:
     return len(new)
 
 
-CALL_TEXT = ("ts", "role", "requested_model", "model", "call_id", "outcome", "finish_reason")
-CALL_NUMBERS = ("latency_ms", "prompt_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")
+CALL_TEXT = (
+    "ts", "role", "stage", "structured_output_mode", "requested_model", "model",
+    "call_id", "outcome", "finish_reason", "requested_reasoning_effort",
+)
+CALL_NUMBERS = (
+    "latency_ms", "prompt_ms", "ttft_ms", "prompt_tokens", "completion_tokens",
+    "total_tokens", "reasoning_tokens", "requested_thinking_budget",
+)
+CALL_BOOLS = ("requested_enable_thinking", "reasoning_verified")
 
 
 def call_rows(text: str) -> list[str]:
@@ -155,6 +163,7 @@ def call_rows(text: str) -> list[str]:
             continue
         kept = {k: call[k] for k in CALL_TEXT if isinstance(call.get(k), str) and len(call[k]) <= 200}
         kept |= {k: call[k] for k in CALL_NUMBERS if type(call.get(k)) in (int, float) and call[k] >= 0}
+        kept |= {k: call[k] for k in CALL_BOOLS if type(call.get(k)) is bool}
         if "role" in kept and "outcome" in kept:
             rows.append(json.dumps(kept, sort_keys=True))
     return rows
@@ -454,6 +463,102 @@ def model_usage(meas_dir: Path, since: str) -> list[dict[str, object]]:
             row["calls_without_tokens"] += "total_tokens" not in call
             row["minutes"] += call.get("latency_ms", 0) / 60000
     return [{**row, "minutes": round(row["minutes"], 1)} for _, row in sorted(found.items())]
+
+
+def stage_usage(meas_dir: Path, since: str) -> list[dict[str, object]]:
+    """Calls, tokens, reasoning tokens, and minutes per execution stage since the first freeze."""
+    path = meas_dir / "llm-telemetry.jsonl"
+    if not path.is_file() or not since:
+        return []
+    start, found = datetime.fromisoformat(since), {}
+    for call in map(json.loads, call_rows(path.read_text())):
+        if datetime.fromisoformat(call["ts"].replace("Z", "+00:00")) >= start:
+            stage = call.get("stage") or call["role"]
+            model = call.get("model") or call.get("requested_model") or "not recorded"
+            key = (stage, model)
+            row = found.setdefault(
+                key,
+                {
+                    "stage": stage,
+                    "role": call["role"],
+                    "model": model,
+                    "calls": 0,
+                    "tokens": 0,
+                    "completion_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "reasoning_verified_calls": 0,
+                    "minutes": 0.0,
+                },
+            )
+            row["calls"] += 1
+            row["tokens"] += call.get("total_tokens", 0)
+            row["completion_tokens"] += call.get("completion_tokens", 0)
+            if isinstance(call.get("reasoning_tokens"), int):
+                row["reasoning_tokens"] += call["reasoning_tokens"]
+            if call.get("reasoning_verified") is True:
+                row["reasoning_verified_calls"] += 1
+            row["minutes"] += call.get("latency_ms", 0) / 60000
+    return [{**row, "minutes": round(row["minutes"], 1)} for _, row in sorted(found.items())]
+
+
+def hierarchy_recovery_stats(root: Path, spec: int | None = None) -> dict[str, object]:
+    """Summarize hierarchical EM recovery interventions, corrective briefs, and outcomes."""
+    stats: dict[str, int] = {
+        "interventions": 0,
+        "briefs_issued": 0,
+        "briefs_applied": 0,
+        "briefs_no_changes": 0,
+        "briefs_failed": 0,
+        "recoveries_succeeded": 0,
+        "recoveries_failed": 0,
+        "tpm_escalations": 0,
+    }
+    state_root = root / ".pipeline-state"
+    if not state_root.is_dir():
+        # Durable fallback after success teardown removes .pipeline-state.
+        rf = role_failure_log.summarize_role_failures(root, spec=spec)
+        em = rf.get("em_recovery") or {}
+        tpm = rf.get("tpm_interventions") or {}
+        stats["interventions"] = int(em.get("attempts") or 0)
+        stats["recoveries_succeeded"] = int(em.get("recovered") or 0)
+        stats["recoveries_failed"] = int(em.get("failed") or 0)
+        stats["tpm_escalations"] = int(tpm.get("total") or 0) or int(em.get("failed") or 0)
+        return stats
+    pattern = f"hierarchy-{spec}" if spec is not None else "hierarchy-*"
+    for hdir in sorted(state_root.glob(pattern)):
+        if not hdir.is_dir():
+            continue
+        for f in sorted(hdir.iterdir()):
+            if not f.is_file() or f.suffix in (".tmp", ".next"):
+                continue
+            try:
+                data = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            stats["interventions"] += int(data.get("em_interventions") or 0)
+            for rec in data.get("recovery_history") or []:
+                if not isinstance(rec, dict):
+                    continue
+                stats["briefs_issued"] += int(rec.get("briefs_issued") or 0)
+                outcome = rec.get("outcome") or ""
+                if outcome == "succeeded":
+                    stats["recoveries_succeeded"] += 1
+                elif outcome and outcome != "in_progress":
+                    stats["recoveries_failed"] += 1
+                    stats["tpm_escalations"] += 1
+            for res in data.get("corrective_results") or []:
+                if not isinstance(res, dict):
+                    continue
+                st = res.get("status")
+                if st == "applied":
+                    stats["briefs_applied"] += 1
+                elif st == "no_changes":
+                    stats["briefs_no_changes"] += 1
+                elif st == "failed":
+                    stats["briefs_failed"] += 1
+    return stats
 
 
 def exceptions_of(root: Path, first: int, spec: int | None, rev: str = "") -> list[dict]:
@@ -1007,6 +1112,9 @@ def compute_assessment(
         "verdicts": role_exceptions.verdict(root, spec),
         "exceptions": exceptions_of(root, previous_spec(root, milestone) or 0, spec),
         "model_usage": model_usage(meas_dir, began),
+        "stage_usage": stage_usage(meas_dir, began),
+        "hierarchy_recovery": hierarchy_recovery_stats(root, spec),
+        "role_failures": role_failure_log.summarize_role_failures(root, spec=spec, after=previous_spec(root, milestone)),
         "duration": {
             "minutes_from_first_freeze": round((datetime.fromisoformat(ended) - datetime.fromisoformat(began))
                                                .total_seconds() / 60, 1) if began and ended else None,
@@ -1283,6 +1391,35 @@ def closing_report(a: dict, late: list[dict], repairs: list[dict] | None = None)
     if not a["model_usage"]:
         out.append("  model calls: not recorded")
     out.append("  the supervisor's own time and tokens are not measured here")
+    rf = a.get("role_failures")
+    if isinstance(rf, dict) and (rf.get("events_count") or rf.get("highest_intervention_level", "L0") != "L0"):
+        out += ["", "Intervention and role accountability"]
+        hi = rf.get("highest_intervention_level", "L0")
+        clean = "yes" if rf.get("completed_without_escalation") else "no"
+        out.append(f"  highest intervention level: {hi} (completed without escalation: {clean})")
+        cr = rf.get("coder_self_recovery") or {}
+        if cr.get("attempts"):
+            out.append(f"  coder self-recovery: {cr.get('recovered', 0)}/{cr.get('attempts', 0)} ({cr.get('rate')})")
+        em = rf.get("em_recovery") or {}
+        if em.get("attempts"):
+            out.append(f"  EM recovery: {em.get('recovered', 0)}/{em.get('attempts', 0)} ({em.get('rate')})")
+        tpm = rf.get("tpm_interventions") or {}
+        if tpm.get("total"):
+            out.append(
+                f"  TPM interventions: {tpm.get('total', 0)} total "
+                f"(L3 corrections={tpm.get('l3_corrections', 0)}, "
+                f"L4 enhanced_guidance={tpm.get('l4_enhanced_guidance', 0)}, "
+                f"L5 supplied_code={tpm.get('l5_supplied_code', 0)})"
+            )
+        origins = {k: v for k, v in (rf.get("failures_by_origin") or {}).items() if v}
+        if origins:
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(origins.items()))
+            out.append(f"  failure origins: {parts}")
+        cands = rf.get("revision_candidates") or []
+        if cands:
+            out.append(f"  revision candidates ({len(cands)}):")
+            for c in cands[:5]:
+                out.append(f"    [{c.get('failure_origin')}/{c.get('assistance_level')}] {c.get('task_id')}: {c.get('candidate')}")
     return "\n".join(out) + "\n"
 
 

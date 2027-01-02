@@ -1,4 +1,4 @@
-"""D-344: the push check runs mypy only on Python it would check.
+"""D-345: the push check runs mypy only on Python it would check.
 
 `.githooks/pre-push` (app mode) ran `mypy --explicit-package-bases src/`
 whenever mypy was installed. mypy exits 2 on a src/ with no .py or .pyi file,

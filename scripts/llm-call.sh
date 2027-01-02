@@ -28,17 +28,21 @@
 # No mapping for the requested role = hard halt (D-52: no silent fallback).
 set -euo pipefail
 
-ROLE="${1:?usage: llm-call.sh <role> <system-prompt-file> [--schema f] [--max-time s] [--expect-model id]}"
+ROLE="${1:?usage: llm-call.sh <role> <system-prompt-file> [--schema f] [--max-time s] [--expect-model id] [--stage s] [--structured-output mode]}"
 SYS_FILE="${2:?system prompt file required}"
 shift 2
 SCHEMA=""
 MAX_TIME=1800
 EXPECT_MODEL=""
+STAGE="${SWBP_LLM_STAGE:-}"
+STRUCTURED_MODE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --schema)   SCHEMA="${2:?}"; shift 2 ;;
     --max-time) MAX_TIME="${2:?}"; shift 2 ;;
     --expect-model) EXPECT_MODEL="${2:?}"; shift 2 ;;
+    --stage)    STAGE="${2:?}"; shift 2 ;;
+    --structured-output) STRUCTURED_MODE="${2:?}"; shift 2 ;;
     *) echo "llm-call: unknown arg $1" >&2; exit 2 ;;
   esac
 done
@@ -73,12 +77,18 @@ USER_FILE="$(mktemp -t swbp-user-XXXXXX)"
 trap 'rm -f "$USER_FILE"' EXIT
 cat > "$USER_FILE"
 
-PROFILES="$HOME/.config/sw-dev-blueprint/model-profiles.toml"
+PROFILES="${SWBP_MODEL_PROFILES:-$HOME/.config/sw-dev-blueprint/model-profiles.toml}"
+if [ -n "${SWBP_MODEL_PROFILES:-}" ] && [ ! -f "$SWBP_MODEL_PROFILES" ]; then
+  echo "llm-call FAIL: SWBP_MODEL_PROFILES points to missing file: $SWBP_MODEL_PROFILES" >&2
+  exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SWBP_LLM_URL="$URL" SWBP_LLM_MODEL="$MODEL" SWBP_LLM_SYS="$SYS_FILE" \
 SWBP_LLM_SCHEMA="$SCHEMA" SWBP_LLM_MAXTIME="$MAX_TIME" SWBP_LLM_ROLE="$ROLE" \
 SWBP_LLM_USER_FILE="$USER_FILE" SWBP_LLM_PROFILES="$PROFILES" \
-SWBP_LLM_EXPECT_MODEL="$EXPECT_MODEL" \
+SWBP_LLM_EXPECT_MODEL="$EXPECT_MODEL" SWBP_LLM_STAGE="$STAGE" \
+SWBP_LLM_STRUCTURED_CLI="$STRUCTURED_MODE" SWBP_LLM_SCRIPT_DIR="$SCRIPT_DIR" \
 python3 - <<'PYEOF'
 from __future__ import annotations
 import http.client
@@ -92,9 +102,15 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import NoReturn
 
+sys.path.insert(0, os.environ["SWBP_LLM_SCRIPT_DIR"])
+import llm_profiles
+
 url = os.environ["SWBP_LLM_URL"]
 model = os.environ["SWBP_LLM_MODEL"]
 role = os.environ["SWBP_LLM_ROLE"]
+stage = (os.environ.get("SWBP_LLM_STAGE") or "").strip()
+structured_cli = (os.environ.get("SWBP_LLM_STRUCTURED_CLI") or "").strip()
+structured_env = (os.environ.get("SWBP_LLM_STRUCTURED_OUTPUT") or "").strip()
 max_time = int(os.environ["SWBP_LLM_MAXTIME"])
 system = open(os.environ["SWBP_LLM_SYS"]).read()
 schema_path = os.environ.get("SWBP_LLM_SCHEMA") or ""
@@ -142,16 +158,63 @@ def _extract_ttft_ms(resp: dict | None) -> str:
     return ""
 
 
+# Load model profile (settings from model-profiles.toml override defaults,
+# with optional per-role and per-stage overrides).
+profile: dict = {}
+stage_override: dict = {}
+if profiles_path and os.path.isfile(profiles_path):
+    try:
+        all_profiles = llm_profiles.load_profiles(profiles_path)
+        profile, stage_override = llm_profiles.resolve_profile(
+            all_profiles, model, role=role, stage=stage
+        )
+        if profile:
+            suffix = f" stage='{stage}'" if stage_override else ""
+            print(f"llm-call: loaded profile for '{model}'{suffix}", file=sys.stderr)
+    except Exception as e:
+        print(f"llm-call: warning: could not read {profiles_path}: {e}",
+              file=sys.stderr)
+
+try:
+    structured_mode = llm_profiles.resolve_structured_output_mode(
+        schema_path,
+        profile,
+        stage_override=stage_override,
+        cli_mode=structured_cli,
+        env_mode=structured_env,
+    )
+except ValueError as e:
+    sys.exit(f"llm-call FAIL: {e}")
+
+body = llm_profiles.build_request_body(
+    model=model,
+    system=system,
+    user=user,
+    profile=profile,
+    stage_override=stage_override,
+    env_max_output=os.environ.get("SWBP_MAX_OUTPUT") or "",
+    schema_path=schema_path,
+    structured_mode=structured_mode,
+)
+
+(
+    req_enable_thinking,
+    req_reasoning_effort,
+    req_thinking_budget,
+) = llm_profiles.extract_requested_reasoning(body)
+
+
 def write_telemetry(
     outcome: str,
     resp: dict | None = None,
     finish_reason: str = "",
 ) -> None:
-    """Persist call metadata without prompt or reply contents (#25)."""
+    """Persist call metadata without prompt, reply, or private reasoning contents (#25)."""
     latency_ms = max(0, (time.monotonic_ns() - call_start_ns) // 1_000_000)
     served_model = (resp.get("model") or "") if isinstance(resp, dict) else ""
     call_id = (resp.get("id") or "") if isinstance(resp, dict) else ""
     prompt_tokens, completion_tokens, total_tokens = _extract_tokens(resp)
+    reasoning_tokens, reasoning_verified = llm_profiles.extract_reasoning_telemetry(resp)
     prompt_ms = _extract_prompt_ms(resp)
     ttft_ms = _extract_ttft_ms(resp)
     if meta_out:
@@ -160,6 +223,13 @@ def write_telemetry(
                 f.write(f"model={served_model}\n")
                 f.write(f"call_id={call_id}\n")
                 f.write(f"role={role}\n")
+                f.write(f"stage={stage}\n")
+                f.write(f"structured_output_mode={structured_mode}\n")
+                f.write(f"requested_enable_thinking={'true' if req_enable_thinking else 'false'}\n")
+                f.write(f"requested_reasoning_effort={req_reasoning_effort}\n")
+                f.write(f"requested_thinking_budget={'' if req_thinking_budget is None else req_thinking_budget}\n")
+                f.write(f"reasoning_tokens={'' if reasoning_tokens is None else reasoning_tokens}\n")
+                f.write(f"reasoning_verified={'true' if reasoning_verified else 'false'}\n")
                 f.write(f"outcome={outcome}\n")
                 f.write(f"finish_reason={finish_reason}\n")
                 f.write(f"latency_ms={latency_ms}\n")
@@ -174,11 +244,18 @@ def write_telemetry(
         record = {
             "ts": call_ts,
             "role": role,
+            "stage": stage or None,
+            "structured_output_mode": structured_mode,
             "requested_model": model,
             "model": served_model or None,
             "call_id": call_id or None,
             "outcome": outcome,
             "finish_reason": finish_reason or None,
+            "requested_enable_thinking": req_enable_thinking,
+            "requested_reasoning_effort": req_reasoning_effort or None,
+            "requested_thinking_budget": req_thinking_budget,
+            "reasoning_tokens": reasoning_tokens,
+            "reasoning_verified": reasoning_verified,
             "latency_ms": latency_ms,
             "prompt_ms": float(prompt_ms) if prompt_ms else None,
             "ttft_ms": float(ttft_ms) if ttft_ms else None,
@@ -194,20 +271,6 @@ def write_telemetry(
                 f.write(json.dumps(record, sort_keys=True) + "\n")
         except OSError as exc:
             print(f"llm-call: warning: could not append telemetry {telemetry_out}: {exc}", file=sys.stderr)
-
-# Load model profile (settings from model-profiles.toml override defaults)
-profile: dict = {}
-if profiles_path and os.path.isfile(profiles_path):
-    try:
-        import tomllib
-        with open(profiles_path, "rb") as f:
-            all_profiles = tomllib.load(f)
-        profile = all_profiles.get(model, {})
-        if profile:
-            print(f"llm-call: loaded profile for '{model}'", file=sys.stderr)
-    except Exception as e:
-        print(f"llm-call: warning: could not read {profiles_path}: {e}",
-              file=sys.stderr)
 
 def call(body: dict) -> dict:
     req = urllib.request.Request(
@@ -239,45 +302,12 @@ def unusable(outcome: str, why: str) -> NoReturn:
     print(f"llm-call FAIL: {why}", file=sys.stderr)
     sys.exit(65)
 
-body = {
-    "model": model,
-    "messages": [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ],
-    "temperature": profile.get("temperature", 0.2),
-    "stream": False,
-    "enable_thinking": profile.get("enable_thinking", False),
-    # Output budget (found via testchat M11a): with no cap, a runaway
-    # generation's only ceiling is the context window — a 70-line file task
-    # ran 23 minutes into a 32K window. Chat users ARE the cap; the pipeline
-    # must set its own. Override per model via max_output_tokens in the
-    # profile, or per CALL via SWBP_MAX_OUTPUT (testchat M17: edit-block
-    # replies are legitimately small — a tighter edit-mode budget halves
-    # the wall-clock cost of every failed attempt, since a local model
-    # generates its whole allowance before the applier can reject it).
-    # `or 0`, not a .get() default: orchestrate.sh legitimately exports
-    # SWBP_MAX_OUTPUT="" for create-mode ("no per-call override"), and
-    # int('') raises — which killed every create-mode coder call from the
-    # M17 budget change until the 2026-07-16 ladder drill exposed it.
-    "max_tokens": int(os.environ.get("SWBP_MAX_OUTPUT") or 0)
-                  or profile.get("max_output_tokens", 8192),
-}
-if profile.get("extra_body"):
-    body.update(profile["extra_body"])
-if schema_path:
-    body["response_format"] = {
-        "type": "json_schema",
-        "json_schema": {"name": "output", "strict": True,
-                        "schema": json.load(open(schema_path))},
-    }
-
 try:
     try:
         resp = call(body)
     except urllib.error.HTTPError as e:
         err_body = error_text(e)
-        if schema_path:
+        if "response_format" in body:
             print(f"llm-call: schema-constrained request rejected by server "
                   f"({e.code}: {err_body}); retrying unconstrained — downstream "
                   f"gate still validates", file=sys.stderr)

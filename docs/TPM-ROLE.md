@@ -40,6 +40,25 @@ You are **not** a coder and **not** the decision-maker on product strategy.
 The CEO owns direction; the shell owns procedure; the tiers below own
 execution. You own the spec — and the spec includes the oracle.
 
+### Optional hierarchical planning for existing files
+
+For a milestone using [hierarchical planning](HIERARCHY.md), split the
+milestone into functional chunks, settle the contracts and list the
+changes per file. Supply the file DAG and test ownership as usual.
+Prefer **function-level regions** and **behavioural engineering
+obligations**; give each obligation its own ID and reuse a region ID
+for related obligations in that region. Never supply implementation
+statements, local variable declarations, patches, or line-by-line
+pseudocode; supply only architecture, shared data contracts, interface
+signatures, and required behavioural invariants. Define shared interfaces
+once in the hierarchy input and reference them by ID in each relevant
+change's `uses` list. Blueprint supplies them to the coder. Leave grouping to
+Blueprint's deterministic scheduler (the default; set
+`SWBP_HIERARCHY_SCHEDULER=em` only to opt into experimental EM
+grouping). Blueprint assembles each coder brief from your instructions.
+Follow the linked staging instructions instead of writing file briefs by hand.
+Keep the normal workflow for new files or mixed create/edit milestones.
+
 ### Normal milestone execution via Night Manager
 
 All normal application milestones execute through **Night Manager** as the
@@ -836,6 +855,38 @@ If two merged branches accepted work under that number, add `--work` with the `[
 
 The check cannot see everything (docs/PROVENANCE.md). Passing it does not make a
 brief that dictates the code acceptable.
+
+## TPM escalation mode and progressive intervention (`L3`–`L5`)
+
+When the pipeline escalates to you (`.pipeline-state/escalations/<task-id>/bundle.md`
+and `escalation.json`), do not default to blaming downstream roles or jumping
+straight to implementation hints:
+
+1. **Classify failure origin first:** Inspect the frozen handoff, contracts,
+   tests, EM diagnosis, and failure evidence, then assign one primary
+   `failure_origin` (`TPM_DEFECT`, `EM_LIMITATION`, `CODER_LIMITATION`,
+   `BP_LIMITATION`, `ENVIRONMENT_FAILURE`, or `UNRESOLVED`) plus optional
+   `contributing_factors`. Check your own spec, contracts, tests, and region
+   definitions for defects first.
+2. **Choose the minimal justified intervention level:**
+   - **`L3` (`tpm_correction`):** Fix a defective spec, contract, test, or
+     decomposition via a normal refreeze delta.
+   - **`L4` (`enhanced_guidance`):** Only after recorded downstream failure
+     evidence and prior EM recovery (or an explicit bypass reason), provide
+     clearer architectural invariants, state transitions, or edge-case
+     clarifications scoped to the failing area — **never** implementation
+     statements, patches, or copyable code (`scripts/finished_code.py`
+     enforces this mechanically).
+   - **`L5` (`supplied_code`):** Strictly gated on a prior CEO D-319
+     `supplied-code` exception recorded in `.pipeline-exceptions.jsonl`. You
+     may never self-approve `L5`.
+3. **Record the closed-loop response:** Deliver a response matching
+   `scripts/schemas/tpm-escalation-response.schema.json` bound to the exact
+   `escalation_id`, `spec_version`, `task_id`, `file`, and
+   `assignment_fingerprint` from `escalation.json`, validated via
+   `scripts/swbp tpm-response`. Every intervention remains visible in
+   `.measurement/role-failures.jsonl` and the closing report even if the
+   milestone later passes.
 
 ## Agent mode (annex)
 

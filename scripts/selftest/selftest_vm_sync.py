@@ -737,3 +737,37 @@ def test_a_run_started_to_repair_a_red_ci_may_build(ci):
     says("failure")
     run, ws = start(host, {**e, "SWBP_SKIP_CI_CHECK": "1"})
     assert vm_sync(e, "exec", str(host), run, "--", *BUILD).returncode == 0 and (ws / "built").exists()
+
+
+def test_vm_sync_exec_propagates_and_validates_run_budget(env, tmp_path):
+    host, _vm, e = env
+    run, _ws = start(host, e)
+
+    # Intercept real limactl shell invocation (without SWBP_VM_FAKE_HOME) to prove
+    # SWBP_RUN_BUDGET is explicitly prefixed inside the VM login shell command.
+    fake_bin = tmp_path / "fakebin"
+    fake_bin.mkdir()
+    captured = tmp_path / "limactl-cmd.txt"
+    (fake_bin / "limactl").write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{captured}\"\nexit 0\n"
+    )
+    (fake_bin / "limactl").chmod(0o755)
+    lima_env = {k: v for k, v in e.items() if k not in ("SWBP_VM_FAKE_HOME", "SWBP_RUN_BUDGET")}
+    lima_env["PATH"] = f"{fake_bin}:{lima_env['PATH']}"
+
+    r1 = vm_sync({**lima_env, "SWBP_RUN_BUDGET": "3600"}, "exec", str(host), run, "--", "echo", "hi")
+    assert r1.returncode == 0, r1.stderr
+    assert "SWBP_RUN_BUDGET=3600 " in captured.read_text()
+
+    r0 = vm_sync({**lima_env, "SWBP_RUN_BUDGET": "0"}, "exec", str(host), run, "--", "echo", "hi")
+    assert r0.returncode == 0, r0.stderr
+    assert "SWBP_RUN_BUDGET=0 " in captured.read_text()
+
+    r_default = vm_sync(lima_env, "exec", str(host), run, "--", "echo", "hi")
+    assert r_default.returncode == 0, r_default.stderr
+    assert "SWBP_RUN_BUDGET=" not in captured.read_text()
+
+    for bad in ("-1", "abc", "12.5"):
+        r_bad = vm_sync({**lima_env, "SWBP_RUN_BUDGET": bad}, "exec", str(host), run, "--", "echo", "hi")
+        assert r_bad.returncode == 1
+        assert "SWBP_RUN_BUDGET" in r_bad.stderr

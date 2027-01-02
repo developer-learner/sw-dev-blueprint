@@ -209,6 +209,8 @@ class Audit:
                        "separator=%x2c)%x1f%(trailers:key=Swbp-Reply-SHA256,valueonly,separator=%x2c)",
                        "-E", r"--grep=^\[task ", *self.revs)
         attempts: dict[str, int] = {}
+        d260_attempts: dict[str, int] = {}
+        reviewed_packets = set()
         briefs: dict[str, tuple[str, str, str]] = {}
         for line in log.splitlines():
             sha, subject, prompt_sha, reply_sha = line.split("\x1f")
@@ -226,6 +228,50 @@ class Audit:
                     self.add("insufficient", "D-289", "coder", f"the coder's {part} for {code[0]} was not kept", sha[:9])
                 elif digest.strip() and hashlib.sha256(kept[part].encode()).hexdigest() != digest.strip():
                     self.add("suspected", "D-319", "coder", f"the kept {part} for {code[0]} is not the one the commit names", sha[:9], "altered")
+            plan = self.git("show", f"{sha}:tasks/plan.json")
+            brief = ""
+            try:
+                brief = next(t["brief"] for t in json.loads(plan)["tasks"] if t["id"] == task[1])
+            except (ValueError, KeyError, StopIteration, TypeError):
+                pass
+            if brief.startswith("SWBP-HIERARCHY-V1 "):
+                if brief not in reviewed_packets:
+                    import hierarchy
+                    reviewed_packets.add(brief)
+                    delta = self.git("show", f"{sha}:scripts/.approved/ERD-DELTA.md")
+                    contracts_raw = self.git("show", f"{sha}:scripts/.approved/contracts.json")
+                    known = self.git("show", f"{self.start}:{code[0]}")
+                    try:
+                        frozen = hierarchy.parse_frozen_contracts(contracts_raw)
+                        packet = next(p for p in hierarchy.inventories(delta, frozen=frozen)
+                                      if p["file"] == code[0] and hierarchy.label(p) == brief)
+                        hierarchy.validate(packet)
+                        for severity, category, reason in hierarchy.authorship_details(packet, known=known):
+                            if severity != "reject":
+                                continue
+                            if self.allowed("supplied-code", code[0]):
+                                kind = "approved"
+                            elif category == "code":
+                                kind = "confirmed"
+                            else:
+                                kind = "suspected"
+                            self.add(kind, "D-319", "coder", f"{code[0]} hierarchical {reason}",
+                                     sha[:9], "supplied", (code[0],))
+                    except (ValueError, TypeError, KeyError, StopIteration):
+                        self.add("insufficient", "D-319", "coder", f"missing or mismatched inventory for {code[0]}", sha[:9])
+                prompt_text = kept["prompt"]
+                # First-pass hierarchical group commits and first-pass EM-directed
+                # corrective brief commits are sequential steps, not failed attempts;
+                # count missing prompts (fail-closed), retries, and final-acceptance
+                # repairs against D-260's failed-attempt cap.
+                if (
+                    not prompt_text
+                    or "\n\nThe previous attempt failed with: " in prompt_text
+                    or f"All groups for {code[0]} have applied." in prompt_text
+                ):
+                    d260_attempts[code[0]] = d260_attempts.get(code[0], 0) + 1
+            else:
+                d260_attempts[code[0]] = d260_attempts.get(code[0], 0) + 1
             for path in code:
                 was, now = self.git("show", f"{sha}^:{path}"), self.git("show", f"{sha}:{path}")
                 added = authorship.added_lines(was, now)
@@ -236,14 +282,10 @@ class Audit:
                     if len(foreign) > max(2, len(added) // 5):
                         self.add("suspected", "D-319", "coder", f"{len(foreign)} of {len(added)} new lines of {path} are "
                                  "not in the coder's reply", sha[:9], "altered", (path,))
-                plan = self.git("show", f"{sha}:tasks/plan.json")
-                try:
-                    brief = next(t["brief"] for t in json.loads(plan)["tasks"] if t["id"] == task[1])
-                except (ValueError, KeyError, StopIteration, TypeError):
-                    continue
-                why = finished_code.finding(brief, was)
-                if why:
-                    briefs.setdefault(path, (sha[:9], why, brief))
+                if brief:
+                    why = finished_code.finding(brief, was)
+                    if why:
+                        briefs.setdefault(path, (sha[:9], why, brief))
         files = authorship.files_written(self.root, *self.revs)
         self.facts["files"] = {kind: sorted(str(f["file"]) for f in files if f["class"] == kind) for kind in authorship.CLASSES}
         for f in files:
@@ -260,7 +302,7 @@ class Audit:
                 self.add(kind, "D-221", "coder", f"the coder was handed code for {path}: {brief[1] + ', ' if brief else ''}{share}",
                          brief[0] if brief else "", "supplied", (path,))
         self.facts["attempts"] = attempts
-        for path, n in attempts.items():
+        for path, n in d260_attempts.items():
             if n > CAP:
                 self.add("suspected", "D-260", "attempts", f"{n} attempts on {path}; the limit is {CAP} failed ones", "", "attempts", (path,))
 

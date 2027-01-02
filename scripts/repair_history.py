@@ -246,7 +246,7 @@ def admission(owner, current, progressed=False):
     prior = rows[-1]
     same = [r for r in rows if r["brief"] == current["brief"]
             and r["strategy"] == current["strategy"]]
-    feedback = (len(rows) % 2 == 1 and len(same) == 1 and prior == same[0]
+    feedback = (len(same) == 1 and prior == same[0]
                 and current["version"] == prior["version"]
                 and current["evidence"] not in (digest(""), prior["evidence"]))
     # D-302: D-210 grants a third attempt when the second fixed what the first

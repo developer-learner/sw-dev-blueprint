@@ -193,7 +193,7 @@ if [ -f "$TMPTREE/.swbp" ]; then
       if ! command -v "${tool%% *}" >/dev/null 2>&1; then
         echo "release-gate: note — ${tool%% *} not installed; CI still enforces it." >&2
       elif [ "${tool%% *}" = mypy ] && ! has_python_source "$TMPTREE/src"; then
-        # D-344: mypy exits 2 ("There are no .py[i] files") on a source
+        # D-345: mypy exits 2 ("There are no .py[i] files") on a source
         # directory with nothing for it to check, which refused every push of
         # a JavaScript-only app wherever mypy happened to be installed.
         echo "release-gate: note — mypy skipped: src/ holds no Python files it would check." >&2

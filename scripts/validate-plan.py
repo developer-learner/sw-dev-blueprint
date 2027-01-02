@@ -3944,32 +3944,66 @@ def finished_brief_error(name, file, brief):
     return brief_error(name, brief, known, file in approved_files(Path("."), "supplied-code"))
 
 
-def cmd_check_finished_code(incoming):
+def cmd_check_finished_code(incoming, contracts_path=None):
     """Refreeze gate (D-319): no staged document hands the coder finished code."""
     from finished_code import contract_errors, document_errors
 
     staged = Path(incoming)
     contracts = {}
-    if (staged / "contracts.json").is_file():
+    if contracts_path is not None:
+        contracts = load_json(Path(contracts_path), "contracts")
+    elif (staged / "contracts.json").is_file():
         contracts = load_json(staged / "contracts.json", "staged contracts")
     standing = "\n".join(path.read_text(errors="replace") for name in ("PRD.md", "ERD.md", "contracts.json")
                          if (path := APPROVED / name).is_file())
     code = "\n".join(path.read_text(errors="replace") for tree in build_dir().split()
                      for path in sorted(Path(tree).rglob("*"))
                      if path.is_file() and path.suffix in {".py", ".js", ".mjs", ".html", ".css", ".sql", ".swift"})
-    known, errors = standing + "\n" + code, []
+    known, errors, fingerprint_errors = standing + "\n" + code, [], []
     for name in ("PRD.md", "ERD.md", "ERD-DELTA.md"):
         if not (staged / name).is_file():
             continue
         text = (staged / name).read_text()
+        if name == "ERD-DELTA.md" and "SWBP-HIERARCHY-V1 " in text:
+            import hierarchy
+            try:
+                labels = _parse_brief_blocks(text)
+                if contracts_path is not None:
+                    frozen = hierarchy.load_frozen_contracts(contracts_path)
+                else:
+                    frozen = hierarchy.load_frozen_contracts(staged_dir=staged)
+                packets = list(hierarchy.inventories(text, frozen=frozen))
+                if not packets:
+                    raise ValueError("missing hierarchical inventory")
+                for packet in packets:
+                    hierarchy.validate(packet)
+                    if labels.get(packet["file"], ("", ""))[1] != hierarchy.label(packet):
+                        fingerprint_errors.append(
+                            f"{packet['file']}: hierarchical brief fingerprint does not match inventory/contracts "
+                            "— regenerate with hierarchy.py render --contracts <path>"
+                        )
+                        continue
+                    packet_known = (
+                        Path(packet["file"]).read_text(errors="replace")
+                        if Path(packet["file"]).is_file()
+                        else ""
+                    )
+                    try:
+                        hierarchy.check_authorship(packet, known=packet_known)
+                    except ValueError as exc:
+                        errors.append(f"hierarchical handoff: {exc}")
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append(f"hierarchical handoff: {exc}")
         for file, (task_id, brief) in sorted(_parse_brief_blocks(text).items()):
             errors.append(finished_brief_error(f"{name}, brief {task_id} for {file}", file, brief))
             text = text.replace(brief, "", 1)
         errors += document_errors(name, text, known)
     errors = [e for e in [*errors, *contract_errors(contracts, known)] if e]
+    for error in fingerprint_errors:
+        print(f"HIERARCHICAL FINGERPRINT MISMATCH: {error}", file=sys.stderr)
     for error in errors:
         print(f"FINISHED CODE: {error}", file=sys.stderr)
-    if errors:
+    if fingerprint_errors or errors:
         sys.exit(1)
 
 
@@ -4370,6 +4404,85 @@ def accept_plan():
     return placed
 
 
+VIEW_FIELDS = ("file", "tests", "smoke_check", "brief")
+
+
+VIEW_NAME = "schedule-view"
+VIEW_MARKER = ".swbp-schedule-view"
+VIEW_ENTRY = re.compile(r"^T[0-9]+\.(?:" + "|".join(VIEW_FIELDS) + r")$")
+
+
+def view_problem(view: Path) -> str | None:
+    """Why `view` is not a folder this tool may write or clear, or None.
+
+    The scheduling cache is owned, never borrowed: its name is VIEW_NAME (or
+    the VIEW_NAME.tmp<pid> sibling write_view builds it in), and an existing
+    one is a real folder holding VIEW_MARKER and nothing but the files
+    write_view writes. Anything else at that path is someone else's, so the
+    tool refuses instead of deleting it."""
+    if view.name != VIEW_NAME and not re.fullmatch(re.escape(VIEW_NAME) + r"\.tmp[0-9]+", view.name):
+        return f"--details must name a folder called {VIEW_NAME}, not {view.name!r}"
+    if not os.path.lexists(view):
+        return None
+    if view.is_symlink() or not view.is_dir():
+        return f"{view} exists and is not a schedule view folder"
+    marker = view / VIEW_MARKER
+    if marker.is_symlink() or not marker.is_file():
+        return f"{view} has no {VIEW_MARKER} marker, so this tool did not write it"
+    for entry in view.iterdir():
+        name = entry.name
+        if entry.is_symlink() or not entry.is_file() or not (
+                name in (VIEW_MARKER, "plan.json") or VIEW_ENTRY.match(name)):
+            return f"{view} holds {name!r}, which a schedule view never holds"
+    return None
+
+
+def clear_view(view: Path) -> None:
+    """Remove a schedule view so that nothing of an earlier pass can be read.
+
+    Only a folder that view_problem() accepts is cleared, one known file at a
+    time and then the empty folder: never a recursive delete, and never a path
+    the caller merely named (a refusal fails the call and deletes nothing)."""
+    problem = view_problem(view)
+    if problem:
+        fail([f"refusing to clear the schedule view: {problem}"])
+    if not os.path.lexists(view):
+        return
+    for entry in view.iterdir():
+        entry.unlink()
+    view.rmdir()
+
+
+def write_view(view: Path, plan: dict, plan_bytes: bytes) -> None:
+    """C9: `--task ID --field F` output for the scheduling pass, in files.
+
+    `<id>.<field>` holds exactly the bytes `--task ID --field F` prints for
+    this validation; `plan.json` holds the plan bytes it was validated from.
+    The loop reads a value only while tasks/plan.json is byte-identical to
+    that copy and asks validate-plan.py otherwise, so a re-plan inside a pass
+    is never answered from the old view. The gate holds every id to
+    ^T[0-9]+$, so an id is a plain file name. Written to a sibling and
+    renamed, so a reader never sees half a view."""
+    if (PLAN.read_bytes() if PLAN.is_file() else b"") != plan_bytes:
+        return  # the plan moved during validation: no view this pass
+    smoke = load_active_contracts().get("smoke_checks", {})
+    tmp = view.with_name(f"{view.name}.tmp{os.getpid()}")
+    clear_view(tmp)
+    tmp.mkdir(parents=True)
+    (tmp / VIEW_MARKER).write_bytes(b"")
+    (tmp / "plan.json").write_bytes(plan_bytes)
+    for task in plan["tasks"]:
+        tid = task["id"]
+        values = {"file": task["file"], "tests": "\n".join(task["tests"]),
+                  "smoke_check": smoke.get(task["file"], ""), "brief": task["brief"]}
+        for field in VIEW_FIELDS:
+            # print()'s own encoding, so the bytes match a live query's
+            (tmp / f"{tid}.{field}").write_bytes(
+                (values[field] + "\n").encode(sys.stdout.encoding or "utf-8", sys.stdout.errors or "strict"))
+    clear_view(view)
+    tmp.rename(view)
+
+
 def main(argv):
     if argv == ["--check-boundaries"]:
         contracts = load_json(CONTRACTS, "contracts")
@@ -4425,17 +4538,26 @@ def main(argv):
         plan, _ = validate()
         print(json.dumps(plan, indent=2))
         return
-    if argv == ["--schedule"]:
+    if argv[:1] == ["--schedule"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--details")):
         # C7: the task loop's scheduling pass read --topo, then one --task
         # call per done task (fingerprint) and per candidate (depends_on),
         # each re-running this same validate() on unchanged inputs. One call
         # answers them all from one validation; the values are exactly what
         # --task ID --field fingerprint|depends_on print for that plan.
+        # C9: --details DIR also writes, from the same validation, the bytes
+        # `--task ID --field file|tests|smoke_check|brief` print, one file per
+        # task and field, plus the plan they were read from (see write_view).
+        view = Path(argv[2]) if len(argv) == 3 else None
+        if view is not None:
+            clear_view(view)  # a plan that fails the gate leaves no view behind
+        before = PLAN.read_bytes() if PLAN.is_file() else b""
         plan, order = validate()
         by_id = {t["id"]: t for t in plan["tasks"]}
         for tid in order:
             task = by_id[tid]
             print(f"{tid}\t{fingerprint(task)}\t{' '.join(task['depends_on'])}")
+        if view is not None:
+            write_view(view, plan, before)
         return
     if argv[0] == "--task" and len(argv) == 4 and argv[2] == "--field":
         plan, _ = validate()
@@ -4509,9 +4631,24 @@ def main(argv):
     if argv[0] == "--check-brief-lengths" and len(argv) == 2:
         cmd_check_brief_lengths(argv[1])
         return
-    if argv[0] == "--check-finished-code" and len(argv) == 2:
-        cmd_check_finished_code(argv[1])
-        return
+    if argv[0] == "--check-finished-code" and len(argv) >= 2:
+        rest = argv[1:]
+        contracts_path = None
+        positional = []
+        i = 0
+        while i < len(rest):
+            if rest[i] == "--contracts" and i + 1 < len(rest):
+                contracts_path = rest[i + 1]
+                i += 2
+            elif rest[i].startswith("--contracts="):
+                contracts_path = rest[i].split("=", 1)[1]
+                i += 1
+            else:
+                positional.append(rest[i])
+                i += 1
+        if len(positional) == 1:
+            cmd_check_finished_code(positional[0], contracts_path=contracts_path)
+            return
     if argv[0] == "--check-instructions" and len(argv) == 4:
         cmd_check_instructions(*argv[1:])
         return
