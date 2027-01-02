@@ -323,6 +323,72 @@ _HIER_ADVISORY = re.compile(
 )
 _HIER_AGG_ASSIGN_LIMIT = 6
 
+# Python has no declaration keyword, so the JavaScript-shaped checks above
+# (`const x = ...;`, `if (...) {`) let a Python body through when it stays
+# under BLOCK_LIMIT (D2 audit). These are Python statements: a local
+# assignment with a computed value, a return, raise, yield or del, or a
+# control line ending in a colon. Signatures, data, annotated fields and
+# lines ending like JavaScript are left to the checks above.
+_PY_STATEMENT = re.compile(
+    r"^(?:return\s+\S|raise\s+\w|yield\b|del\s+\w"
+    r"|(?:if|elif|while|for|with|except|async\s+for|async\s+with)\b.*:$"
+    r"|(?:else|try|finally):$)"
+)
+_PY_ANNOTATED = re.compile(r"^[A-Za-z_]\w*\s*:\s*[^=]+=")
+_PY_INLINE_LIMIT = 2   # one `total = a + b` in a sentence can be an invariant
+# Assignments alone stay with the calibrated aggregate check; a return, raise
+# or branch beside another statement is a function body.
+
+
+def _python_statement(line: str) -> bool:
+    bare = line.strip()
+    if len(bare) < 4 or _SIGNATURE.match(bare) or _DATA.match(bare) or _COMMENT.match(bare):
+        return False
+    if _PY_STATEMENT.match(bare):
+        return True
+    if bare.endswith((";", "{", "}", ",", "(", "[")):
+        return False
+    if _PY_ANNOTATED.match(bare) or "==" in bare:
+        return False
+    found = _ASSIGN.match(_QUOTED.sub('""', bare))
+    return bool(found) and not _LITERAL.match(found[1])
+
+
+def _python_code_reason(text: str, have: set[str]) -> str:
+    """A Python statement set out as code, or two in backticks, that the file
+    does not already hold."""
+    fence, kind, before, inline, steps, setout = "", "", "", 0, 0, 0
+    for line in text.splitlines():
+        mark = _FENCE.match(line)
+        if mark and (not fence or mark[1] == fence):
+            fence = "" if fence else mark[1]
+            kind = line.strip(" `~").lower() if fence else ""
+            continue
+        if not line.strip():
+            before = ""
+            continue
+        if _in_known(line, have):
+            before = "code" if fence else line.strip()
+            continue
+        indented = bool(re.match(r"^(?: {4}|\t)", line)) and (
+            before == "code" or before.endswith(":"))
+        if (fence and kind not in _NOT_CODE) or indented:
+            before = "code"
+            if _python_statement(line):
+                # One assignment at the margin can be an example of use.
+                setout += 1
+                if _PY_STATEMENT.match(line.strip()) or setout >= 2:
+                    return "Python implementation statement"
+            continue
+        before = line.strip()
+        for span in _INLINE.findall(line):
+            if not _in_known(span, have) and _python_statement(span):
+                inline += 1
+                steps += bool(_PY_STATEMENT.match(span.strip()))
+        if inline >= _PY_INLINE_LIMIT and steps:
+            return "Python implementation statements in backticks"
+    return ""
+
 
 def _known_lines(known: str) -> set[str]:
     return {s for line in known.splitlines() if (s := "".join(line.split()))}
@@ -380,7 +446,7 @@ def _hierarchical_code_reason(text: str, known: str = "") -> str:
         return "inline function body"
     if _HIER_SEMI_ASSIGN.search(scrubbed_text):
         return "inline assignment statement"
-    return ""
+    return _python_code_reason(text, have)
 
 
 def hierarchical_findings(

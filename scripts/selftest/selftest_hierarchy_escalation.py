@@ -668,7 +668,22 @@ mode_file = base / "e2e_mode"
 mode = mode_file.read_text().strip() if mode_file.is_file() else "recover"
 
 if role == "em":
-    if mode == "tpm_escalate":
+    if mode in ("corrective_fails", "corrective_no_changes"):
+        # D2 faults: the EM's plan runs, but it does not make the test pass.
+        out = json.dumps({
+            "verdict": "coder_error",
+            "reason": "compute still adds a literal constant instead of using header BASE.",
+            "code_quote": "return x + 2",
+            "incomplete_obligations": ["add_offset"],
+            "corrective_briefs": [{
+                "id": "CB1",
+                "file": "src/app.py",
+                "region": "header",
+                "brief": "Ensure the header base offset matches the acceptance criterion.",
+                "completion_condition": "Header base offset matches the acceptance criterion.",
+            }],
+        })
+    elif mode == "tpm_escalate":
         out = json.dumps({
             "verdict": "contract_or_test_wrong",
             "reason": "Acceptance test expects 7 while frozen contract requires 5.",
@@ -696,6 +711,14 @@ if role == "em":
                 },
             ],
         })
+elif "EM corrective brief CB1" in prompt and mode == "corrective_fails":
+    out = (
+        "<<<<<<< SEARCH\n"
+        "BASE = 3\n"
+        "=======\n"
+        "BASE = 4\n"
+        ">>>>>>> REPLACE\n"
+    )
 elif "EM corrective brief CB1" in prompt:
     out = "=== NO CHANGES ==="
 elif "EM corrective brief CB2" in prompt:
@@ -746,7 +769,7 @@ sys.stdout.write(out)
 """
 
 
-@pytest.mark.parametrize("mode", ["recover", "tpm_escalate"])
+@pytest.mark.parametrize("mode", ["recover", "tpm_escalate", "corrective_fails", "corrective_no_changes"])
 def test_orchestrate_hierarchical_em_escalation_e2e(tmp_path: Path, monkeypatch, mode: str):
     monkeypatch.setattr(lifecycle, "Models", lambda: SimpleNamespace(port=12345))
     builder = lifecycle.make_builder(tmp_path)
@@ -832,6 +855,17 @@ def test_orchestrate_hierarchical_em_escalation_e2e(tmp_path: Path, monkeypatch,
         assert "coder_corrective" in stages
         assert stages.count("coder_corrective") == 2
         assert "return x + BASE" in (app.repo / "src/app.py").read_text()
+    elif mode in ("corrective_fails", "corrective_no_changes"):
+        # D2: a corrective plan that does not fix the test must end in one TPM
+        # escalation: no second EM call, no unbounded corrective retries and no
+        # false PASS from NO CHANGES.
+        out = res.stdout + res.stderr
+        assert res.returncode != 0, out[-3000:]
+        assert "task T1: PASS" not in out
+        assert 1 <= stages.count("coder_corrective") <= 2, stages
+        assert len(stages) <= 12, stages
+        assert "compute(4) == 7" in (app.repo / "tests/test_app.py").read_text()
+        assert (app.repo / ".pipeline-state/escalations/T1/bundle.md").is_file(), out[-3000:]
     else:
         assert res.returncode != 0
         assert "coder_corrective" not in stages
