@@ -173,6 +173,12 @@ bounded LLM EM escalation before escalating to the TPM.
    failed corrective recovery package the full diagnosis and recovery
    summary into `.pipeline-state/escalations/<task_id>/bundle.md` for
    TPM review.
+6. **Environment verdicts:** `transient_or_environmental` halts for the
+   operator and spends no EM intervention, so a re-run after a real
+   environment repair can still recover. The state counts these verdicts
+   (`environment_verdicts`); a second one for the same task and spec is
+   escalated to the TPM as `repeated-failure` rather than halting again
+   with a fresh EM consult.
 
 ## Stage-specific reasoning profiles and structured output
 

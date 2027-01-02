@@ -3366,6 +3366,22 @@ PYEOF
 halt_transient_or_environmental() {  # $1 id  $2 file  $3 evidence  $4 diagnosis-file
   local id="$1" file="$2" evidence="$3" diag="$4"
   local review_dir="$STATE_DIR/operator-review"
+  # D2: this verdict spends no hierarchical EM intervention, so every operator
+  # re-run would get a fresh EM consult. The first one still halts for the
+  # operator (recovery after a real repair stays possible); a second one for
+  # the same task and spec goes to the TPM as a repeated failure (D-249).
+  local hstate="$STATE_DIR/hierarchy-${FROZEN_V:-0}/$id" env_n
+  if [ -n "${HIERARCHY:-}" ] && [ -f "$hstate" ]; then
+    env_n=$(python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" record-environment "$hstate") \
+      || die "cannot record environment verdict for $id"
+    if [ "$env_n" -ge 2 ]; then
+      python3 "$PLANE_DIR/scripts/hierarchy_recovery.py" mark-escalated "$hstate" "repeated-environment" "$diag" "0" || true
+      package_escalation "repeated-failure" "$id" "$evidence. The EM has diagnosed this task as transient or environmental $env_n times; an operator re-run did not clear it" "$diag"
+      set_tstat "$id" escalated
+      echo "task $id: transient/environmental verdict repeated ($env_n) -> escalate to TPM"
+      return 0
+    fi
+  fi
   local review="$review_dir/$id.md"
   mkdir -p "$review_dir"
   {
