@@ -28,6 +28,7 @@ from typing import Any
 
 SCHEMA_VERSION = "loop-event.v1"
 LOG_REL = Path(".measurement") / "loop-events.jsonl"
+RAW_REL = Path(".measurement") / "loop-raw.jsonl"
 ARTIFACTS_REL = Path(".measurement") / "artifacts"
 HIERARCHY_SNAP_FMT = "hierarchy-recovery-v{spec}.json"
 MAX_ARTIFACT_BYTES = 262_144  # 256 KiB cap for preserved diagnosis/escalation JSONs
@@ -132,7 +133,10 @@ def load_events(
     spec: int | None = None,
     run_id: str | None = None,
     task_id: str | None = None,
+    consolidate: bool = True,
 ) -> list[dict[str, Any]]:
+    if consolidate and (root / RAW_REL).is_file() and not (root / RAW_REL).is_symlink():
+        consolidate_raw(root)
     path = root / LOG_REL
     if not path.is_file() or path.is_symlink():
         return []
@@ -407,6 +411,183 @@ def summarize_events(root: Path, *, spec: int | None = None, run_id: str | None 
     }
 
 
+def _parse_meta_file(path: Path) -> tuple[str, dict[str, Any]]:
+    """Parse a Blueprint `.meta` key=value file into `(model, metrics)`."""
+    meta: dict[str, str] = {}
+    try:
+        if not path.is_file() or path.is_symlink():
+            return "", {}
+        for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "=" in ln:
+                k, v = ln.strip().split("=", 1)
+                meta[k] = v
+    except OSError:
+        return "", {}
+    metrics: dict[str, Any] = {}
+    if meta.get("call_id"):
+        metrics["call_id"] = sanitize_text(meta["call_id"], limit=120)
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if meta.get(k, "").isdigit():
+            metrics[k] = int(meta[k])
+    return sanitize_text(meta.get("model", ""), limit=160), metrics
+
+
+def _sanitize_artifact_file_in_place(path: Path) -> None:
+    """Redact secrets and enforce MAX_ARTIFACT_BYTES on a raw-copied artifact."""
+    try:
+        if not path.is_file() or path.is_symlink():
+            return
+        raw = path.read_bytes()
+        truncated = len(raw) > MAX_ARTIFACT_BYTES
+        text = raw[:MAX_ARTIFACT_BYTES].decode("utf-8", errors="replace")
+        clean = sanitize_text(text, limit=MAX_ARTIFACT_BYTES)
+        if truncated:
+            clean += "\n...[truncated]"
+        if clean.encode("utf-8") != raw:
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(clean, encoding="utf-8")
+            tmp.replace(path)
+    except OSError as exc:
+        warn_gap(f"could not sanitize artifact {path}: {exc}")
+
+
+def consolidate_raw(root: Path, *, run_id: str = "") -> int:
+    """Fold `.measurement/loop-raw.jsonl` into `.measurement/loop-events.jsonl` in one pass."""
+    raw_path = root / RAW_REL
+    if not raw_path.is_file() or raw_path.is_symlink():
+        return 0
+    try:
+        _ensure_meas_dir(root)
+        log_path = root / LOG_REL
+        if log_path.is_symlink():
+            raise OSError(f"{LOG_REL} is a symlink")
+
+        existing = load_events(root, dedupe=False, consolidate=False)
+        seen_ids: set[str] = {str(r.get("event_id") or "") for r in existing if r.get("event_id")}
+        seen_keys: set[str] = {
+            str(r.get("dedupe_key") or "").strip()
+            for r in existing
+            if str(r.get("dedupe_key") or "").strip()
+        }
+
+        raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        new_rows: list[dict[str, Any]] = []
+        artifacts_to_sanitize: set[Path] = set()
+        for line in raw_lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                warn_gap(f"skipping malformed raw JSONL line in {RAW_REL}")
+                continue
+            if not isinstance(raw, dict):
+                continue
+            event_type = str(raw.get("event_type") or "").strip()
+            if not event_type:
+                continue
+            clean_dedupe = sanitize_text(raw.get("dedupe_key") or "", limit=240)
+            if clean_dedupe and clean_dedupe in seen_keys:
+                continue
+
+            event_ts = str(raw.get("ts") or "") or utc_now()
+            ctx = sanitize_value(dict(raw.get("context") or {}))
+            actor = sanitize_value(dict(raw.get("actor") or {}))
+            metrics = dict(raw.get("metrics") or {})
+            obs = sanitize_value(dict(raw.get("observed") or {}))
+            diag_raw = raw.get("diagnosis")
+            diag = sanitize_value(dict(diag_raw)) if isinstance(diag_raw, dict) and diag_raw else None
+            rec = dict(raw.get("recovery") or {})
+            arts = sanitize_value(dict(raw.get("artifacts") or {}))
+
+            meta_path_str = str(raw.get("meta_path") or "").strip()
+            if meta_path_str:
+                mp = Path(meta_path_str)
+                if not mp.is_absolute():
+                    mp = root / mp
+                m_model, m_metrics = _parse_meta_file(mp)
+                if m_model and not actor.get("model"):
+                    actor["model"] = m_model
+                for mk, mv in m_metrics.items():
+                    metrics.setdefault(mk, mv)
+
+            for art_val in arts.values():
+                if isinstance(art_val, str) and art_val.startswith(".measurement/artifacts/"):
+                    artifacts_to_sanitize.add(root / art_val)
+
+            verif = obs.get("verification") if isinstance(obs.get("verification"), dict) else {}
+            if rec.get("verified_recovered") is True and verif.get("status") != "verified_pass":
+                rec["verified_recovered"] = False
+                warn_gap(f"downgraded verified_recovered=true without verified_pass on {event_type}")
+
+            supplied_eid = sanitize_text(raw.get("event_id") or "", limit=120)
+            if supplied_eid:
+                event_id = supplied_eid
+            else:
+                seed = f"{event_ts}|{event_type}|{clean_dedupe}|{raw.get('parent_event_id','')}|{ctx.get('run_id','')}|{ctx.get('task_id','')}|{ctx.get('attempt','')}"
+                event_id = f"evt-{_short_id(seed)}"
+            if event_id in seen_ids:
+                continue
+
+            row: dict[str, Any] = {
+                "schema": SCHEMA_VERSION,
+                "event_id": event_id,
+                "dedupe_key": clean_dedupe,
+                "parent_event_id": sanitize_text(raw.get("parent_event_id") or "", limit=120),
+                "ts": event_ts,
+                "event_type": event_type,
+                "source_kind": str(raw.get("source_kind") or "live"),
+                "context": ctx,
+                "actor": actor,
+                "metrics": metrics,
+                "observed": obs,
+                "diagnosis": diag,
+                "recovery": {
+                    "recovery_layer": str(rec.get("recovery_layer") or "none"),
+                    "attempted": bool(rec.get("attempted", False)),
+                    "verified_recovered": bool(rec.get("verified_recovered", False)),
+                },
+                "artifacts": arts,
+            }
+            seen_ids.add(event_id)
+            if clean_dedupe:
+                seen_keys.add(clean_dedupe)
+            new_rows.append(row)
+
+        for ap in sorted(artifacts_to_sanitize):
+            _sanitize_artifact_file_in_place(ap)
+
+        if new_rows:
+            with log_path.open("a", encoding="utf-8") as fh:
+                for row in new_rows:
+                    fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+
+        try:
+            raw_path.unlink()
+        except OSError:
+            pass
+        return len(new_rows)
+    except (OSError, ValueError, TypeError) as exc:
+        warn_gap(f"failed to consolidate {RAW_REL}: {exc}")
+        return 0
+
+
+def finalize_run(
+    root: Path,
+    *,
+    spec: int = 0,
+    run_id: str = "",
+    snapshot_hierarchy: bool = False,
+) -> dict[str, Any]:
+    """Post-run consolidation: fold raw events, sanitize artifacts, and optionally snapshot hierarchy state."""
+    added = consolidate_raw(root, run_id=run_id)
+    snap = None
+    if snapshot_hierarchy and spec > 0:
+        snap = snapshot_hierarchy_recovery(root, spec, run_id=run_id)
+    return {"consolidated": added, "snapshot_written": snap is not None}
+
+
 def _cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
@@ -433,6 +614,11 @@ def _cli(argv: list[str] | None = None) -> int:
     sn = sub.add_parser("snapshot-hierarchy")
     sn.add_argument("--spec", type=int, required=True)
     sn.add_argument("--run-id", default="")
+
+    fn = sub.add_parser("finalize")
+    fn.add_argument("--spec", type=int, default=0)
+    fn.add_argument("--run-id", default="")
+    fn.add_argument("--snapshot-hierarchy", action="store_true")
 
     it = sub.add_parser("interrupted")
     it.add_argument("--run-id", default=None)
@@ -466,6 +652,15 @@ def _cli(argv: list[str] | None = None) -> int:
     if args.cmd == "snapshot-hierarchy":
         snap = snapshot_hierarchy_recovery(args.root, args.spec, run_id=args.run_id)
         print(json.dumps(snap, indent=2))
+        return 0
+    if args.cmd == "finalize":
+        out = finalize_run(
+            args.root,
+            spec=args.spec,
+            run_id=args.run_id,
+            snapshot_hierarchy=args.snapshot_hierarchy,
+        )
+        print(json.dumps(out))
         return 0
     if args.cmd == "interrupted":
         print(json.dumps(find_interrupted(args.root, run_id=args.run_id), indent=2))

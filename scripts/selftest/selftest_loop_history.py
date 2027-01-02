@@ -265,13 +265,19 @@ def test_orchestrate_wires_deferred_recovery_and_snapshot() -> None:
     text = (SCRIPTS_DIR / "orchestrate.sh").read_text(encoding="utf-8")
     assert "record_task_verified_pass()" in text
     assert text.count('record_task_verified_pass "$id" "$file"') >= 3
-    assert "snapshot-hierarchy" in text
-    assert "--event-type run_started" in text
-    assert "--event-type run_finished" in text
-    assert "--event-type coder_attempt_started" in text
-    assert "--event-type coder_attempt_finished" in text
-    assert "--event-type task_verification_finished" in text
+    assert "--snapshot-hierarchy" in text
+    assert "_lh_append_raw" in text
+    assert "_lh_finalize" in text
+    assert "SWBP_EXEC_SEQ" in text
+    assert "SWBP_EXEC_ID" in text
+    assert r'\"event_type\":\"run_started\"' in text
+    assert r'\"event_type\":\"run_finished\"' in text
+    assert r'\"event_type\":\"coder_attempt_started\"' in text
+    assert r'\"event_type\":\"coder_attempt_finished\"' in text
+    assert r'\"event_type\":\"task_verification_finished\"' in text
     assert 'rejected-${id}-a${attempt}.diff' in text
+    # Zero per-event Python record subprocesses during execution.
+    assert 'loop_history.py" record' not in text
 
 
 def test_coder_attempt_lifecycle_noop_and_em_recovery_chain(tmp_path: Path) -> None:
@@ -712,3 +718,90 @@ def test_e2e_real_orchestrate_sh_survives_logging_failure_without_altering_behav
     assert "WARNING [evidence-gap]" in res.stderr
     subj = subprocess.check_output(["git", "-C", str(repo), "log", "-1", "--format=%s"], text=True).strip()
     assert subj.startswith("[success] spec v1")
+
+
+def test_raw_auto_consolidation_on_load_events_simulates_sigkill(tmp_path: Path) -> None:
+    """Leftover loop-raw.jsonl (e.g. after SIGKILL before finalize) auto-consolidates on load_events."""
+    meas = tmp_path / ".measurement"
+    art = meas / "artifacts" / "run-kill"
+    art.mkdir(parents=True)
+    art_file = art / "rejected-T1-a1.diff"
+    art_file.write_text("+token = 'sk-proj-secretkill1234567890'\n", encoding="utf-8")
+    meta_file = tmp_path / ".pipeline-state" / "logs" / "T1-a1.meta"
+    meta_file.parent.mkdir(parents=True)
+    meta_file.write_text("model=sim-coder\nprompt_tokens=100\ncompletion_tokens=20\ntotal_tokens=120\n", encoding="utf-8")
+    raw_rows = [
+        {
+            "event_id": "evt-kill-1",
+            "ts": "2027-01-01T12:00:00Z",
+            "event_type": "run_started",
+            "dedupe_key": "v1:run-kill:exec:1:run:started",
+            "parent_event_id": "",
+            "context": {"spec_version": 1, "run_id": "run-kill", "exec_id": "run-kill-e1", "exec_seq": 1},
+            "actor": {"role": "pipeline", "stage": "start"},
+            "observed": {"execution_status": "started"},
+        },
+        {
+            "event_id": "evt-kill-2",
+            "ts": "2027-01-01T12:00:05Z",
+            "event_type": "coder_attempt_finished",
+            "dedupe_key": "v1:run-kill:T1:a1:finished",
+            "parent_event_id": "evt-kill-1",
+            "context": {"spec_version": 1, "run_id": "run-kill", "exec_id": "run-kill-e1", "exec_seq": 1, "task_id": "T1"},
+            "actor": {"role": "coder", "stage": "coder_routine"},
+            "observed": {"execution_status": "failed", "failure_evidence": "Bearer secretkilltoken1234567890"},
+            "artifacts": {"rejected_diff_ref": ".measurement/artifacts/run-kill/rejected-T1-a1.diff"},
+            "meta_path": ".pipeline-state/logs/T1-a1.meta",
+        },
+    ]
+    (meas / "loop-raw.jsonl").write_text("\n".join(json.dumps(r) for r in raw_rows) + "\n", encoding="utf-8")
+
+    events = loop_history.load_events(tmp_path)
+    assert len(events) == 2
+    assert not (meas / "loop-raw.jsonl").exists()
+    assert (meas / "loop-events.jsonl").is_file()
+    fin = events[1]
+    assert fin["actor"]["model"] == "sim-coder"
+    assert fin["metrics"]["total_tokens"] == 120
+    assert "secretkilltoken1234567890" not in fin["observed"]["failure_evidence"]
+    assert "secretkill1234567890" not in art_file.read_text(encoding="utf-8")
+
+
+def test_e2e_real_orchestrate_sh_failure_to_success_resume_preserves_both_executions(tmp_path: Path) -> None:
+    """Defect 1 regression: budget-halted run resumed to success preserves both executions & outcomes."""
+    replies = [
+        "=== FILE: src/calc.py ===\ndef add(a, b):\n    return a + b\n=== END FILE ===\n",
+    ]
+    builder, repo, env, count_file = _setup_offline_orchestrate_env(tmp_path, replies)
+    _stage_and_refreeze(builder, repo, env)
+
+    # Execution 1: 1-second budget halts during orchestration.
+    res1 = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "SWBP_RUN_BUDGET": "1", "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res1.returncode != 0, "expected execution 1 to halt on 1s budget"
+
+    # Execution 2: resume with ample budget succeeds.
+    res2 = subprocess.run(
+        [str(builder / "scripts" / "swbp"), "orchestrate", "--app", str(repo)],
+        capture_output=True, text=True, env={**env, "SWBP_RUN_BUDGET": "600", "MAX_TASK_STRIKES": "4"}, timeout=180,
+    )
+    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert int(count_file.read_text(encoding="utf-8").strip()) == 1
+
+    events = loop_history.load_events(repo)
+    run_starts = [e for e in events if e["event_type"] == "run_started"]
+    run_finishes = [e for e in events if e["event_type"] == "run_finished"]
+    assert len(run_starts) == 2
+    assert len(run_finishes) == 2
+    assert [e["observed"]["execution_status"] for e in run_finishes] == ["failed", "succeeded"]
+    # Same logical run_id, distinct exec_seq and exec_id, linked via parent_event_id.
+    assert run_starts[0]["context"]["run_id"] == run_starts[1]["context"]["run_id"]
+    assert run_starts[0]["context"]["exec_seq"] == 1
+    assert run_starts[1]["context"]["exec_seq"] == 2
+    assert run_starts[0]["context"]["exec_id"] != run_starts[1]["context"]["exec_id"]
+    assert run_starts[1]["observed"].get("resumed") is True
+    assert run_starts[1]["parent_event_id"] == run_finishes[0]["event_id"]
+    assert run_finishes[0]["parent_event_id"] == run_starts[0]["event_id"]
+    assert run_finishes[1]["parent_event_id"] == run_starts[1]["event_id"]
