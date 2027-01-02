@@ -87,7 +87,7 @@ RECORDS="$(git -C "$PROJECT" rev-parse --absolute-git-dir)/swbp-vm"
 pull_telemetry() {
   local ws="$1" tdir rel
   tdir="$(mktemp -d "${TMPDIR:-/tmp}/vm-sync-telemetry.XXXXXX")"
-  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl .measurement/role-failures.jsonl .measurement/loop-events.jsonl; do
+  for rel in .catch-ledger.json .measurement/metrics.tsv .measurement/counters .measurement/llm-telemetry.jsonl .measurement/role-failures.jsonl .measurement/loop-events.jsonl .measurement/loop-raw.jsonl; do
     vm_sh "test -f $(q "$ws/$rel") && test ! -L $(q "$ws/$rel")" 2>/dev/null || continue
     if ! git -C "$PROJECT" check-ignore -q "$rel"; then
       echo "vm-sync: warning — $rel is not in $NAME's .gitignore; run telemetry not brought home" >&2
@@ -105,6 +105,12 @@ pull_telemetry() {
       .measurement/llm-telemetry.jsonl)   # D-297: model, tokens and time of each call
         python3 "$HERE/metrics-report.py" --root "$PROJECT" --merge-calls "$tdir/in" \
           || echo "vm-sync: warning — the model call record was rejected; host record unchanged" >&2 ;;
+      .measurement/loop-raw.jsonl)
+        # Consolidate and redact unfinalized VM events directly into host loop-events.jsonl
+        # without retaining an unsanitized loop-raw.jsonl copy on the host.
+        python3 "$HERE/loop_history.py" --root "$PROJECT" consolidate-file "$tdir/in" \
+          || echo "vm-sync: warning — $rel merge failed; host copy unchanged" >&2
+        ;;
       .measurement/role-failures.jsonl|.measurement/loop-events.jsonl)
         python3 - "$tdir/in" "$PROJECT/$rel" <<'PYJSONL' \
           || echo "vm-sync: warning — $rel merge failed; host copy unchanged" >&2
@@ -200,14 +206,28 @@ PYMETRICS
     done
   fi
   if git -C "$PROJECT" check-ignore -q ".measurement/artifacts/probe"; then
+    local -a pulled_arts=()
     for art in $(vm_sh "cd $(q "$ws") 2>/dev/null && find .measurement/artifacts -maxdepth 2 -type f ! -type l 2>/dev/null | head -n 64 || true" 2>/dev/null); do
       [[ "$art" =~ ^\.measurement/artifacts/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || continue
       if vm_get "$ws/$art" "$tdir/art" 2>/dev/null && [ -f "$tdir/art" ] && [ "$(wc -c < "$tdir/art" | tr -d ' ')" -le 262144 ]; then
-        mkdir -p "$PROJECT/$(dirname "$art")"
-        mv "$tdir/art" "$PROJECT/$art"
+        mkdir -p "$tdir/staged/$(dirname "$art")"
+        mv "$tdir/art" "$tdir/staged/$art"
+        pulled_arts+=("$art")
       fi
       rm -f "$tdir/art"
     done
+    if [ "${#pulled_arts[@]}" -gt 0 ]; then
+      local -a staged_paths=()
+      for art in "${pulled_arts[@]}"; do staged_paths+=("$tdir/staged/$art"); done
+      if python3 "$HERE/loop_history.py" --root "$PROJECT" sanitize-file "${staged_paths[@]}" 2>/dev/null; then
+        for art in "${pulled_arts[@]}"; do
+          mkdir -p "$PROJECT/$(dirname "$art")"
+          mv "$tdir/staged/$art" "$PROJECT/$art"
+        done
+      else
+        echo "vm-sync: warning — artifact sanitization failed; skipped ${#pulled_arts[@]} artifact(s)" >&2
+      fi
+    fi
   fi
   rm -rf "$tdir"
 }

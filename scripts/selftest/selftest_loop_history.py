@@ -41,6 +41,10 @@ def test_secret_redaction_scrubs_credentials() -> None:
     raw = (
         "Authorization: Bearer super_secret_token_123456\n"
         "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz1234\n"
+        "+API_KEY=dummy-diff-secret-value-987654\n"
+        'API_KEY="dummy-quoted-secret-value-112233"\n'
+        '{"api_key": "dummy-json-secret-value-445566", "total_tokens": 165}\n'
+        "error: failed with API_KEY=dummy-inline-secret-778899 and total_tokens=165\n"
         "ghp_1234567890abcdefghijklmnopqrstuv\n"
         + cred_url + "\n"
         "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0BAQ==\n-----END PRIVATE KEY-----\n"
@@ -48,9 +52,15 @@ def test_secret_redaction_scrubs_credentials() -> None:
     scrubbed = loop_history.sanitize_text(raw, limit=0)
     assert "super_secret_token_123456" not in scrubbed
     assert "sk-proj-abcdefghijklmnopqrstuvwxyz1234" not in scrubbed
+    assert "dummy-diff-secret-value-987654" not in scrubbed
+    assert "dummy-quoted-secret-value-112233" not in scrubbed
+    assert "dummy-json-secret-value-445566" not in scrubbed
+    assert "dummy-inline-secret-778899" not in scrubbed
     assert "ghp_1234567890abcdefghijklmnopqrstuv" not in scrubbed
     assert "s3cr3tpass" not in scrubbed
     assert "MIIBVQIBADANBgkqhkiG9w0BAQ==" not in scrubbed
+    assert '"total_tokens": 165' in scrubbed
+    assert "total_tokens=165" in scrubbed
     assert "[REDACTED:auth_header]" in scrubbed
     assert "[REDACTED:env_secret]" in scrubbed
     assert "[REDACTED:api_key]" in scrubbed

@@ -60,13 +60,16 @@ RECOVERY_LAYERS = (
     "L5_tpm_supplied_code",
 )
 
+_SECRET_KEY_IDENT = r"[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)(?:_[A-Z0-9_]+)?"
+
 _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S), "[REDACTED:private_key]"),
     (re.compile(r"(?i)(authorization\s*:\s*(?:bearer|basic|token)\s+)[^\s\"']{8,}"), r"\1[REDACTED:auth_header]"),
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[REDACTED:bearer]"),
     (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b"), "[REDACTED:api_key]"),
     (re.compile(r"(https?://[^/\s:@]+:)[^@\s/]+(@)"), r"\1[REDACTED:url_cred]\2"),
-    (re.compile(r"(?im)^(\s*(?:export\s+)?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*)(.+)$"), r"\1[REDACTED:env_secret]"),
+    (re.compile(rf"(?i)(\b{_SECRET_KEY_IDENT}\b[\"']?\s*[:=]\s*)([\"'])(?:\\.|(?!\2).)+\2"), r"\1\2[REDACTED:env_secret]\2"),
+    (re.compile(rf"(?i)(\b{_SECRET_KEY_IDENT}\b[\"']?\s*[:=]\s*)(?![\"'\s])([^\s,;}})'\"]+)"), r"\1[REDACTED:env_secret]"),
 ]
 
 
@@ -451,10 +454,16 @@ def _sanitize_artifact_file_in_place(path: Path) -> None:
         warn_gap(f"could not sanitize artifact {path}: {exc}")
 
 
-def consolidate_raw(root: Path, *, run_id: str = "") -> int:
-    """Fold `.measurement/loop-raw.jsonl` into `.measurement/loop-events.jsonl` in one pass."""
-    raw_path = root / RAW_REL
-    if not raw_path.is_file() or raw_path.is_symlink():
+def consolidate_raw(
+    root: Path,
+    *,
+    run_id: str = "",
+    raw_path: Path | None = None,
+    unlink_raw: bool = True,
+) -> int:
+    """Fold a raw JSONL log (default `.measurement/loop-raw.jsonl`) into `.measurement/loop-events.jsonl`."""
+    src_raw = raw_path if raw_path is not None else (root / RAW_REL)
+    if not src_raw.is_file() or src_raw.is_symlink():
         return 0
     try:
         _ensure_meas_dir(root)
@@ -470,7 +479,7 @@ def consolidate_raw(root: Path, *, run_id: str = "") -> int:
             if str(r.get("dedupe_key") or "").strip()
         }
 
-        raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw_lines = src_raw.read_text(encoding="utf-8", errors="replace").splitlines()
         new_rows: list[dict[str, Any]] = []
         artifacts_to_sanitize: set[Path] = set()
         for line in raw_lines:
@@ -563,10 +572,11 @@ def consolidate_raw(root: Path, *, run_id: str = "") -> int:
                 for row in new_rows:
                     fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
 
-        try:
-            raw_path.unlink()
-        except OSError:
-            pass
+        if unlink_raw:
+            try:
+                src_raw.unlink()
+            except OSError:
+                pass
         return len(new_rows)
     except (OSError, ValueError, TypeError) as exc:
         warn_gap(f"failed to consolidate {RAW_REL}: {exc}")
@@ -620,6 +630,12 @@ def _cli(argv: list[str] | None = None) -> int:
     fn.add_argument("--run-id", default="")
     fn.add_argument("--snapshot-hierarchy", action="store_true")
 
+    cf = sub.add_parser("consolidate-file")
+    cf.add_argument("src", type=Path)
+
+    sf = sub.add_parser("sanitize-file")
+    sf.add_argument("paths", type=Path, nargs="+")
+
     it = sub.add_parser("interrupted")
     it.add_argument("--run-id", default=None)
 
@@ -661,6 +677,14 @@ def _cli(argv: list[str] | None = None) -> int:
             snapshot_hierarchy=args.snapshot_hierarchy,
         )
         print(json.dumps(out))
+        return 0
+    if args.cmd == "consolidate-file":
+        added = consolidate_raw(args.root, raw_path=args.src, unlink_raw=False)
+        print(f"loop-events.jsonl: consolidated {added} raw row(s)")
+        return 0
+    if args.cmd == "sanitize-file":
+        for p in args.paths:
+            _sanitize_artifact_file_in_place(p)
         return 0
     if args.cmd == "interrupted":
         print(json.dumps(find_interrupted(args.root, run_id=args.run_id), indent=2))
