@@ -429,9 +429,17 @@ def _parse_meta_file(path: Path) -> tuple[str, dict[str, Any]]:
     metrics: dict[str, Any] = {}
     if meta.get("call_id"):
         metrics["call_id"] = sanitize_text(meta["call_id"], limit=120)
-    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+    for k in ("prompt_tokens", "completion_tokens", "total_tokens", "duration_ms"):
         if meta.get(k, "").isdigit():
             metrics[k] = int(meta[k])
+    raw_cost = meta.get("cost_usd", "").strip()
+    if raw_cost:
+        try:
+            cost_val = float(raw_cost)
+            if cost_val >= 0.0:
+                metrics["cost_usd"] = cost_val
+        except ValueError:
+            pass
     return sanitize_text(meta.get("model", ""), limit=160), metrics
 
 

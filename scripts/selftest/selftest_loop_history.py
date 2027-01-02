@@ -897,3 +897,27 @@ def test_sanitize_file_cli_and_consolidate_fail_closed_on_forced_failure(tmp_pat
     assert "bad_ref" not in events[0]["artifacts"]
     assert events[0]["artifacts"]["good_ref"] == ".measurement/artifacts/r-fail/good-sib.diff"
 
+
+def test_parse_meta_file_extracts_optional_cost_without_fabricating_zero(tmp_path: Path) -> None:
+    meta_with_cost = tmp_path / "with_cost.meta"
+    meta_with_cost.write_text(
+        "call_id=c-1\nmodel=claude-sonnet\nprompt_tokens=200\ncompletion_tokens=50\ntotal_tokens=250\nduration_ms=1450\ncost_usd=0.0125\n",
+        encoding="utf-8",
+    )
+    model, metrics = loop_history._parse_meta_file(meta_with_cost)
+    assert model == "claude-sonnet"
+    assert metrics["total_tokens"] == 250
+    assert metrics["duration_ms"] == 1450
+    assert metrics["cost_usd"] == 0.0125
+
+    meta_no_cost = tmp_path / "no_cost.meta"
+    meta_no_cost.write_text(
+        "call_id=c-2\nmodel=local-qwen\nprompt_tokens=100\ncompletion_tokens=20\ntotal_tokens=120\n",
+        encoding="utf-8",
+    )
+    model2, metrics2 = loop_history._parse_meta_file(meta_no_cost)
+    assert model2 == "local-qwen"
+    assert metrics2["total_tokens"] == 120
+    assert "cost_usd" not in metrics2
+
+
