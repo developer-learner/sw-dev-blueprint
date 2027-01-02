@@ -99,13 +99,16 @@ trap cleanup EXIT
 # so the caller runs mypy instead of silently skipping it). Mirrors mypy's own
 # directory walk: it skips entries whose names start with a dot and directories
 # named __pycache__, site-packages or node_modules, and follows symlinks to
-# files and directories (guarding against directory symlink cycles).
+# files and directories (guarding against directory symlink cycles). Only a
+# dangling or looping link is skipped when it cannot be read; any other error
+# fails closed.
 has_python_source() {
   local rc=0
   python3 - "$1" <<'PY' 2>/dev/null || rc=$?
-import os, stat, sys
+import errno, os, stat, sys
 
 SKIP = {"__pycache__", "site-packages", "node_modules"}
+BROKEN_LINK = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}
 
 def walk(path, ancestors):
     st = os.stat(path)
@@ -119,7 +122,11 @@ def walk(path, ancestors):
         sub = os.path.join(path, name)
         try:
             sub_st = os.stat(sub)
-        except OSError:
+        except OSError as e:
+            # A dangling or looping link is skipped, as mypy skips it. Any other
+            # error (permissions, I/O) fails closed: the caller runs mypy.
+            if not (os.path.islink(sub) and e.errno in BROKEN_LINK):
+                raise
             sub_st = None
         if sub_st is not None and stat.S_ISDIR(sub_st.st_mode):
             if walk(sub, ancestors):

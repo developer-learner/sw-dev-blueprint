@@ -155,7 +155,7 @@ def test_real_mypy_refuses_a_genuine_type_error_at_any_depth(tmp_path, files):
     assert "Incompatible return value type" in err
 
 
-def _run_tree(tmp_path, tree, mypy, extra_bin=None):
+def _run_tree(tmp_path, tree, mypy, extra_bin=None, extra_env=None):
     fn, block = _static_block()
     b = _bin(tmp_path, mypy)
     if extra_bin:
@@ -166,7 +166,7 @@ def _run_tree(tmp_path, tree, mypy, extra_bin=None):
     log = tmp_path / "mypy.log"
     system = [d for d in os.environ["PATH"].split(os.pathsep) if not (Path(d) / "mypy").exists()]
     env = {**os.environ, "PATH": os.pathsep.join([str(b), *system]), "MYPY_LOG": str(log),
-           "MYPY_CACHE_DIR": str(tmp_path / "cache")}
+           "MYPY_CACHE_DIR": str(tmp_path / "cache"), **(extra_env or {})}
     script = "\n".join(["set -u", fn, f"TMPTREE={str(tree)!r}", "PUSH_REPO=/nonexistent", "app_ok=1",
                         block, 'echo "APP_OK=$app_ok"'])
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=120)
@@ -319,3 +319,115 @@ def test_symlink_named_py_pointing_to_empty_directory_is_skipped(tmp_path):
     ok, calls, err = _run_tree(tmp_path, tree, "stub")
     assert ok and calls == 0, err
 
+
+# --- the link-cycle guard, on a simulated file system ----------------------
+# The walk is loaded from the hook and run against a fake os module whose
+# directory "src/d/up" resolves back to "src". No real links, no OS link limit
+# and no clock decide the outcome: without the guard the walk revisits "src"
+# and trips the listing budget.
+
+def _walk_source():
+    text = HOOK.read_text()
+    start = text.index("<<'PY' 2>/dev/null || rc=$?\n") + len("<<'PY' 2>/dev/null || rc=$?\n")
+    return text[start:text.index("\nPY\n", start)]
+
+
+class _FakeFS:
+    """Directories by inode; a path resolves name by name from "src"."""
+
+    def __init__(self, dirs, budget=50):
+        self.dirs, self.budget, self.listed = dirs, budget, []
+        self.path = os.path
+
+    def _resolve(self, path):
+        parts = path.split("/")
+        assert parts[0] == "src", path
+        ino = 1
+        for name in parts[1:]:
+            entry = self.dirs[ino][name]
+            if entry == "file":
+                return ("file", hash(path) % 10_000 + 1_000)
+            ino = entry
+        return ("dir", ino)
+
+    def stat(self, path):
+        import stat as st
+        kind, ino = self._resolve(path)
+        mode = st.S_IFDIR | 0o755 if kind == "dir" else st.S_IFREG | 0o644
+        return type("S", (), {"st_dev": 7, "st_ino": ino, "st_mode": mode})()
+
+    def listdir(self, path):
+        self.listed.append(path)
+        if len(self.listed) > self.budget:
+            raise RuntimeError("walk revisited a directory: " + path)
+        return list(self.dirs[self._resolve(path)[1]])
+
+
+def test_the_cycle_guard_stops_at_a_directory_already_on_the_path():
+    ns = {}
+    body = _walk_source().rstrip("\n")
+    body = body[: body.rindex("\nsys.exit(")]  # define walk without running it
+    exec(compile(body, "has_python_source", "exec"), ns)
+    fs = _FakeFS({1: {"app.js": "file", "d": 2}, 2: {"up": 1, "view.js": "file"}})
+    ns["os"] = fs
+    assert ns["walk"]("src", frozenset()) is False
+    assert fs.listed == ["src", "src/d"]
+
+
+# --- a read error other than a broken link fails closed ---------------------
+# sitecustomize on PYTHONPATH makes os.stat fail for one entry inside the
+# hook's own python3, so the whole static block runs as shipped.
+
+def _failing_stat_env(tmp_path, name, err):
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(
+        "import errno, os\n"
+        "_real = os.stat\n"
+        "def _stat(p, *a, **k):\n"
+        f"    if os.path.basename(str(p)) == {name!r}:\n"
+        f"        raise OSError(errno.{err}, os.strerror(errno.{err}), p)\n"
+        "    return _real(p, *a, **k)\n"
+        "os.stat = _stat\n")
+    return {"PYTHONPATH": str(site)}
+
+
+@pytest.mark.parametrize("kind", ["dir", "link"])
+@pytest.mark.parametrize("err", ["EACCES", "EIO"])
+def test_a_permission_or_io_error_runs_mypy(tmp_path, kind, err):
+    tree = _tree(tmp_path, JS_ONLY)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "view.js").write_text(JS)
+    if kind == "dir":
+        (tree / "src" / "data").mkdir()
+    else:
+        (tree / "src" / "data").symlink_to(target)
+    ok, calls, err_out = _run_tree(tmp_path, tree, "stub", extra_env=_failing_stat_env(tmp_path, "data", err))
+    assert ok and calls == 1, err_out
+    assert "mypy skipped" not in err_out
+
+
+def test_a_broken_link_still_skips_under_the_injected_stat(tmp_path):
+    """Control for the test above: the injection itself does not force mypy."""
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "gone").symlink_to(tmp_path / "missing")
+    ok, calls, err_out = _run_tree(tmp_path, tree, "stub", extra_env=_failing_stat_env(tmp_path, "data", "EIO"))
+    assert ok and calls == 0, err_out
+    assert "mypy skipped" in err_out
+
+
+def test_a_self_looping_link_is_skipped_like_a_broken_one(tmp_path):
+    tree = _tree(tmp_path, JS_ONLY)
+    (tree / "src" / "loop").symlink_to("loop")
+    ok, calls, err_out = _run_tree(tmp_path, tree, "stub")
+    assert ok and calls == 0, err_out
+    assert "mypy skipped" in err_out
+
+
+@needs_mypy
+def test_real_mypy_also_skips_a_self_looping_link(tmp_path):
+    tree = _tree(tmp_path, {**JS_ONLY, "src/calc.py": GOOD})
+    (tree / "src" / "loop").symlink_to("loop")
+    ok, _, err_out = _run_tree(tmp_path, tree, "real")
+    assert ok, err_out
