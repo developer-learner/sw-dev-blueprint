@@ -837,8 +837,10 @@ def test_vm_sync_exec_interrupted_137_preserves_and_sanitizes_raw_events_and_art
     ]
     assert [ev["event_id"] for ev in host_events] == ["e1", "e2"]
     assert "AssertionError: bad sum" in host_events[1]["observed"]["failure_evidence"]
+    expected_ref = ".measurement/artifacts/r1/rejected-T1-a1.diff"
+    assert host_events[1]["artifacts"].get("rejected_diff_ref") == expected_ref
 
-    host_diff = host_meas / "artifacts" / "r1" / "rejected-T1-a1.diff"
+    host_diff = host / host_events[1]["artifacts"]["rejected_diff_ref"]
     assert host_diff.is_file()
     diff_text = host_diff.read_text(encoding="utf-8")
     assert "+return a - b" in diff_text
@@ -848,7 +850,8 @@ def test_vm_sync_exec_interrupted_137_preserves_and_sanitizes_raw_events_and_art
         if p.is_file():
             assert secret not in p.read_text(encoding="utf-8"), f"secret leaked in {p}"
 
-    # Repeated synchronization (discard pulls telemetry again) must not duplicate or lose events.
+    # Repeated synchronization (discard pulls telemetry again) must not duplicate or lose events
+    # or drop the artifact association.
     r_disc = vm_sync(e, "discard", str(host), run)
     assert r_disc.returncode == 0, (r_disc.stdout, r_disc.stderr)
     host_events_after = [
@@ -857,13 +860,14 @@ def test_vm_sync_exec_interrupted_137_preserves_and_sanitizes_raw_events_and_art
         if line.strip()
     ]
     assert [ev["event_id"] for ev in host_events_after] == ["e1", "e2"]
+    assert host_events_after[1]["artifacts"].get("rejected_diff_ref") == expected_ref
     assert not (host_meas / "loop-raw.jsonl").exists()
 
 
 def test_vm_sync_never_promotes_unsanitized_artifact_and_preserves_healthy_sibling(env):
     """When sanitization fails on one pulled artifact, vm-sync must warn visibly,
-    never promote the unsanitized artifact to the host, preserve healthy sanitized siblings,
-    and never alter the orchestrate/vm-sync exit status."""
+    never promote the unsanitized artifact to the host, preserve healthy sanitized siblings
+    and their event refs, and never alter the orchestrate/vm-sync exit status."""
     host, _vm, e = env
     _ignore_telemetry(host)
     run, ws = start(host, e)
@@ -876,6 +880,25 @@ def test_vm_sync_never_promotes_unsanitized_artifact_and_preserves_healthy_sibli
     # Binary NUL byte forces _sanitize_artifact_file_in_place to fail closed.
     (art / "bad-binary.diff").write_bytes(f"\x00+API_KEY={bad_secret}\n".encode("utf-8"))
     (art / "good-sibling.diff").write_text(f"+API_KEY={good_secret}\n+return a + b\n", encoding="utf-8")
+    (meas / "loop-raw.jsonl").write_text(
+        json.dumps(
+            {
+                "event_id": "e-mix",
+                "dedupe_key": "v1:r2:T1:a1:finished",
+                "ts": "2027-01-01T12:00:05Z",
+                "event_type": "coder_attempt_finished",
+                "context": {"spec_version": 1, "run_id": "r2", "task_id": "T1"},
+                "actor": {"role": "coder", "stage": "coder_routine"},
+                "observed": {"execution_status": "failed"},
+                "artifacts": {
+                    "bad_ref": ".measurement/artifacts/r2/bad-binary.diff",
+                    "good_ref": ".measurement/artifacts/r2/good-sibling.diff",
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     r = vm_sync(e, "exec", str(host), run, "--", "sh", "-c", "exit 0 # orchestrate")
     assert r.returncode == 0, (r.stdout, r.stderr)
@@ -888,6 +911,14 @@ def test_vm_sync_never_promotes_unsanitized_artifact_and_preserves_healthy_sibli
     good_text = (host_art / "good-sibling.diff").read_text(encoding="utf-8")
     assert "+return a + b" in good_text
     assert good_secret not in good_text
+    host_events = [
+        json.loads(line)
+        for line in (host / ".measurement" / "loop-events.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(host_events) == 1
+    assert "bad_ref" not in host_events[0]["artifacts"]
+    assert host_events[0]["artifacts"].get("good_ref") == ".measurement/artifacts/r2/good-sibling.diff"
     for p in (host / ".measurement").rglob("*"):
         if p.is_file():
             content = p.read_bytes()
