@@ -34,8 +34,8 @@ usage() {
   echo "       cancel                           (archive a stopped milestone checkpoint)" >&2
   echo "       commit -- <subject> [file...]      (a person's change, via the provenance broker)" >&2
   echo "       report [-- [<file>] [vN]]         (record the closing report; the build does it itself. <file>, as a full path, is a corrected text, D-333)" >&2
-  echo "       exception -- --kind <kind> --files <file>... --why <text> --by <who> --approved <the CEO's words>" >&2
-  echo "                                        (the CEO's yes to a role doing another's work, D-319)" >&2
+  echo "       exception -- --kind <kind> [--standalone] --files <file>... --why <text> --by <who> --approved <the CEO's words>" >&2
+  echo "                                        (the CEO's yes to a role doing another's work, D-319 / standalone D-347)" >&2
   exit 2
 }
 
@@ -310,7 +310,7 @@ case "$CMD" in
     # shellcheck disable=SC1091
     source "$ROOT/scripts/git-provenance.sh"
     git add -- .pipeline-exceptions.jsonl
-    swbp_commit human "[exception] $(python3 "$SCRIPT" list | python3 -c 'import json, sys; r = json.load(sys.stdin)[-1]; print("breach found late:" if r["found_late"] else "approved by the CEO:", r["kind"], ", ".join(r["files"]))')" .pipeline-exceptions.jsonl
+    swbp_commit human "[exception] $(python3 "$SCRIPT" list | python3 -c 'import json, sys; r = json.load(sys.stdin)[-1]; print("breach found late:" if r["found_late"] else "standalone prior auth:" if r.get("scope") == "standalone" else "approved by the CEO:", r["kind"], ", ".join(r["files"]))')" .pipeline-exceptions.jsonl
     exit $? ;;
   report)
     file="" spec=""

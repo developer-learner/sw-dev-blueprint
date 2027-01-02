@@ -641,6 +641,8 @@ def touched(root: Path, base: str, tip: str, accepted: set[int]) -> set[int]:
         changed |= {int(n) for n in old.keys() | new.keys() if old.get(n) != new.get(n)}
     old_, new_ = rows(base), rows(tip)
     for row in [r for r in old_ if r not in new_] + [r for r in new_ if r not in old_]:
+        if role_exceptions.is_standalone(row):
+            continue
         # As the audit reads it: a late one speaks of the milestone that took in its spec, another of the next one finished.
         changed.add(min((n for n in accepted if (n >= row["spec"] if row["found_late"] else n > row["after"])), default=0))
     return changed & accepted
@@ -675,7 +677,8 @@ def release(root: Path, spec: str) -> int:
     frozen = role_exceptions.frozen(root, tip)
     if frozen > max(ended | set(seen), default=0):
         work.append((frozen, tip, True))    # published unfinished: what is known of it counts
-    told = [r for r in role_exceptions.records(root, tip) if r["found_late"]]
+    all_records = role_exceptions.records(root, tip)
+    told = [r for r in all_records if r["found_late"]]
     merges = authorship.git(root, "log", "--merges", "--format=%H %P", spec).splitlines()
     audits: list[tuple[int, str, Audit]] = []
 
@@ -788,12 +791,16 @@ def release(root: Path, spec: str) -> int:
     lanes_at_tip = metrics.build_paths(root, tip)
     if lanes_at_tip:
         standalone_out = authorship.git(
-            root, "log", "--no-merges",
+            root, "log", "--reverse", "--no-merges",
             "--format=%H%x1f%s%x1f%(trailers:key=Swbp-Role,valueonly,separator=%x2c)%x1f"
             "%(trailers:key=Swbp-Operation,valueonly,separator=%x2c)",
             spec, "--", *lanes_at_tip,
         )
         squashed_specs = alone | beside_
+        if any(role_exceptions.is_standalone(r) for r in all_records):
+            auth_commits, mutated_auth_ids = role_exceptions.standalone_auth_history(root, tip)
+        else:
+            auth_commits, mutated_auth_ids = {}, set()
         for line in standalone_out.splitlines():
             if not line.strip():
                 continue
@@ -817,10 +824,30 @@ def release(root: Path, spec: str) -> int:
                 if role_exceptions.LEDGER.as_posix() in all_changed or role_exceptions.VERDICTS.as_posix() in all_changed:
                     continue
             files = authorship.git(root, "show", "--name-only", "--format=", sha, "--", *lanes_at_tip).split()
-            if files and not role_exceptions.yes_to(told, "direct-change", files):
+            if not files:
+                continue
+            verdict_ = role_exceptions.classify_standalone_commit(
+                root, sha, files, tip, all_records, told, auth_commits,
+                mutated_auth_ids=mutated_auth_ids, lanes=lanes_at_tip,
+            )
+            cls = verdict_["classification"]
+            if cls == "prior_authorized_standalone":
+                print(
+                    f"adherence: prior-authorized standalone exception ({verdict_['auth_id']}), "
+                    f"by {verdict_['by']}: {', '.join(files)} ({sha[:9]})"
+                )
+            elif cls == "retrospectively_accepted_breach":
+                print(
+                    f"adherence: retrospectively accepted breach, by {role_.strip() or 'not recorded'}: "
+                    f"{', '.join(files)} ({sha[:9]})"
+                )
+            else:
+                why_list = verdict_["reasons"]
+                extra = f" (+{len(why_list) - 2} more)" if len(why_list) > 2 else ""  # type: ignore[arg-type]
+                detail = f" [{'; '.join(why_list[:2])}{extra}]" if why_list else ""  # type: ignore[index]
                 stops.append(
                     f"post-milestone direct source edit outside coder, by {role_.strip() or 'not recorded'}: "
-                    f"{', '.join(files)} (D-319, {sha[:9]})"
+                    f"{', '.join(files)}{detail} (D-319, {sha[:9]})"
                 )
     if any("closing report" in text_ for text_ in stops):
         print("adherence: if none fits this milestone, scripts/swbp report --app <app> [-- vN] writes and records it. If one was not true, "

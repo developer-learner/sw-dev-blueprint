@@ -167,7 +167,18 @@ agreed development methodology or adopting a workaround that compromises a
 stated objective. Successful delivery does not excuse an undisclosed deviation.
 In a milestone only the coder writes application code; the freeze and the build
 refuse finished code in briefs and code by another role unless the CEO's yes is
-recorded with `scripts/swbp exception` (D-319).
+recorded with `scripts/swbp exception` (D-319). Outside an open milestone, an
+explicit CEO-authorized standalone direct edit is recorded with
+`scripts/swbp exception --app <app> -- --standalone ...` (D-347), scoped to
+repository, actor, files, work, and consent without contaminating milestones.
+
+**Standing infrastructure-repository rule (D-347):** Blueprint
+(`sw-dev-blueprint`) and Night Manager (`nightshift`) are infrastructure
+repositories maintained directly outside the Night Manager application
+development workflow (direct engineering authorized; no NM job, hierarchical
+workflow, or local coder required). Independent review, regression tests, PR,
+and CI remain required. Application repositories continue to follow normal
+Night Manager and Blueprint governance.
 
 **Which instruction wins (D-327), for every supervisory role and every model:**
 1. what the CEO says now, and approvals recorded with `scripts/swbp exception`;

@@ -577,7 +577,7 @@ def exceptions_of(root: Path, first: int, spec: int | None, rev: str = "") -> li
     """What was approved for the milestone, written after the success before it,
     and the breaches found since that name any of its freezes: a new number
     does not settle an old breach (D-333)."""
-    return [row for row in role_exceptions.records(root, rev) if spec is not None and (
+    return [row for row in role_exceptions.records(root, rev) if spec is not None and not role_exceptions.is_standalone(row) and (
         first < row["spec"] <= spec if row["found_late"] else first <= row["after"] < spec)]
 
 
